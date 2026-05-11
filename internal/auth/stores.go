@@ -43,6 +43,7 @@ type Session struct {
 	AbsoluteExpiresAt time.Time
 	LastUsedAt        time.Time
 	RevokedAt         *time.Time
+	CSRFToken         string // synchronizer token; sent to the front-end via /api/me
 }
 
 type SessionStore struct {
@@ -50,8 +51,10 @@ type SessionStore struct {
 }
 
 // Create issues a new session. Returns the session row and the RAW
-// token string. The caller is expected to put the raw token in the
-// session cookie and forget it (the DB has only the hash).
+// session token string. The caller is expected to put the raw token
+// in the session cookie and forget it (the DB has only the hash).
+// The CSRF token, by contrast, is stored in plaintext and surfaced
+// via the Session struct so the front-end can read it through /api/me.
 func (s *SessionStore) Create(
 	ctx context.Context,
 	personID, identityID uuid.UUID,
@@ -59,6 +62,10 @@ func (s *SessionStore) Create(
 	idleTTL, absoluteTTL time.Duration,
 ) (sess Session, rawToken string, err error) {
 	rawToken, err = randomToken()
+	if err != nil {
+		return Session{}, "", err
+	}
+	csrfToken, err := randomToken()
 	if err != nil {
 		return Session{}, "", err
 	}
@@ -73,10 +80,10 @@ func (s *SessionStore) Create(
 	_, err = s.Pool.Exec(ctx, `
 		INSERT INTO sessions
 			(id, token_hash, person_id, identity_id,
-			 expires_at, absolute_expires_at, user_agent)
-		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''))`,
+			 expires_at, absolute_expires_at, user_agent, csrf_token)
+		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), $8)`,
 		id, hashToken(rawToken), personID, identityID,
-		expires, absoluteExpires, userAgent,
+		expires, absoluteExpires, userAgent, csrfToken,
 	)
 	if err != nil {
 		return Session{}, "", fmt.Errorf("create session: %w", err)
@@ -89,6 +96,7 @@ func (s *SessionStore) Create(
 		ExpiresAt:         expires,
 		AbsoluteExpiresAt: absoluteExpires,
 		LastUsedAt:        now,
+		CSRFToken:         csrfToken,
 	}, rawToken, nil
 }
 
@@ -110,11 +118,12 @@ func (s *SessionStore) Lookup(
 	var sess Session
 	err := s.Pool.QueryRow(ctx, `
 		SELECT id, person_id, identity_id, created_at, expires_at,
-		       absolute_expires_at, last_used_at, revoked_at
+		       absolute_expires_at, last_used_at, revoked_at, csrf_token
 		FROM sessions
 		WHERE token_hash = $1`, hashToken(rawToken),
 	).Scan(&sess.ID, &sess.PersonID, &sess.IdentityID, &sess.CreatedAt,
-		&sess.ExpiresAt, &sess.AbsoluteExpiresAt, &sess.LastUsedAt, &sess.RevokedAt)
+		&sess.ExpiresAt, &sess.AbsoluteExpiresAt, &sess.LastUsedAt, &sess.RevokedAt,
+		&sess.CSRFToken)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Session{}, ErrNoSession
 	}

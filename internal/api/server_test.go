@@ -587,7 +587,258 @@ func TestRequestRedaction_LeadOnOwnNote(t *testing.T) {
 	}
 }
 
+// ---- CSRF (M2.0b) ----
+
+// TestCSRF_DevAuthBypasses asserts the bypass that the entire dev-auth
+// path depends on: when the actor is resolved from X-Dev-Actor-Id,
+// state-changing POSTs do NOT require a CSRF token. Without this
+// bypass, every existing api_test.go POST test would 403.
+func TestCSRF_DevAuthBypasses(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+
+	reqBody, _ := json.Marshal(map[string]any{
+		"subjectId": fx.contractorA.String(),
+		"body":      "dev-auth POST should succeed without X-CSRF-Token",
+		"kind":      "shared",
+	})
+	resp := rawRequest(t, srv, "POST", "/api/coaching-notes", fx.lead1, reqBody)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(resp.Body)
+		t.Errorf("dev-auth POST: got %d body=%s, want 201", resp.StatusCode, b)
+	}
+}
+
+// TestCSRF_SessionRequiresToken exercises the actual CSRF guard: a real
+// session-cookie POST without X-CSRF-Token is refused with 403, a POST
+// with the right token succeeds, and a POST with a wrong token is
+// refused.
+//
+// The session is created directly via auth.SessionStore (no need to
+// drive the full OAuth flow — that's exercised in auth_test.go).
+func TestCSRF_SessionRequiresToken(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+
+	pool := openPool(t)
+	defer pool.Close()
+	// Seed an identity for lead1 so the session has a valid identity_id.
+	identityID := seedIdentityForPerson(t, pool, fx.lead1)
+	store := &auth.SessionStore{Pool: pool}
+	sess, rawCookie, err := store.Create(context.Background(),
+		fx.lead1, identityID, "test-ua",
+		1*time.Minute, 1*time.Minute)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+
+	reqBody, _ := json.Marshal(map[string]any{
+		"subjectId": fx.contractorA.String(),
+		"body":      "csrf test",
+		"kind":      "shared",
+	})
+
+	// Case 1: cookie but no CSRF header → 403 missing_csrf_token.
+	resp1 := sessionRequest(t, srv, "POST", "/api/coaching-notes", rawCookie, "", reqBody)
+	defer resp1.Body.Close()
+	if resp1.StatusCode != http.StatusForbidden {
+		t.Errorf("no token: got %d, want 403", resp1.StatusCode)
+	}
+	var body1 api.APIError
+	_ = json.NewDecoder(resp1.Body).Decode(&body1)
+	if body1.Code != "forbidden" {
+		t.Errorf("no token: code=%q, want forbidden", body1.Code)
+	}
+
+	// Case 2: cookie + correct CSRF header → 201.
+	resp2 := sessionRequest(t, srv, "POST", "/api/coaching-notes", rawCookie, sess.CSRFToken, reqBody)
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(resp2.Body)
+		t.Errorf("with token: got %d body=%s, want 201", resp2.StatusCode, b)
+	}
+
+	// Case 3: cookie + wrong CSRF header → 403 invalid_csrf_token.
+	resp3 := sessionRequest(t, srv, "POST", "/api/coaching-notes", rawCookie, "wrong-token", reqBody)
+	defer resp3.Body.Close()
+	if resp3.StatusCode != http.StatusForbidden {
+		t.Errorf("wrong token: got %d, want 403", resp3.StatusCode)
+	}
+}
+
+// TestCSRF_GETsUnaffected confirms read endpoints don't require a
+// token even for real-session auth. The CSRF guard is method-aware.
+func TestCSRF_GETsUnaffected(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+
+	pool := openPool(t)
+	defer pool.Close()
+	identityID := seedIdentityForPerson(t, pool, fx.lead1)
+	store := &auth.SessionStore{Pool: pool}
+	_, rawCookie, err := store.Create(context.Background(),
+		fx.lead1, identityID, "test-ua", 1*time.Minute, 1*time.Minute)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+
+	resp := sessionRequest(t, srv, "GET", "/api/me", rawCookie, "", nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		t.Errorf("GET /api/me without CSRF: got %d body=%s, want 200", resp.StatusCode, b)
+	}
+}
+
+// TestCSRF_MeReturnsToken: the /api/me payload includes the per-session
+// csrfToken, which is the only mechanism the front-end has to learn it.
+func TestCSRF_MeReturnsToken(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+
+	pool := openPool(t)
+	defer pool.Close()
+	identityID := seedIdentityForPerson(t, pool, fx.lead1)
+	store := &auth.SessionStore{Pool: pool}
+	sess, rawCookie, err := store.Create(context.Background(),
+		fx.lead1, identityID, "test-ua", 1*time.Minute, 1*time.Minute)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+
+	resp := sessionRequest(t, srv, "GET", "/api/me", rawCookie, "", nil)
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	var me struct {
+		CSRFToken string `json:"csrfToken"`
+		DevAuth   bool   `json:"devAuth"`
+	}
+	if err := json.Unmarshal(body, &me); err != nil {
+		t.Fatalf("decode me: %v", err)
+	}
+	if me.CSRFToken == "" {
+		t.Error("session /api/me must return non-empty csrfToken")
+	}
+	if me.CSRFToken != sess.CSRFToken {
+		t.Errorf("csrfToken mismatch: response=%q, stored=%q", me.CSRFToken, sess.CSRFToken)
+	}
+	if me.DevAuth {
+		t.Error("real-session /api/me should report devAuth=false")
+	}
+}
+
+// TestCSRF_LogoutRequiresToken: POST /auth/logout is wrapped in the
+// same RequireSession + RequireCSRFForWrites chain as /api/* writes.
+func TestCSRF_LogoutRequiresToken(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+
+	pool := openPool(t)
+	defer pool.Close()
+	identityID := seedIdentityForPerson(t, pool, fx.lead1)
+	store := &auth.SessionStore{Pool: pool}
+	sess, rawCookie, err := store.Create(context.Background(),
+		fx.lead1, identityID, "test-ua", 1*time.Minute, 1*time.Minute)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+
+	// Without CSRF: 403.
+	resp1 := sessionRequest(t, srv, "POST", "/auth/logout", rawCookie, "", nil)
+	resp1.Body.Close()
+	if resp1.StatusCode != http.StatusForbidden {
+		t.Errorf("logout no token: got %d, want 403", resp1.StatusCode)
+	}
+
+	// With CSRF: 204.
+	resp2 := sessionRequest(t, srv, "POST", "/auth/logout", rawCookie, sess.CSRFToken, nil)
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusNoContent {
+		t.Errorf("logout with token: got %d, want 204", resp2.StatusCode)
+	}
+}
+
+// ---- Rate limiting (M2.0b) ----
+
+// TestRateLimit_LoginPerIP fires more requests than the per-IP burst
+// at /auth/login and asserts the limiter eventually returns 429. The
+// production limit is 20/min burst 20; in a tight test loop we hit
+// the burst then immediately overflow.
+func TestRateLimit_LoginPerIP(t *testing.T) {
+	srv, _ := newTestServer(t)
+	defer srv.Close()
+
+	client := &http.Client{
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	var sawRateLimit bool
+	// 30 attempts well exceeds the burst of 20.
+	for i := 0; i < 30; i++ {
+		resp, err := client.Get(srv.URL + "/auth/login")
+		if err != nil {
+			t.Fatalf("get login: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusTooManyRequests {
+			sawRateLimit = true
+			if got := resp.Header.Get("Retry-After"); got == "" {
+				t.Error("429 missing Retry-After")
+			}
+			break
+		}
+	}
+	if !sawRateLimit {
+		t.Error("never got 429 after 30 /auth/login attempts (burst=20)")
+	}
+}
+
 // ---- helpers ----
+
+// seedIdentityForPerson inserts a person_identities row via the app
+// pool (RLS allows app inserts) so a session can be created with a
+// valid identity_id FK. Returns the new identity UUID.
+func seedIdentityForPerson(t *testing.T, pool *pgxpool.Pool, personID uuid.UUID) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	err := pool.QueryRow(context.Background(), `
+		INSERT INTO person_identities
+			(provider, provider_subject, person_id, email, email_verified)
+		VALUES ('google', $1, $2, 'apitest@example.com', true)
+		RETURNING id`,
+		uuid.NewString(), personID,
+	).Scan(&id)
+	if err != nil {
+		t.Fatalf("insert identity: %v", err)
+	}
+	return id
+}
+
+// sessionRequest issues a request authenticated by a real session
+// cookie (no X-Dev-Actor-Id) with an optional X-CSRF-Token.
+func sessionRequest(t *testing.T, srv *httptest.Server, method, path, rawCookie, csrf string, body []byte) *http.Response {
+	t.Helper()
+	var br io.Reader
+	if body != nil {
+		br = bytes.NewReader(body)
+	}
+	req, err := http.NewRequest(method, srv.URL+path, br)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.AddCookie(&http.Cookie{Name: "hr_session", Value: rawCookie})
+	if csrf != "" {
+		req.Header.Set("X-CSRF-Token", csrf)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatalf("do: %v", err)
+	}
+	return resp
+}
 
 type fixture struct {
 	lead1       uuid.UUID

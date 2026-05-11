@@ -114,6 +114,34 @@ unreachable.
 authenticated actor is always read from request context (set by
 `auth.RequireSession`), which is the same contract for both paths.
 
+### CSRF & rate limiting (M2.0b)
+
+State-changing requests authenticated by a session cookie require a
+per-session synchronizer token (`X-CSRF-Token`). The token is
+generated alongside the session row, surfaced to the front-end via
+`/api/me` (`csrfToken` field), and compared by the
+`RequireCSRFForWrites` middleware. GETs / HEAD / OPTIONS bypass the
+check.
+
+Dev-auth requests (`X-Dev-Actor-Id`) bypass CSRF entirely. Cross-site
+HTML forms can't set custom headers, and any cross-site fetch that
+could is gated by CORS preflight (we never opt in to permissive CORS).
+
+In-memory token-bucket rate limiting protects the auth flow and write
+endpoints:
+
+| Route | Bucket key | Rate / burst |
+|---|---|---|
+| `GET /auth/login` | per IP | 20/min, burst 20 |
+| `GET /auth/callback` | per IP | 20/min, burst 20 |
+| `POST /auth/logout` | per actor | 10/min, burst 5 |
+| `POST /api/*` writes | per actor | 60/min, burst 30 |
+
+GET reads are not rate-limited at this layer. The limiter is
+single-process, in-memory — adequate for a one-replica prototype, not
+a multi-replica production. Replacing it with a shared backing store
+is on the post-M2.0 list.
+
 Startup invariants enforced by `api.NewServer` (M2.0a):
 
 Universal:

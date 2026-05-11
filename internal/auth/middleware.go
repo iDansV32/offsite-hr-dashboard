@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -98,6 +99,62 @@ func (h *Handlers) resolveDevActor(ctx context.Context, idHeader string) (Sessio
 		return SessionActor{}, err
 	}
 	return actor, nil
+}
+
+// RequireCSRFForWrites enforces a per-session synchronizer-token check
+// on state-changing methods. GET/HEAD/OPTIONS pass through untouched.
+//
+// The token lives in the sessions row, is surfaced to the front-end
+// via /api/me, and is expected back on the X-CSRF-Token header. A
+// mismatch (including absence) returns 403.
+//
+// Dev-auth requests bypass CSRF: the X-Dev-Actor-Id header can't be
+// set by a cross-site HTML form, and any cross-site JS fetch that
+// could set it is gated by CORS preflight (we never opt in to
+// permissive CORS). The middleware below relies on RequireSession to
+// have populated the actor in context — chain it AFTER RequireSession.
+func (h *Handlers) RequireCSRFForWrites(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			next.ServeHTTP(w, r)
+			return
+		}
+		actor, ok := ActorFromContext(r.Context())
+		if !ok {
+			// Should be unreachable when chained after RequireSession,
+			// but fail closed in case the chain is reordered.
+			writeForbidden(w, "no_actor")
+			return
+		}
+		// Dev-auth actors have no session row and no CSRF token. Skip.
+		if actor.SessionID == uuid.Nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		provided := r.Header.Get("X-CSRF-Token")
+		if provided == "" {
+			writeForbidden(w, "missing_csrf_token")
+			return
+		}
+		if subtle.ConstantTimeCompare([]byte(provided), []byte(actor.CSRFToken)) != 1 {
+			writeForbidden(w, "invalid_csrf_token")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// writeForbidden emits a 403 with the same envelope shape used by 401s
+// from RequireSession. `reason` is the machine-readable detail.
+func writeForbidden(w http.ResponseWriter, reason string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusForbidden)
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"code":    "forbidden",
+		"message": "Request was rejected.",
+		"reason":  reason,
+	})
 }
 
 // writeUnauthenticated emits a uniform 401 JSON body that matches the

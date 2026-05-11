@@ -76,8 +76,15 @@ type Server struct {
 	addr          string
 	encryptionKey string
 
-	auth        *auth.Handlers
-	devAuthOn   bool
+	auth      *auth.Handlers
+	devAuthOn bool
+
+	// Rate limiters. Conservative defaults — not annoying for local
+	// dev but enough to slow obvious abuse. Tuned together with the
+	// per-route wiring in Handler().
+	loginLimiter  *auth.Limiter // per-IP for /auth/login + /auth/callback
+	writeLimiter  *auth.Limiter // per-actor for /api/* writes
+	logoutLimiter *auth.Limiter // per-actor for POST /auth/logout
 }
 
 func NewServer(pool *pgxpool.Pool, cfg Config) (*Server, error) {
@@ -102,6 +109,20 @@ func NewServer(pool *pgxpool.Pool, cfg Config) (*Server, error) {
 		encryptionKey: cfg.EncryptionKey,
 		auth:          handlers,
 		devAuthOn:     devAuthOn,
+
+		// Limit values are deliberately generous for a single-instance
+		// prototype — tight enough to slow brute attempts, loose
+		// enough that no human flow hits them under normal use.
+		//
+		//   /auth/login + /auth/callback: 20/min per IP, burst 20.
+		//   /api/* writes (per actor):   60/min, burst 30.
+		//   POST /auth/logout (per actor): 10/min, burst 5.
+		//
+		// idleTTL is the inactivity window after which a bucket is
+		// evicted from the in-memory map.
+		loginLimiter:  auth.NewLimiter(20.0/60.0, 20, 10*time.Minute),
+		writeLimiter:  auth.NewLimiter(60.0/60.0, 30, 10*time.Minute),
+		logoutLimiter: auth.NewLimiter(10.0/60.0, 5, 10*time.Minute),
 	}, nil
 }
 
@@ -224,33 +245,54 @@ func validateProdDBURL(name, url, defaultPasswordSubstring string) error {
 // Handler returns the configured http.Handler. main.go wraps this with
 // http.Server for ListenAndServe; tests use httptest.NewServer with it.
 //
-// Route layout:
+// Route layout & middleware stack:
 //
-//	/auth/*       -> OAuth flow + logout (NO session middleware).
-//	/api/...      -> JSON API behind RequireSession.
-//	/             -> static files embedded from internal/api/web/.
+//	GET  /auth/info       public                   (no middleware)
+//	GET  /auth/login      public + IP rate limit
+//	GET  /auth/callback   public + IP rate limit
+//	POST /auth/logout     RequireSession + CSRF + per-actor rate limit
+//	/api/...              RequireSession + CSRF + per-actor rate limit (writes only)
+//	/                     static files (no middleware)
 //
-// Go's stdlib mux gives the longest-prefix match precedence, so /api/
-// and /auth/ always win over the catch-all root. The auth subtree must
-// be reachable without an existing session — placing it outside the
-// session middleware is the entire point.
+// Notes:
+//   - The CSRF middleware is method-aware: it short-circuits on
+//     GET/HEAD/OPTIONS so timeline reads aren't affected.
+//   - Rate-limit middleware on /api/* counts every authenticated
+//     request, not just writes. Read volume from a single lead is
+//     well below the 60/min ceiling.
+//   - /auth/login + /auth/callback are wrapped individually because
+//     they need a per-IP bucket, not per-actor.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
-	// Auth routes (login, callback, logout) — must NOT be wrapped in
-	// the session middleware, since their whole job is establishing
-	// (or revoking) a session.
-	s.auth.Register(mux)
+	// Public auth endpoints: /auth/info has no rate limit (cheap GET);
+	// /auth/login + /auth/callback are per-IP to slow brute attempts.
+	mux.HandleFunc("GET /auth/info", s.auth.HandleInfo)
+	mux.Handle("GET /auth/login",
+		s.loginLimiter.RateLimitByIP(http.HandlerFunc(s.auth.HandleLogin)))
+	mux.Handle("GET /auth/callback",
+		s.loginLimiter.RateLimitByIP(http.HandlerFunc(s.auth.HandleCallback)))
 
-	// Authenticated API routes.
-	authMux := http.NewServeMux()
-	authMux.HandleFunc("GET /api/me", s.handleMe)
-	authMux.HandleFunc("GET /api/contractors", s.handleListContractors)
-	authMux.HandleFunc("GET /api/contractors/{id}/timeline", s.handleTimeline)
-	authMux.HandleFunc("POST /api/coaching-notes", s.handleCreateNote)
-	authMux.HandleFunc("POST /api/coaching-notes/{id}/redaction-requests", s.handleRequestRedaction)
+	// Authenticated logout: requires a session, requires a CSRF
+	// token, rate-limited per actor.
+	logoutChain := s.auth.RequireSession(s.devAuthOn)(
+		s.auth.RequireCSRFForWrites(
+			s.logoutLimiter.RateLimitByActor(
+				http.HandlerFunc(s.auth.HandleLogout))))
+	mux.Handle("POST /auth/logout", logoutChain)
 
-	mux.Handle("/api/", s.auth.RequireSession(s.devAuthOn)(authMux))
+	// Authenticated API surface.
+	apiMux := http.NewServeMux()
+	apiMux.HandleFunc("GET /api/me", s.handleMe)
+	apiMux.HandleFunc("GET /api/contractors", s.handleListContractors)
+	apiMux.HandleFunc("GET /api/contractors/{id}/timeline", s.handleTimeline)
+	apiMux.HandleFunc("POST /api/coaching-notes", s.handleCreateNote)
+	apiMux.HandleFunc("POST /api/coaching-notes/{id}/redaction-requests", s.handleRequestRedaction)
+
+	apiChain := s.auth.RequireSession(s.devAuthOn)(
+		s.auth.RequireCSRFForWrites(
+			s.writeLimiter.RateLimitByActor(apiMux)))
+	mux.Handle("/api/", apiChain)
 
 	// Static files (lead UI). Strip the "web/" prefix from the embed
 	// path so /index.html etc. resolve to the right files.

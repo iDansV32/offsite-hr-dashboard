@@ -319,6 +319,7 @@ func (h *Handlers) LookupSessionActor(ctx context.Context, sessionCookieValue st
 	actor.SessionID = sess.ID
 	actor.PersonID = sess.PersonID
 	actor.IdentityID = sess.IdentityID
+	actor.CSRFToken = sess.CSRFToken
 	err = h.Pool.QueryRow(ctx, `
 		SELECT p.display_name, p.role::text, COALESCE(pi.email, '')
 		FROM people p

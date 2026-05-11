@@ -24,6 +24,7 @@ const authInfo = {
 
 const state = {
   actor: null,           // { displayName, role, email, devAuth }
+  csrfToken: '',         // attached as X-CSRF-Token on state-changing requests
   contractors: { active: [], past: [] },
   currentContractorId: null,
   currentContractor: null,
@@ -51,6 +52,13 @@ async function api(method, path, body) {
   if (authInfo.devAuthEnabled) {
     const actorId = getActorId();
     if (actorId) headers['X-Dev-Actor-Id'] = actorId;
+  }
+  // CSRF: server-side middleware enforces this only on state-changing
+  // methods. Attach the token whenever we have one — empty/wrong tokens
+  // are rejected with 403, so the GET-write distinction is a server
+  // decision, not a client decision.
+  if (state.csrfToken && method !== 'GET' && method !== 'HEAD') {
+    headers['X-CSRF-Token'] = state.csrfToken;
   }
   const opts = { method, headers };
   if (body !== undefined) {
@@ -320,10 +328,15 @@ async function loadActor() {
       email: me.email || '',
       devAuth: !!me.devAuth,
     };
+    // CSRF token only exists for real session-cookie sessions; dev
+    // auth returns an empty string and the server skips CSRF for
+    // that path.
+    state.csrfToken = me.csrfToken || '';
     renderActor();
     return true;
   } catch (err) {
     state.actor = null;
+    state.csrfToken = '';
     renderActor();
     if (err.status === 401) return false;
     // Anything else (500, network) — still treat as unauthenticated so

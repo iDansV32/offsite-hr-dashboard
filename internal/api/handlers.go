@@ -28,7 +28,8 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		// DevAuth is true when the actor was resolved from the
 		// X-Dev-Actor-Id header instead of a real session row. The
 		// dev-auth path leaves SessionID at zero.
-		DevAuth: actor.SessionID == uuid.Nil,
+		DevAuth:   actor.SessionID == uuid.Nil,
+		CSRFToken: actor.CSRFToken,
 	})
 }
 

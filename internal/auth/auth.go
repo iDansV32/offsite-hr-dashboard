@@ -87,6 +87,7 @@ type SessionActor struct {
 	IdentityID  uuid.UUID // 0 for dev-auth-only sessions
 	Email       string    // empty for dev auth
 	SessionID   uuid.UUID // 0 for dev auth (no session row)
+	CSRFToken   string    // empty for dev auth (no CSRF check applies)
 }
 
 // Errors returned by the auth subsystem. Handlers translate these into

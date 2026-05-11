@@ -16,6 +16,11 @@ type meResponse struct {
 	// X-Dev-Actor-Id header. The lead UI uses this to render a small
 	// "DEV AUTH" badge so it's never ambiguous which path is in play.
 	DevAuth bool `json:"devAuth"`
+	// CSRFToken is the per-session synchronizer token the front-end
+	// must attach as X-CSRF-Token on POST/PUT/PATCH/DELETE. Empty for
+	// dev-auth sessions (CSRF middleware skips them — see middleware
+	// docs for rationale).
+	CSRFToken string `json:"csrfToken,omitempty"`
 }
 
 // contractorSummary represents one contractor in the sidebar list.

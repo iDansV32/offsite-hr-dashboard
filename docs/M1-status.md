@@ -10,6 +10,13 @@ _Hardening since M1 acceptance:_
   default and ≥16 chars, `HR_DASHBOARD_ADDR` explicit, database URLs
   not still carrying local-dev passwords or localhost hosts). See the
   README for the full contract.
+* **M2.0b — CSRF + rate limiting:** per-session synchronizer token
+  on all state-changing requests (skipped for dev-auth and GETs);
+  in-memory token-bucket rate limiting on `/auth/login`,
+  `/auth/callback` (per IP), `POST /auth/logout` and `POST /api/*`
+  writes (per actor). `POST /auth/logout` moved behind
+  `RequireSession + RequireCSRFForWrites`. See the README for the
+  bucket configuration.
 
 
 This is a working v0.5 prototype, not a production system. It is safe
@@ -84,8 +91,8 @@ Not bugs. Not omissions. Decided.
   / Right-to-Erasure go through manual operator action.
 - **Per-purpose encryption keys.** One symmetric key encrypts every
   coaching body and every redaction justification.
-- **CSRF tokens on state-changing requests.** SameSite=Lax + the
-  Origin check that `fetch` performs are the only mitigations.
+- _(M2.0b: addressed — per-session CSRF synchronizer token on
+  state-changing requests; see "Hardening since M1 acceptance".)_
 - **Email-based account creation.** The link-by-email path requires an
   existing `people` row. Adding new people remains a migration-role
   operation.
@@ -119,9 +126,9 @@ blocking.
    manager (KMS / vault), support rotation, and consider per-purpose
    subkeys so a body-key compromise doesn't expose redaction
    justifications.
-7. **CSRF tokens** on every authenticated POST.
-8. **Rate-limiting** on `/auth/login`, `/auth/callback`, and
-   /api/coaching-notes. Currently unbounded.
+7. _(M2.0b: addressed.)_
+8. _(M2.0b: addressed for the prototype with an in-memory limiter.
+   Real deploys need a shared backing store across replicas.)_
 9. **HSTS + force-Secure cookies** in any environment that serves
    over HTTPS (the config wires `SecureCookies` but the server
    doesn't terminate TLS itself — reverse-proxy config is part of the
