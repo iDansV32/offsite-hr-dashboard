@@ -25,6 +25,31 @@ import (
 // substitution intact. Standard os.Expand would eat them.
 var braceVarRe = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
+// expectedModuleLine is the module declaration we expect in this repo's go.mod.
+// resolveMigrationsDir uses it to refuse to guess at the migrations directory
+// when invoked from the wrong repository.
+const expectedModuleLine = "module offsite.com/hr-dashboard"
+
+// resolveMigrationsDir returns the migrations directory to use. If
+// MIGRATIONS_DIR is set, it is trusted (the caller is being explicit). If not,
+// the default is "migrations" — but only when the cwd's go.mod declares this
+// repository's module, so we don't silently pick up an adjacent project's
+// migrations/ directory.
+func resolveMigrationsDir() (string, error) {
+	if dir := os.Getenv("MIGRATIONS_DIR"); dir != "" {
+		return dir, nil
+	}
+	raw, err := os.ReadFile("go.mod")
+	if err != nil {
+		return "", fmt.Errorf("MIGRATIONS_DIR not set and no go.mod in cwd; refuse to guess at migrations directory: %w", err)
+	}
+	firstLine := strings.TrimSpace(strings.SplitN(string(raw), "\n", 2)[0])
+	if firstLine != expectedModuleLine {
+		return "", fmt.Errorf("MIGRATIONS_DIR not set and cwd go.mod declares %q (expected %q); refuse to guess at migrations directory", firstLine, expectedModuleLine)
+	}
+	return "migrations", nil
+}
+
 // expandBraceVars substitutes ${VAR} placeholders from the environment. Fails
 // closed: an unset env var produces an error, not a silent empty string. This
 // matters for migrations like 001_roles.sql where a missing HR_APP_PASSWORD
@@ -71,10 +96,16 @@ func run() error {
 	if dbURL == "" {
 		return fmt.Errorf("DATABASE_URL is required")
 	}
-	migrationsDir := os.Getenv("MIGRATIONS_DIR")
-	if migrationsDir == "" {
-		migrationsDir = "migrations"
+
+	migrationsDir, err := resolveMigrationsDir()
+	if err != nil {
+		return err
 	}
+	absMigrationsDir, err := filepath.Abs(migrationsDir)
+	if err != nil {
+		return fmt.Errorf("resolve migrations dir: %w", err)
+	}
+	fmt.Printf("migrations dir: %s\n", absMigrationsDir)
 
 	// Force simple query protocol so multi-statement migrations (DO blocks,
 	// multiple DDL statements per file) execute as Postgres expects. Extended
