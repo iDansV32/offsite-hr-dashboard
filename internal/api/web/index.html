@@ -164,6 +164,23 @@
           <p class="disclosure-strip">Write as if eventually disclosed. Notes are encrypted at rest, retained, and may be surfaced to the subject through policy review.</p>
         </header>
 
+        <!-- Meeting intelligence (M3.1a). Visually distinct from the
+             coaching timeline below so the lead never confuses what
+             they wrote with what Fireflies ingested. Metadata only:
+             no AI summaries, no action items, no transcript bodies. -->
+        <section class="meetings" id="meetings" aria-labelledby="meetings-heading">
+          <header class="meetings__header">
+            <h2 class="meetings__heading" id="meetings-heading">Meeting intelligence</h2>
+            <span class="meetings__pill" title="Synced from Fireflies. Metadata only — no summaries or action items in this view.">Fireflies metadata</span>
+          </header>
+          <p class="meetings__copy">
+            Meetings synced from Fireflies where this contractor appears.
+            Open a meeting to view it in Fireflies (audited).
+          </p>
+          <div class="meetings__list" id="meetings-list" aria-live="polite"></div>
+          <p class="meetings__empty" id="meetings-empty" hidden>No Fireflies meetings ingested for this contractor.</p>
+        </section>
+
         <section class="timeline" id="timeline" aria-live="polite"></section>
 
         <section class="composer" id="composer">

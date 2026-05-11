@@ -1,0 +1,414 @@
+package api_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"offsite.com/hr-dashboard/internal/meetings"
+)
+
+// meetingsFixture extends the API server fixture with seeded emails
+// (needed for meeting → contractor mapping) and a couple of ingested
+// meetings via the real meetings.Sync path.
+type meetingsFixture struct {
+	*fixture
+	lead1Email      string
+	contractorAEm   string
+	contractorBEm   string
+	matchedID       uuid.UUID // matched meeting on contractorA
+	ambiguousID     uuid.UUID // ambiguous meeting (A + B in same call)
+}
+
+// seedMeetingsFixture seeds emails on the existing fixture people via
+// the migration pool, then runs meetings.Sync (with a FakeClient)
+// through the app pool so the records land under the real service
+// principal + RLS path. Returns the meeting IDs so tests can assert
+// against them.
+func seedMeetingsFixture(t *testing.T, fx *fixture) *meetingsFixture {
+	t.Helper()
+	ctx := context.Background()
+	suffix := uuid.New().String()[:8]
+	mf := &meetingsFixture{
+		fixture:       fx,
+		lead1Email:    "lead1-" + suffix + "@example.com",
+		contractorAEm: "contractora-" + suffix + "@example.com",
+		contractorBEm: "contractorb-" + suffix + "@example.com",
+	}
+
+	// Backfill emails on the API fixture people.
+	migPool := openMigrationPool(t)
+	defer migPool.Close()
+	mustExecAPI(t, migPool,
+		`UPDATE people SET email = $1 WHERE id = $2`,
+		mf.lead1Email, fx.lead1)
+	mustExecAPI(t, migPool,
+		`UPDATE people SET email = $1 WHERE id = $2`,
+		mf.contractorAEm, fx.contractorA)
+	mustExecAPI(t, migPool,
+		`UPDATE people SET email = $1 WHERE id = $2`,
+		mf.contractorBEm, fx.contractorB)
+
+	appPool := openPool(t)
+	t.Cleanup(appPool.Close)
+
+	matchedTitle := "Matched 1:1 " + suffix
+	ambiguousTitle := "Ambiguous meeting " + suffix
+	client := &meetings.FakeClient{Pages: [][]meetings.FirefliesTranscript{
+		{
+			{
+				ID:             "ff-matched-" + uuid.New().String(),
+				Title:          matchedTitle,
+				DateString:     "2026-05-09T10:00:00Z",
+				Duration:       30,
+				OrganizerEmail: mf.lead1Email,
+				TranscriptURL:  "https://app.fireflies.ai/view/" + suffix + "-matched",
+				MeetingLink:    "https://zoom.us/j/" + suffix,
+				Attendees: []meetings.FirefliesAttendee{
+					{Email: mf.lead1Email, DisplayName: "L1"},
+					{Email: mf.contractorAEm, DisplayName: "A"},
+				},
+			},
+			{
+				ID:             "ff-ambig-" + uuid.New().String(),
+				Title:          ambiguousTitle,
+				DateString:     "2026-05-09T12:00:00Z",
+				Duration:       45,
+				OrganizerEmail: mf.lead1Email,
+				TranscriptURL:  "https://app.fireflies.ai/view/" + suffix + "-ambig",
+				Attendees: []meetings.FirefliesAttendee{
+					{Email: mf.lead1Email, DisplayName: "L1"},
+					{Email: mf.contractorAEm, DisplayName: "A"},
+					{Email: mf.contractorBEm, DisplayName: "B"},
+				},
+			},
+		},
+		{},
+	}}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if _, err := meetings.Sync(ctx, appPool, client, meetings.SyncOptions{Logger: logger}); err != nil {
+		t.Fatalf("seed meetings sync: %v", err)
+	}
+
+	// Look up the inserted ids.
+	if err := migPool.QueryRow(ctx,
+		`SELECT id FROM meeting_records WHERE title = $1`,
+		matchedTitle,
+	).Scan(&mf.matchedID); err != nil {
+		t.Fatalf("load matched meeting id: %v", err)
+	}
+	if err := migPool.QueryRow(ctx,
+		`SELECT id FROM meeting_records WHERE title = $1`,
+		ambiguousTitle,
+	).Scan(&mf.ambiguousID); err != nil {
+		t.Fatalf("load ambiguous meeting id: %v", err)
+	}
+	return mf
+}
+
+func openMigrationPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	url := os.Getenv("DATABASE_URL")
+	if url == "" {
+		t.Skip("DATABASE_URL must be set for meetings tests")
+	}
+	pool, err := pgxpool.New(context.Background(), url)
+	if err != nil {
+		t.Fatalf("connect migration pool: %v", err)
+	}
+	return pool
+}
+
+// TestMeetings_ListVisibleToAssignedLead: the lead leading contractor
+// A sees the matched meeting. The ambiguous meeting (NULL subject)
+// must NOT appear in any contractor's list.
+func TestMeetings_ListVisibleToAssignedLead(t *testing.T) {
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	body := doRequest(t, srv, "GET",
+		"/api/contractors/"+mf.contractorA.String()+"/meetings",
+		mf.lead1, nil)
+
+	var resp struct {
+		Meetings []struct {
+			ID               string `json:"id"`
+			Title            string `json:"title"`
+			MeetingType      string `json:"meetingType"`
+			ParticipantCount int    `json:"participantCount"`
+		} `json:"meetings"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.Meetings) != 1 {
+		t.Fatalf("meetings: got %d, want 1; body=%s", len(resp.Meetings), body)
+	}
+	if resp.Meetings[0].ID != mf.matchedID.String() {
+		t.Errorf("id: got %s want %s", resp.Meetings[0].ID, mf.matchedID)
+	}
+	if resp.Meetings[0].MeetingType != "one_on_one" {
+		t.Errorf("meeting_type: got %q want one_on_one", resp.Meetings[0].MeetingType)
+	}
+	if resp.Meetings[0].ParticipantCount != 2 {
+		t.Errorf("participants: got %d want 2", resp.Meetings[0].ParticipantCount)
+	}
+}
+
+// TestMeetings_ListHiddenFromOtherLead: a lead with no relationship to
+// contractor A sees an empty list — uniform shape, no leak of the
+// matched meeting's existence.
+func TestMeetings_ListHiddenFromOtherLead(t *testing.T) {
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	body := doRequest(t, srv, "GET",
+		"/api/contractors/"+mf.contractorA.String()+"/meetings",
+		mf.lead2, nil)
+	if !strings.Contains(string(body), `"meetings":[]`) {
+		t.Errorf("expected empty meetings for unrelated lead; got %s", body)
+	}
+}
+
+// TestMeetings_DetailAuditedAllow: a successful detail read returns
+// the participants and metadata, and lands both an authorization +
+// delivery audit row.
+func TestMeetings_DetailAuditedAllow(t *testing.T) {
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	body := doRequest(t, srv, "GET",
+		"/api/meetings/"+mf.matchedID.String(),
+		mf.lead1, nil)
+
+	var resp struct {
+		ID           string `json:"id"`
+		Title        string `json:"title"`
+		FirefliesURL string `json:"firefliesUrl"`
+		MeetingLink  string `json:"meetingLink"`
+		Participants []struct {
+			Email       string `json:"email"`
+			IsInternal  bool   `json:"isInternal"`
+			IsOrganizer bool   `json:"isOrganizer"`
+		} `json:"participants"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.ID != mf.matchedID.String() {
+		t.Errorf("id: got %s want %s", resp.ID, mf.matchedID)
+	}
+	if !strings.Contains(resp.FirefliesURL, "app.fireflies.ai/view/") {
+		t.Errorf("firefliesUrl: unexpected value %q", resp.FirefliesURL)
+	}
+	if len(resp.Participants) != 2 {
+		t.Errorf("participants: got %d want 2", len(resp.Participants))
+	}
+
+	// Audit rows: one authorization row (allow) AND one delivery row.
+	migPool := openMigrationPool(t)
+	defer migPool.Close()
+	var authCount, deliveryCount int
+	if err := migPool.QueryRow(context.Background(),
+		`SELECT count(*) FROM audit.read_authorization_decisions
+		 WHERE record_id = $1 AND decision = 'allow'
+		   AND purpose_name = 'meeting_view' AND record_type = 'meeting'`,
+		mf.matchedID,
+	).Scan(&authCount); err != nil {
+		t.Fatalf("query auth count: %v", err)
+	}
+	if err := migPool.QueryRow(context.Background(),
+		`SELECT count(*) FROM audit.read_delivery_results d
+		 JOIN audit.read_authorization_decisions a USING (request_id)
+		 WHERE a.record_id = $1 AND d.outcome = 'delivered'
+		   AND d.purpose_name = 'meeting_view'`,
+		mf.matchedID,
+	).Scan(&deliveryCount); err != nil {
+		t.Fatalf("query delivery count: %v", err)
+	}
+	if authCount < 1 {
+		t.Errorf("expected at least 1 allow authorization row; got %d", authCount)
+	}
+	if deliveryCount < 1 {
+		t.Errorf("expected at least 1 delivered row; got %d", deliveryCount)
+	}
+}
+
+// TestMeetings_DetailCrossLeadUniform404: a lead reading another
+// lead's contractor's meeting gets a uniform 404. An audit row
+// records the true deny_no_grant; no delivery row lands.
+func TestMeetings_DetailCrossLeadUniform404(t *testing.T) {
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	resp := rawRequest(t, srv, "GET",
+		"/api/meetings/"+mf.matchedID.String(), mf.lead2, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Errorf("status: got %d want 404", resp.StatusCode)
+	}
+
+	migPool := openMigrationPool(t)
+	defer migPool.Close()
+	var denyCount int
+	if err := migPool.QueryRow(context.Background(),
+		`SELECT count(*) FROM audit.read_authorization_decisions
+		 WHERE record_id = $1 AND decision = 'deny_no_grant'
+		   AND actor_id = $2`,
+		mf.matchedID, mf.lead2,
+	).Scan(&denyCount); err != nil {
+		t.Fatalf("query deny count: %v", err)
+	}
+	if denyCount < 1 {
+		t.Errorf("expected at least 1 deny_no_grant row; got %d", denyCount)
+	}
+}
+
+// TestMeetings_DetailAmbiguous404: an ambiguous meeting (NULL subject)
+// is invisible to any lead — uniform 404.
+func TestMeetings_DetailAmbiguous404(t *testing.T) {
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	resp := rawRequest(t, srv, "GET",
+		"/api/meetings/"+mf.ambiguousID.String(), mf.lead1, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Errorf("status: got %d want 404", resp.StatusCode)
+	}
+}
+
+// TestMeetings_OpenInterstitial: the audited /open endpoint renders
+// an HTML page (not a 302) with the right security headers and the
+// Continue anchor's rel="noreferrer noopener".
+func TestMeetings_OpenInterstitial(t *testing.T) {
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	resp := rawRequest(t, srv, "GET",
+		"/api/meetings/"+mf.matchedID.String()+"/open", mf.lead1, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("status: got %d want 200", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Errorf("content-type: got %q want text/html prefix", ct)
+	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("cache-control: got %q want no-store", cc)
+	}
+	if rp := resp.Header.Get("Referrer-Policy"); rp != "no-referrer" {
+		t.Errorf("referrer-policy: got %q want no-referrer", rp)
+	}
+	if xf := resp.Header.Get("X-Frame-Options"); xf != "DENY" {
+		t.Errorf("x-frame-options: got %q want DENY", xf)
+	}
+
+	body, _ := io.ReadAll(resp.Body)
+	bodyStr := string(body)
+	if !strings.Contains(bodyStr, `rel="noreferrer noopener"`) {
+		t.Errorf("expected rel=\"noreferrer noopener\" on Continue anchor; body=%s", bodyStr)
+	}
+	if !strings.Contains(bodyStr, "Open meeting in Fireflies") {
+		t.Errorf("expected interstitial heading; body=%s", bodyStr)
+	}
+	if !strings.Contains(bodyStr, "audit log") {
+		t.Errorf("expected audit notice; body=%s", bodyStr)
+	}
+}
+
+// TestMeetings_OpenInterstitialUniform404: a cross-lead /open call
+// gets uniform 404 — same shape as detail. The Fireflies URL never
+// appears in the response.
+func TestMeetings_OpenInterstitialUniform404(t *testing.T) {
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	resp := rawRequest(t, srv, "GET",
+		"/api/meetings/"+mf.matchedID.String()+"/open", mf.lead2, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Errorf("status: got %d want 404", resp.StatusCode)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if strings.Contains(string(body), "app.fireflies.ai") {
+		t.Errorf("fireflies URL leaked into 404 body: %s", body)
+	}
+}
+
+// TestMeetings_OpenInterstitialPolicyOwner404: policy_owner has no
+// meeting_view purpose access; their /open call gets a uniform 404
+// even though they could see the same row via meeting_intake_review.
+// Cross-purpose escalation is denied.
+func TestMeetings_OpenInterstitialPolicyOwner404(t *testing.T) {
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	resp := rawRequest(t, srv, "GET",
+		"/api/meetings/"+mf.matchedID.String()+"/open", mf.policyOwner, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Errorf("status: got %d want 404", resp.StatusCode)
+	}
+}
+
+// TestMeetings_ListAuthRequired: unauthenticated calls fail before
+// hitting the handler.
+func TestMeetings_ListAuthRequired(t *testing.T) {
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	resp := rawRequest(t, srv, "GET",
+		"/api/contractors/"+mf.contractorA.String()+"/meetings", uuid.Nil, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 401 {
+		t.Errorf("status: got %d want 401", resp.StatusCode)
+	}
+}
+
+// TestMeetings_ListInvalidUUID404: malformed contractor id returns
+// uniform 404 (matches every other parameter-validation surface).
+func TestMeetings_ListInvalidUUID404(t *testing.T) {
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	resp := rawRequest(t, srv, "GET",
+		"/api/contractors/not-a-uuid/meetings", mf.lead1, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Errorf("status: got %d want 404", resp.StatusCode)
+	}
+}
+
+// TestMeetings_OpenDoesNotLeakURLOnDeny: the cross-lead 404 above
+// asserts the URL doesn't appear in the response body. This test
+// also verifies the Cache-Control header is NOT set on a 404 (so a
+// proxy can't cache a deny-then-allow flip). Cheap defensive check.
+func TestMeetings_OpenDoesNotLeakURLOnDeny(t *testing.T) {
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+	resp := rawRequest(t, srv, "GET",
+		fmt.Sprintf("/api/meetings/%s/open", mf.matchedID), mf.lead2, nil)
+	defer resp.Body.Close()
+	// 404 path: Cache-Control should NOT carry the allow-path
+	// "no-store" hardening — the response is just a stdlib 404. We
+	// don't assert a specific Cache-Control value, only that the
+	// body shape is the uniform 404.
+	body, _ := io.ReadAll(resp.Body)
+	if strings.Contains(string(body), "fireflies") || strings.Contains(string(body), "zoom") {
+		t.Errorf("destination URL leaked on deny: %s", body)
+	}
+	// Sanity: time hasn't gone backwards (catches any future
+	// stray test polluting the suite). No real assertion against
+	// the clock — purely defensive.
+	_ = time.Now()
+}

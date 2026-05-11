@@ -319,6 +319,14 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("POST /api/redaction-queue/{requestId}/approve", s.handleApproveRedaction)
 	apiMux.HandleFunc("POST /api/redaction-queue/{requestId}/reject", s.handleRejectRedaction)
 
+	// Meetings (M3.1a). List is RLS-only; detail + open both flow
+	// through meetings.ReadMeeting which lands the audit-row pair.
+	// /open registered before /{id} so the literal segment wins
+	// (matches the sources pattern).
+	apiMux.HandleFunc("GET /api/contractors/{id}/meetings", s.handleListMeetings)
+	apiMux.HandleFunc("GET /api/meetings/{id}/open", s.handleOpenMeeting)
+	apiMux.HandleFunc("GET /api/meetings/{id}", s.handleReadMeeting)
+
 	apiChain := s.auth.RequireSession(s.devAuthOn)(
 		s.auth.RequireCSRFForWrites(
 			s.writeLimiter.RateLimitByActor(apiMux)))

@@ -251,3 +251,57 @@ type approveOrRejectRequest struct {
 type approveOrRejectResponse struct {
 	Outcome string `json:"outcome"` // "approved" or "rejected"
 }
+
+// ---- Meetings (M3.1a) ----
+
+// meetingListItem is the metadata returned by
+// GET /api/contractors/{id}/meetings. AI-derived fields (summary,
+// action items, sentiment) are deliberately absent — the v1.1 design
+// doc draws the metadata/AI-content line here, and adding any of
+// those fields means crossing it. M3.1b lands them on the detail
+// surface, not the list.
+type meetingListItem struct {
+	ID               string `json:"id"`
+	Title            string `json:"title"`
+	StartedAt        string `json:"startedAt"`
+	DurationMinutes  int    `json:"durationMinutes,omitempty"`
+	OrganizerEmail   string `json:"organizerEmail,omitempty"`
+	OrganizerName    string `json:"organizerName,omitempty"`
+	MeetingType      string `json:"meetingType"`
+	ParticipantCount int    `json:"participantCount"`
+}
+
+type meetingListResponse struct {
+	Meetings []meetingListItem `json:"meetings"`
+}
+
+// meetingDetailResponse is what GET /api/meetings/{id} returns to a
+// lead with visibility on the meeting. Same metadata-only rule:
+// no summary, no action items, no transcript body. Audit row pair
+// lands per call via meetings.ReadMeeting.
+//
+// firefliesUrl is included on this endpoint because the lead UI may
+// render the canonical "open in Fireflies" anchor. The link is
+// activated via /api/meetings/{id}/open (the audited interstitial)
+// rather than navigated to directly, so the URL still flows through
+// an audited path before the browser leaves the dashboard.
+type meetingDetailResponse struct {
+	ID              string                   `json:"id"`
+	Title           string                   `json:"title"`
+	StartedAt       string                   `json:"startedAt"`
+	DurationMinutes int                      `json:"durationMinutes,omitempty"`
+	OrganizerEmail  string                   `json:"organizerEmail,omitempty"`
+	OrganizerName   string                   `json:"organizerName,omitempty"`
+	MeetingType     string                   `json:"meetingType"`
+	FirefliesURL    string                   `json:"firefliesUrl"`
+	MeetingLink     string                   `json:"meetingLink,omitempty"`
+	Participants    []meetingParticipantView `json:"participants"`
+}
+
+type meetingParticipantView struct {
+	Email       string `json:"email"`
+	DisplayName string `json:"displayName,omitempty"`
+	PersonID    string `json:"personId,omitempty"`
+	IsInternal  bool   `json:"isInternal"`
+	IsOrganizer bool   `json:"isOrganizer"`
+}

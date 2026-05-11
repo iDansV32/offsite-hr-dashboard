@@ -1,6 +1,6 @@
 # HR/Coaching Dashboard — Access-Control Fixture Matrix
 
-*v2.0 — 2026-05-11 (M2.5). Interim policy owner: Ivan. Review date: 2026-06-11 or before Milestone 1 launch.*
+*v2.1 — 2026-05-11 (M3.1a meetings section added). Interim policy owner: Ivan. Review date: 2026-06-11 or before Milestone 1 launch.*
 
 > **Provenance.** This is the canonical M2 version of the matrix. The
 > Phase 0 v1.0 (2026-05-11) original lives at
@@ -8,6 +8,8 @@
 > and is preserved as the historical Phase 0 design output. From M2.5
 > forward, this file is the source of truth and the Phase 0 file is
 > not edited.
+>
+> **Changes from v2.0 → v2.1** (M3.1a): added the "Meetings (M3.1a) — Read Visibility" section + record fixtures + purposes + `service` role. Meeting-write paths sit under a service principal, not a human actor; the matrix tracks them as a `service` row for completeness even though they have no UI.
 >
 > **Changes from v1.0 → v2.0** (further refinements logged inline; M2.6 swapped the `/api/sources/{id}/open` 302 for an audited HTML interstitial — see edge-case note below):
 > - Added purposes: `request_redaction`, `source_view`.
@@ -39,6 +41,7 @@ This matrix is the canonical test input for RLS policies, the `read_record` serv
 | LF | lead          | yes | n/a | no contractors assigned |
 | E  | admin         | yes | n/a | break-glass capable; no write authority |
 | P  | policy_owner  | yes | n/a | redaction and SAR fulfillment authority; in interim same person as E |
+| SVC | service      | yes | n/a | Fireflies sync principal (M3.1a). Single seeded UUID; no human session. Writes meeting_records under `fireflies_ingest`; cannot read or write anything else. |
 
 ## Record Fixtures
 
@@ -60,6 +63,9 @@ This matrix is the canonical test input for RLS policies, the `read_record` serv
 | RR-rejected-A  | redaction_request | A | submitted by L1 on N-private-A, resolved=rejected |
 | RR-selfsub-P   | redaction_request | A | submitted by P (self-submit edge case for the "cannot resolve own" check) |
 | AUD-A | audit_event | (about A) | read event referencing A's notes |
+| M-matched-A | meeting | A | metadata-only; one_on_one between L1 + A; mapping_status=matched |
+| M-ambig-A-B | meeting | (NULL) | both A and B in attendance; mapping_status=ambiguous; subject_person_id NULL |
+| M-unmatched | meeting | (NULL) | no contractor participants; mapping_status=unmatched; subject_person_id NULL |
 | P-A   | pulse_response   | A | reserved fixture, pulse feature is **Later** |
 | D-A   | draft_artifact   | A | reserved fixture, drafts are **Later** |
 | K-A   | compiled_packet  | A | reserved fixture, packets are **Later** |
@@ -81,6 +87,8 @@ This matrix is the canonical test input for RLS policies, the `read_record` serv
 ## Purpose Registry
 
 **M1/M2 (live):** `manual_coaching_note`, `timeline_view`, `note_redact`, `subject_export`, `admin_break_glass`, `audit_review`, `request_redaction` (M2; lead submits a redaction request on a visible note), `source_view` (M2; lead or policy_owner reads source content).
+
+**M3.1a (live):** `fireflies_ingest` (service principal writes meeting metadata), `meeting_view` (lead reads meeting metadata + audited detail), `meeting_intake_review` (policy_owner reviews ambiguous / unmatched meetings; SELECT policy in place; UI deferred).
 
 **Later:** `packet_view`, `packet_compile`, `draft_promote`, `pulse_submit`.
 
@@ -157,6 +165,27 @@ The principle: response shape must not leak record existence. `uniform_not_found
 | P | source_view | S-link-A (queue detail chip; via M2.4 policy widening) | read (detail metadata; URL excluded from /api/sources/{id}) | allow | M2 | `TestQueueDetail_IncludesSourcesMetadata` (chip metadata visible) + `TestSourceRedact_PolicyOwnerSucceeds` (audited content read precedes redact) |
 | L1 | timeline_view | timeline includes S-redacted-A as `redacted=true` chip | read (metadata; URL/body absent) | (no per-list audit) | M2 | `TestSourceRedact_PolicyOwnerSucceeds` (timeline arm) |
 
+### Meetings (M3.1a) — Read Visibility
+
+Meeting metadata only. AI-derived content (summaries, action items)
+is out of scope until M3.1b lands behind the provider-posture gate.
+Transcript body is out of scope for all of M3.
+
+| Viewer | Purpose | Record | External | Audit | Scope | Test Coverage |
+|---|---|---|---|---|---|---|
+| L1 | meeting_view | M-matched-A (list via GET /api/contractors/{id}/meetings) | read (metadata; no body, no AI content) | (no per-list audit; metadata only) | M3 | `TestMeetings_ListVisibleToAssignedLead` |
+| L1 | meeting_view | M-matched-A (GET /api/meetings/{id}) | read (metadata + participant list; no AI content) | allow + delivery row | M3 | `TestMeetings_DetailAuditedAllow` |
+| L1 | meeting_view | M-matched-A (GET /api/meetings/{id}/open) | 200 HTML interstitial with `rel="noreferrer noopener"`; security headers (`Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`) | allow + delivery row | M3 | `TestMeetings_OpenInterstitial` |
+| L1 | meeting_view | M-ambig-A-B (any path) | uniform_not_found | deny_no_grant (subject NULL → RLS no match) | M3 | `TestMeetings_DetailAmbiguous404` + `TestListForContractor_AmbiguousHiddenFromLead` |
+| L1 | meeting_view | M-unmatched (any path) | uniform_not_found | deny_no_grant | M3 | covered structurally by `TestMeetings_DetailAmbiguous404` (same RLS predicate path) |
+| L2 | meeting_view | M-matched-A (list) | empty list | (no per-list audit) | M3 | `TestMeetings_ListHiddenFromOtherLead` |
+| L2 | meeting_view | M-matched-A (GET detail / open) | uniform_not_found | deny_no_grant | M3 | `TestMeetings_DetailCrossLeadUniform404` + `TestMeetings_OpenInterstitialUniform404` + `TestMeetings_OpenDoesNotLeakURLOnDeny` |
+| L1 | meeting_view | M-matched-A when L1.auth_active=false | uniform_not_found | deny_inactive_auth | M3 | `TestReadMeeting_InactiveAuthDeny` |
+| L1 | meeting_view | M-matched-A when relationship has ended | empty list / uniform 404 | deny_no_grant (relationship-derived RLS no match) | M3 | `TestListForContractor_EndedRelationshipDeny` |
+| P | meeting_view | M-matched-A (any path) | uniform_not_found | deny_no_grant (policy_owner does not have meeting_view; cross-purpose escalation denied) | M3 | `TestReadMeeting_PolicyOwnerCannotUseLeadPurpose` + `TestMeetings_OpenInterstitialPolicyOwner404` |
+| P | meeting_intake_review | M-ambig-A-B | read (RLS allows; no UI in M3.1a) | allow (policy in place; review UI deferred) | M3 future | gap (UI deferred; SELECT policy exists in migration 018) |
+| SVC | fireflies_ingest | M-matched-A SELECT (during upsert) | read (the service can SELECT only under fireflies_ingest, to support ON CONFLICT DO UPDATE) | allow | M3 | `TestSync_Idempotent` (exercises the upsert SELECT-via-RETURNING path) |
+
 ### Redaction Queue (M2.1) — Read Visibility
 
 | Viewer | Purpose | Record | External | Audit | Scope | Test Coverage |
@@ -195,6 +224,18 @@ The principle: response shape must not leak record existence. `uniform_not_found
 | P | note_redact | resolve RR a second time | uniform_not_found | (none; pre-decider guard) | M2 | `TestQueue_DoubleResolveFails` |
 | P | note_redact | resolve RR-selfsub-P (own submission) | uniform_not_found | deny_policy_review_required (service); DB-level `WITH CHECK` is the wall | M2 | `TestQueue_SelfApproveDenied` + `TestQueue_SelfRejectDenied` |
 
+### Meeting Ingest (M3.1a)
+
+| Viewer | Purpose | Operation | External | Audit | Scope | Test Coverage |
+|---|---|---|---|---|---|---|
+| SVC | fireflies_ingest | upsert M-matched-A | created (or updated on rerun) | n/a (structured log line per page + per meeting; no DB audit row for ingest — see edge-case note) | M3 | `TestSync_InsertsMatchedMeeting` + `TestSync_Idempotent` |
+| SVC | fireflies_ingest | upsert M-ambig-A-B (NULL subject) | created with mapping_status=ambiguous | n/a (see above) | M3 | `TestSync_AmbiguousAndUnmatched` |
+| SVC | fireflies_ingest | upsert M-unmatched (NULL subject) | created with mapping_status=unmatched | n/a | M3 | `TestSync_AmbiguousAndUnmatched` |
+| SVC | fireflies_ingest | upsert transcript with is_live=true | skipped (sync filters before upsert) | n/a | M3 | `TestSync_SkipsLiveTranscripts` |
+| SVC | fireflies_ingest | dry-run sync (DryRun=true) | no DB writes | n/a | M3 | `TestSync_DryRunDoesNotWrite` |
+| SVC | fireflies_ingest | upsert with redacted_at IS NOT NULL | denied (RLS WITH CHECK forbids) | n/a | M3 | (RLS-enforced; covered indirectly by `TestSync_InsertsMatchedMeeting` — the INSERT does not set the redaction columns) |
+| L1 / P / E | fireflies_ingest | any meeting write | denied (RLS WITH CHECK requires actor.role='service') | n/a | M3 | (RLS-enforced; the policy's role check is the wall) |
+
 ### Source Lifecycle (M2.3 / M2.4)
 
 | Viewer | Purpose | Operation | External | Audit | Scope | Test Coverage |
@@ -227,6 +268,13 @@ The principle: response shape must not leak record existence. `uniform_not_found
 - **(M2.3) Encryption is consistent across content surfaces:** coaching note bodies, redaction justifications, resolution notes, and source excerpt/observation bodies all use the same `HR_COACHING_NOTE_KEY` via pgcrypto. Per-purpose subkeys are on the post-M2 hardening list.
 - **(M2.4) policy_owner timeline_entries SELECT under `source_view`:** migration 016 broadens the policy_owner SELECT policy on `timeline_entries` to match `purpose=source_view` (in addition to `note_redact`) so the source-detail endpoint works for policy_owners through the same `ReadSource` code path leads use. The role check (auth_active + role='policy_owner') is unchanged — the purpose set is just broader. Audit rows still record `purpose=source_view` for the read, which keeps the audit trail honest about what was actually being done.
 - **(M2.4) Source redaction is independent of parent note redaction:** redacting a source via `POST /api/sources/{id}/redact` does NOT redact the parent timeline_entry, and vice-versa. The two columns are separate; the redacted source becomes a tombstone chip on the lead's timeline while the parent note continues to render normally.
+- **(M3.1a) Meetings are not coaching notes:** Fireflies-derived meeting records live in their own table (`meeting_records`) with their own RLS and audit shape. They never appear in `timeline_entries`. Rule Zero: a Fireflies-ingested meeting can never be confused with a human-authored coaching note. The UI renders them in a visually distinct "Meeting intelligence" section above the timeline.
+- **(M3.1a) Meeting ingest has no human actor:** the sync runs as a seeded `service` principal (`role='service'`, deterministic UUID). It cannot be re-used for human-facing flows: the `fireflies_ingest` purpose is only accepted under `actor.role='service'` (RLS WITH CHECK). The service identity has no email, no SSO link, and no session.
+- **(M3.1a) Ingest is not per-row audited; sync is observable instead:** writes to `meeting_records` and `meeting_participants` do not currently land an `audit.write_attempts` row per meeting — the rationale is that the sync is a batch, idempotent, service-owned process whose canonical record is the structured log (`fireflies_sync_started`, `fireflies_sync_page`, `fireflies_sync_meeting`, `fireflies_sync_completed`) emitted on every run. The lead-facing reads (`GET /api/meetings/{id}` and `/open`) are per-call audited via the same two-event model as coaching notes. Per-meeting ingest audit is a future hardening item (logged in `docs/M3.0-fireflies-design.md` open follow-ups).
+- **(M3.1a) Meeting → contractor mapping is verified-email-only:** participants are matched against `people.email` (case-insensitive). No fuzzy name matching. A meeting with multiple contractor matches becomes `mapping_status=ambiguous`, subject_person_id NULL. A meeting with zero contractor matches becomes `mapping_status=unmatched`. Both states are invisible to leads under `meeting_view`; only `policy_owner` under `meeting_intake_review` can SELECT them. The intake-review UI is deferred.
+- **(M3.1a) Lead visibility derives from active relationships, not per-meeting grants:** unlike coaching notes (which use per-record `visibility_grants`), meeting RLS joins against `relationships` (lead_id, contractor_id, ended_at IS NULL). When a relationship ends, the lead immediately stops seeing the contractor's meetings — historical visibility is NOT preserved across relationship transitions. (This is a deliberate divergence from coaching-note semantics; lifetime of meeting visibility is shorter because the data is ingested metadata, not authored content.)
+- **(M3.1a) Meeting "open in Fireflies" mirrors the M2.6 source-interstitial pattern:** `GET /api/meetings/{id}/open` audits via `meetings.ReadMeeting`, then renders an internal HTML page (not a 302) with `rel="noreferrer noopener"` on the Continue anchor and the same hardening headers (`Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`). Unauthorized actors get a uniform 404 with no Fireflies URL in the body.
+- **(M3.1a) The AI-content gate does NOT apply to M3.1a:** the M3.0a provider-posture CI check (`m3_posture_check`) is gated on `M3_AI_ENABLED=true`. M3.1a copies no AI-derived content; the gate is correctly a no-op for this slice. M3.1b will turn the gate on when summaries + action items land.
 
 ## Test Contract
 

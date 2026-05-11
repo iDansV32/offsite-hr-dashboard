@@ -19,13 +19,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"log/slog"
 	"os"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"offsite.com/hr-dashboard/internal/coaching"
+	"offsite.com/hr-dashboard/internal/meetings"
 )
 
 // Deterministic UUIDs. The "5eed" prefix makes seed data easy to spot
@@ -83,7 +87,13 @@ func run() error {
 		return fmt.Errorf("check existing seed: %w", err)
 	}
 	if leadExists {
-		fmt.Println("seed: already applied, skipping")
+		fmt.Println("seed: already applied, skipping personnel + notes")
+		// Meetings are idempotent (UNIQUE on fireflies_meeting_id); rerun
+		// them even on already-seeded DBs so M3.1a fixtures land for an
+		// older personnel seed.
+		if err := seedMeetings(ctx, appPool); err != nil {
+			return err
+		}
 		printSummary()
 		return nil
 	}
@@ -175,7 +185,71 @@ func run() error {
 		return fmt.Errorf("revoke B consent: %w", err)
 	}
 
+	if err := seedMeetings(ctx, appPool); err != nil {
+		return err
+	}
+
 	printSummary()
+	return nil
+}
+
+// seedMeetings drives meetings.Sync against a deterministic FakeClient
+// so the dev UI lands on populated meeting intelligence. Uses the real
+// sync path (RLS, service principal, classification, idempotent
+// upsert) — same code that production runs.
+func seedMeetings(ctx context.Context, pool *pgxpool.Pool) error {
+	const (
+		leadEmail        = "lola.reyes@example.com"
+		contractorAEmail = "aurora.sato@example.com"
+		contractorBEmail = "tomas.albright@example.com"
+	)
+	transcripts := []meetings.FirefliesTranscript{
+		{
+			ID:             "seed-ff-001",
+			Title:          "1:1 — performance review",
+			DateString:     time.Now().UTC().Add(-72 * time.Hour).Format(time.RFC3339),
+			Duration:       45,
+			OrganizerEmail: leadEmail,
+			TranscriptURL:  "https://app.fireflies.ai/view/seed-001",
+			MeetingLink:    "https://zoom.us/j/seed001",
+			Attendees: []meetings.FirefliesAttendee{
+				{Email: leadEmail, DisplayName: "Lola Reyes"},
+				{Email: contractorAEmail, DisplayName: "Aurora Sato"},
+			},
+		},
+		{
+			ID:             "seed-ff-002",
+			Title:          "Renewal pipeline walkthrough",
+			DateString:     time.Now().UTC().Add(-10 * 24 * time.Hour).Format(time.RFC3339),
+			Duration:       30,
+			OrganizerEmail: leadEmail,
+			TranscriptURL:  "https://app.fireflies.ai/view/seed-002",
+			Attendees: []meetings.FirefliesAttendee{
+				{Email: leadEmail, DisplayName: "Lola Reyes"},
+				{Email: contractorAEmail, DisplayName: "Aurora Sato"},
+			},
+		},
+		{
+			ID:             "seed-ff-003",
+			Title:          "Q2 team sync",
+			DateString:     time.Now().UTC().Add(-17 * 24 * time.Hour).Format(time.RFC3339),
+			Duration:       60,
+			OrganizerEmail: leadEmail,
+			TranscriptURL:  "https://app.fireflies.ai/view/seed-003",
+			MeetingLink:    "https://meet.google.com/abc-defg-hij",
+			Attendees: []meetings.FirefliesAttendee{
+				{Email: leadEmail, DisplayName: "Lola Reyes"},
+				{Email: contractorAEmail, DisplayName: "Aurora Sato"},
+				{Email: contractorBEmail, DisplayName: "Tomas Albright"},
+			},
+		},
+	}
+	client := &meetings.FakeClient{Pages: [][]meetings.FirefliesTranscript{transcripts, {}}}
+	// Silent logger — seed already prints its own summary.
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if _, err := meetings.Sync(ctx, pool, client, meetings.SyncOptions{Logger: logger}); err != nil {
+		return fmt.Errorf("seed meetings: %w", err)
+	}
 	return nil
 }
 
@@ -321,5 +395,8 @@ func printSummary() {
 	fmt.Println("  returns no visible notes and the composer is paused.")
 	fmt.Println()
 	fmt.Println("  Renata has no notes (past stewardship, demo only).")
+	fmt.Println()
+	fmt.Println("  Aurora's profile also has 3 Fireflies meeting records")
+	fmt.Println("  ingested via the meetings.Sync path (M3.1a).")
 	fmt.Println("=========================================================")
 }

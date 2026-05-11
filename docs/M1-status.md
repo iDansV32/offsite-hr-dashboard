@@ -76,6 +76,52 @@ _Hardening since M1 acceptance:_
   modal, which gains a "Redact source" affordance for
   policy_owner with confirm copy clarifying that the parent note
   is untouched. Closes M2.3 follow-up #1.
+* **M3.1a — Fireflies metadata ingest + meeting intelligence:**
+  the first M3 slice that touches Fireflies. Metadata only — no
+  AI summaries, no action items, no transcript body. Two migrations:
+  017 adds `record_type='meeting'` + `person_role='service'` + three
+  purposes (`fireflies_ingest`, `meeting_view`, `meeting_intake_review`)
+  in their own commit so the new enum values are usable in 018;
+  018 creates `meeting_records` + `meeting_participants` with FORCE
+  RLS, seeds a deterministic service principal
+  (`5e7e1ce0-0000-0000-0000-000000000001`), and lands the policies:
+  lead SELECT under `meeting_view` joins through active
+  `relationships` (no per-meeting `visibility_grants` row),
+  policy_owner SELECT under `meeting_intake_review` (UI deferred),
+  service INSERT/UPDATE under `fireflies_ingest` with `role='service'`
+  WITH CHECK. New `internal/meetings` package: `FirefliesClient`
+  interface + `LiveClient` (HTTPS GraphQL, projects only the M3.1a
+  metadata fields) + `FakeClient` (tests); classification + mapping
+  per design v1.1 (verified-email-only, no fuzzy matching); offset
+  paginated sync that skips `is_live=true`, upserts via
+  `ON CONFLICT (fireflies_meeting_id)`, rebuilds the participant
+  set per run, and emits structured counters every page + per
+  meeting; an audited list + detail read path. CLI at
+  `cmd/hr_dashboard_fireflies_sync` defaults to dry-run
+  (`--apply=false`), reads `HR_FIREFLIES_API_KEY` and
+  `APP_DATABASE_URL`. New API routes (audit-mirroring the M2.3 /
+  M2.6 source patterns): `GET /api/contractors/{id}/meetings`
+  (RLS-only list, no per-row audit), `GET /api/meetings/{id}`
+  (audited via `audit.ReadRecord`), and `GET /api/meetings/{id}/open`
+  (audited HTML interstitial with `rel="noreferrer noopener"` +
+  `Cache-Control: no-store` + `Referrer-Policy: no-referrer` +
+  `X-Frame-Options: DENY`; uniform 404 on any deny). UI grows a
+  "Meeting intelligence" section above the timeline on each
+  contractor profile, visually distinct so leads never confuse what
+  Fireflies ingested with what they wrote. 19 new tests pass
+  (8 sync/classify/parse unit + integration; 9 read/RLS via the
+  harness; 11 HTTP E2E covering allow + deny + cross-purpose +
+  unauthenticated + interstitial security). Access-control fixture
+  matrix bumped to v2.1 with the new "Meetings (M3.1a)" section
+  and meeting-ingest write rows. Seed CLI extended to drive
+  `meetings.Sync` against a `FakeClient` so the dev UI lands on
+  three populated meeting cards under Aurora's profile. **What this
+  does NOT include:** AI summary / action item ingest (gated on
+  M3.0a posture file → M3.1b); transcript body (separate design
+  pass, never on the M3 roadmap); manual mapping override UI for
+  ambiguous/unmatched meetings (M3.3 candidate); webhook ingest
+  (poll-only for MVP); per-meeting ingest audit row (logs are the
+  canonical record for the batch sync — future hardening).
 * **M3.0 — Fireflies integration design doc:** locked-decisions
   document at [`docs/M3.0-fireflies-design.md`](M3.0-fireflies-design.md).
   The seven open questions from the M3 roadmap are answered.
@@ -201,6 +247,40 @@ _Hardening since M1 acceptance:_
 
 Logged at acceptance time and held here so future-me sees them before
 declaring a slice "done for real."
+
+### From M3.1a acceptance (2026-05-11)
+
+1. **Per-meeting ingest audit row.** Sync currently records its
+   activity through structured logs (`fireflies_sync_*`). Compare
+   with the coaching-note write path, which lands an
+   `audit.write_attempts` row per attempt. A per-meeting ingest
+   audit row would make ingest discoverable via the same audit
+   surface as everything else; the cost is a higher write volume
+   on full re-syncs. Decide in an M3.x hardening slice.
+2. **Mark-unavailable / mirror-on-deletion pass.** The design doc
+   locks "Mirror-on-deletion": if a meeting becomes inaccessible
+   in Fireflies, flip `availability_status='unavailable'`. M3.1a
+   handles UPSERT but not the inverse (detect meetings the sync
+   no longer returns). A second pass or a separate reconcile
+   command lands later. Until it ships, deleted Fireflies
+   meetings remain marked `available` in our DB.
+3. **Intake review UI for ambiguous / unmatched meetings.** The
+   `meeting_intake_review` purpose + SELECT policy are in place
+   (migration 018). No UI surfaces them yet. M3.3 candidate.
+4. **Manual mapping override.** When the intake-review UI lands,
+   it needs an action to assign an ambiguous/unmatched meeting
+   to a contractor (or mark it as not-coachable). M3.3 candidate.
+5. **Migration role can't seed meeting fixtures directly.** Forced
+   RLS on `meeting_records` blocks the migration role from
+   INSERT. The seed CLI now drives `meetings.Sync` through a
+   `FakeClient` to land dev fixtures — production-shape writes,
+   real RLS, real classification. No matrix change needed; the
+   pattern is intentional (matches the coaching-note seed shape).
+6. **`policy_owner` cannot use `meeting_view`:** confirmed by
+   tests. The cross-purpose escalation is denied at RLS. Logged
+   here so a future "policy_owner can see all meetings" feature
+   request lands as an explicit new purpose, not a quiet RLS
+   widening.
 
 ### From M3.0a acceptance (2026-05-11)
 

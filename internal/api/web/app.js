@@ -517,6 +517,10 @@ async function refreshTimeline() {
     renderProfile();
     renderTimeline();
     renderComposerState();
+    // Meetings load in parallel — they're a sibling surface, not part
+    // of the timeline response shape. A failure here should NOT take
+    // the timeline down with it, so we catch separately.
+    refreshMeetings();
   } catch (err) {
     // Surface the error in the UI rather than silently leaving the
     // user on the placeholder. Network errors, API 4xx/5xx, or JS
@@ -532,6 +536,104 @@ async function refreshTimeline() {
       ph.textContent = 'Could not load this contractor: ' + (err && err.message ? err.message : String(err));
     }
   }
+}
+
+async function refreshMeetings() {
+  if (!state.currentContractorId) return;
+  const listEl = $('#meetings-list');
+  const emptyEl = $('#meetings-empty');
+  if (!listEl) return;
+  try {
+    const resp = await api('GET', `/api/contractors/${state.currentContractorId}/meetings`);
+    state.meetings = (resp && resp.meetings) || [];
+  } catch (err) {
+    // Don't blow up the profile if /meetings fails — log + render
+    // empty state. The lead's primary surface (the timeline) is
+    // independent of meeting intelligence in M3.1a.
+    console.error('refreshMeetings failed:', err);
+    state.meetings = [];
+  }
+  renderMeetings();
+  emptyEl.hidden = state.meetings.length > 0;
+}
+
+function renderMeetings() {
+  const listEl = $('#meetings-list');
+  if (!listEl) return;
+  listEl.innerHTML = '';
+  for (const m of (state.meetings || [])) {
+    listEl.appendChild(renderMeetingCard(m));
+  }
+}
+
+function renderMeetingCard(m) {
+  const wrap = el('article', {
+    className: 'meeting',
+    'aria-label': `Meeting: ${m.title || 'Untitled'}`,
+  });
+
+  // Header: title, type pill, time.
+  const header = el('div', { className: 'meeting__header' },
+    el('div', { className: 'meeting__title-row' },
+      el('h3', { className: 'meeting__title' }, m.title || '(untitled)'),
+      meetingTypeBadge(m.meetingType),
+    ),
+    el('span', { className: 'meeting__time' }, formatMeetingTime(m.startedAt, m.durationMinutes)),
+  );
+  wrap.appendChild(header);
+
+  // Meta line: organizer + participant count.
+  const metaPieces = [];
+  if (m.organizerName) {
+    metaPieces.push(`Organised by ${m.organizerName}`);
+  } else if (m.organizerEmail) {
+    metaPieces.push(`Organised by ${m.organizerEmail}`);
+  }
+  if (typeof m.participantCount === 'number') {
+    const noun = m.participantCount === 1 ? 'participant' : 'participants';
+    metaPieces.push(`${m.participantCount} ${noun}`);
+  }
+  if (metaPieces.length > 0) {
+    wrap.appendChild(el('p', { className: 'meeting__meta' }, metaPieces.join(' · ')));
+  }
+
+  // Open in Fireflies. Same audited-interstitial pattern as source
+  // links — never render a raw href to the external URL.
+  const openBtn = el('button', {
+    type: 'button',
+    className: 'meeting__open',
+    'aria-label': `Open meeting "${m.title || 'untitled'}" in Fireflies (audited)`,
+    onclick: () => {
+      window.open(
+        `/api/meetings/${encodeURIComponent(m.id)}/open`,
+        '_blank',
+        'noopener,noreferrer',
+      );
+    },
+  }, 'Open in Fireflies');
+  wrap.appendChild(el('div', { className: 'meeting__actions' }, openBtn));
+
+  return wrap;
+}
+
+function meetingTypeBadge(meetingType) {
+  const label = {
+    one_on_one: '1:1',
+    internal: 'Internal',
+    client_call: 'Client call',
+    unknown: 'Unclassified',
+  }[meetingType] || meetingType;
+  return el('span', {
+    className: `meeting__type meeting__type--${meetingType || 'unknown'}`,
+  }, label);
+}
+
+function formatMeetingTime(iso, durationMinutes) {
+  const base = formatDate(iso);
+  if (durationMinutes && durationMinutes > 0) {
+    return `${base} · ${durationMinutes} min`;
+  }
+  return base;
 }
 
 async function submitNote() {

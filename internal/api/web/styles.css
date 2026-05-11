@@ -569,6 +569,122 @@ input:disabled, textarea:disabled, select:disabled, button:disabled {
   border-radius: 0 4px 4px 0;
 }
 
+/* ---- Meeting intelligence (M3.1a) ----
+   Visually distinct from coaching notes so leads never confuse what
+   they wrote (timeline) with what Fireflies ingested (here). The
+   "Fireflies metadata" pill in the header makes the source explicit;
+   the cards use a tighter, denser style than note cards. */
+.meetings {
+  margin: 0 0 32px;
+  padding: 16px 18px 18px;
+  border: 1px solid var(--clay-line);
+  background: var(--cream);
+  border-radius: 6px;
+}
+.meetings__header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 6px;
+}
+.meetings__heading {
+  margin: 0;
+  font-family: var(--serif);
+  font-weight: 500;
+  font-size: 17px;
+  color: var(--ink);
+}
+.meetings__pill {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+  background: var(--cream-soft);
+  border: 1px solid var(--clay-line);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+.meetings__copy {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--ink-muted);
+  line-height: 1.5;
+}
+.meetings__list { display: flex; flex-direction: column; gap: 8px; }
+.meetings__empty {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-muted);
+  font-style: italic;
+}
+.meeting {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  background: var(--cream-soft);
+  border: 1px solid var(--clay-line);
+  border-radius: 4px;
+}
+.meeting__header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.meeting__title-row { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.meeting__title {
+  margin: 0;
+  font-family: var(--sans);
+  font-weight: 500;
+  font-size: 14px;
+  color: var(--ink);
+}
+.meeting__type {
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--clay-line);
+  color: var(--ink-soft);
+  background: var(--cream);
+}
+.meeting__type--one_on_one { border-color: var(--clay); color: var(--ink); }
+.meeting__type--internal { background: var(--cream); }
+.meeting__type--client_call { border-color: var(--coral); color: var(--coral); }
+.meeting__type--unknown { color: var(--ink-muted); }
+.meeting__time {
+  font-size: 12px;
+  color: var(--ink-muted);
+  font-family: var(--mono);
+}
+.meeting__meta {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.meeting__actions {
+  margin-top: 4px;
+  display: flex;
+  justify-content: flex-end;
+}
+.meeting__open {
+  font-family: var(--sans);
+  font-size: 12px;
+  color: var(--ink);
+  background: transparent;
+  border: 1px solid var(--clay-line);
+  border-radius: 4px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+.meeting__open:hover { background: var(--cream); }
+.meeting__open:focus-visible {
+  outline: 2px solid var(--coral);
+  outline-offset: 2px;
+}
+
 /* ---- Timeline ---- */
 .timeline { display: flex; flex-direction: column; gap: 14px; margin: 0 0 36px; }
 .note {
