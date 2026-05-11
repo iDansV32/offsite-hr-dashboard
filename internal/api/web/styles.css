@@ -30,6 +30,14 @@
 html, body { margin: 0; padding: 0; background: var(--cream); color: var(--ink); font-family: var(--sans); }
 body { min-height: 100vh; display: flex; flex-direction: column; font-size: 15px; line-height: 1.5; }
 
+/* Universal hidden enforcement. Several rules below set `display: flex`
+ * or `display: grid` on classes whose elements may also carry the HTML
+ * `hidden` attribute (.modal, .placeholder, .composer__correction, ...).
+ * Without this, those rules win on specificity grounds and `hidden`
+ * silently has no effect. !important is justified: there is no
+ * legitimate case for a `hidden` element to be visually present. */
+[hidden] { display: none !important; }
+
 /* ---- Top bar ---- */
 .topbar {
   display: flex;
@@ -312,13 +320,8 @@ body { min-height: 100vh; display: flex; flex-direction: column; font-size: 15px
 #composer:has(.composer__blocked) .composer__body { opacity: 0.5; pointer-events: none; }
 #composer:has(.composer__blocked) .composer__submit { opacity: 0.45; cursor: not-allowed; }
 
-/* ---- Modals ----
- * `.modal` overrides the browser's default `[hidden] { display: none }`
- * because both selectors have specificity (0,1,0) and the class comes
- * later. The `.modal[hidden]` rule below (specificity 0,2,0) restores
- * the hidden semantics so HTML `hidden` actually hides modals. */
+/* ---- Modals ---- */
 .modal { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 50; }
-.modal[hidden] { display: none; }
 .modal__backdrop { position: absolute; inset: 0; background: rgba(31, 29, 24, 0.35); }
 .modal__panel {
   position: relative;
