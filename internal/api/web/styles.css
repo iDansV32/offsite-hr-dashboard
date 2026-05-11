@@ -295,6 +295,22 @@ body { min-height: 100vh; display: flex; flex-direction: column; font-size: 15px
 .composer__submit:hover { background: #b34935; }
 .composer__submit:disabled { opacity: 0.5; cursor: not-allowed; }
 .composer__error { color: var(--coral); font-size: 12px; margin-top: 8px; }
+.composer__blocked {
+  background: var(--cream);
+  border: 1px dashed var(--clay);
+  border-radius: 4px;
+  padding: 12px 14px;
+  margin: 0 0 14px;
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+.composer__blocked strong { color: var(--ink); display: block; margin-bottom: 4px; font-weight: 600; }
+.composer__blocked p { margin: 0; font-size: 13px; }
+/* Dim the rest of the composer when paused so the blocked state reads
+   at a glance without an explicit overlay. */
+#composer:has(.composer__blocked) .composer__kind-group,
+#composer:has(.composer__blocked) .composer__body { opacity: 0.5; pointer-events: none; }
+#composer:has(.composer__blocked) .composer__submit { opacity: 0.45; cursor: not-allowed; }
 
 /* ---- Modals ---- */
 .modal { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 50; }

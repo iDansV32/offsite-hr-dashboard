@@ -185,10 +185,18 @@ function renderNote(note) {
   ));
 
   if (note.redacted) {
+    // Tombstone shows date, reviewer, and a high-level reason category
+    // only — never the original body or the encrypted justification.
+    const metaPieces = [];
+    if (note.redactedAt) metaPieces.push(`Redacted ${formatDateOnly(note.redactedAt)}`);
+    if (note.redactedByName) metaPieces.push(`by ${note.redactedByName}`);
+    if (note.redactedReasonCategory) metaPieces.push(`category: ${note.redactedReasonCategory.replace(/_/g, ' ')}`);
+    const metaText = metaPieces.length
+      ? metaPieces.join(' · ')
+      : 'Redaction details available via policy review.';
     wrap.appendChild(el('p', { className: 'note__tombstone' },
       'This note was redacted. The body is no longer surfaced on this record.',
-      el('span', { className: 'note__tombstone-meta' },
-        `Redacted entry · category surfaced only via policy review.`),
+      el('span', { className: 'note__tombstone-meta' }, metaText),
     ));
   } else {
     wrap.appendChild(el('p', { className: 'note__body' }, note.body || ''));
@@ -253,6 +261,13 @@ async function loadActor() {
 async function loadContractors() {
   state.contractors = await api('GET', '/api/contractors');
   renderSidebar();
+  // Auto-select the first active contractor on initial load so the
+  // lead lands on a populated workspace rather than the placeholder.
+  // Server sorts by started_at ASC, so this picks the longest-
+  // tenured relationship.
+  if (!state.currentContractorId && state.contractors.active.length > 0) {
+    await selectContractor(state.contractors.active[0].id);
+  }
 }
 
 async function selectContractor(id) {
@@ -268,12 +283,14 @@ async function refreshTimeline() {
     const resp = await api('GET', `/api/contractors/${state.currentContractorId}/timeline`);
     state.currentContractor = resp.contractor;
     state.notes = resp.notes || [];
+    state.canWrite = resp.canWrite !== false; // default to true if absent
     renderProfile();
     renderTimeline();
     renderComposerState();
   } catch (err) {
     state.currentContractor = null;
     state.notes = [];
+    state.canWrite = false;
     renderProfile();
     renderTimeline();
     showComposerError(err.message);
@@ -324,6 +341,37 @@ function renderComposerState() {
     corrEl.hidden = false;
   } else {
     corrEl.hidden = true;
+  }
+
+  // Toggle the composer's blocked/paused state based on canWrite from
+  // the timeline response. When blocked: disable inputs and submit,
+  // show neutral copy. When active: re-enable.
+  const composer = $('#composer');
+  const submit = $('#composer-submit');
+  const bodyTA = $('#composer-body');
+  const heading = composer.querySelector('.composer__heading');
+  let blockedNotice = composer.querySelector('.composer__blocked');
+
+  if (state.canWrite === false) {
+    submit.disabled = true;
+    bodyTA.disabled = true;
+    composer.querySelectorAll('input[name=kind]').forEach(r => r.disabled = true);
+    if (!blockedNotice) {
+      blockedNotice = el('div', { className: 'composer__blocked' },
+        el('strong', {}, 'Coaching notes paused for this contractor.'),
+        el('p', {},
+          'New notes can’t be added right now. Existing entries remain in the record.',
+        ),
+      );
+      composer.insertBefore(blockedNotice, heading.nextSibling);
+    }
+    heading.textContent = 'Composer paused';
+  } else {
+    submit.disabled = false;
+    bodyTA.disabled = false;
+    composer.querySelectorAll('input[name=kind]').forEach(r => r.disabled = false);
+    if (blockedNotice) blockedNotice.remove();
+    heading.textContent = 'Add to the record';
   }
 }
 

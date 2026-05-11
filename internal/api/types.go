@@ -27,8 +27,9 @@ type contractorsResponse struct {
 
 // timelineNote is one note in the timeline render. Body is empty for
 // redacted notes; the client renders the tombstone state from the
-// Redacted flag + RedactedReasonCategory (only present when a
-// resolved redaction request supplied one).
+// Redacted flag plus RedactedAt / RedactedByName / RedactedReasonCategory
+// when present (populated when the redaction resolved a request that
+// supplied a reason category).
 type timelineNote struct {
 	ID         string  `json:"id"`
 	Kind       string  `json:"kind"`
@@ -37,6 +38,13 @@ type timelineNote struct {
 	Body       string  `json:"body,omitempty"`
 	Redacted   bool    `json:"redacted"`
 	CorrectsID *string `json:"correctsId,omitempty"`
+
+	// Redaction metadata, populated when Redacted is true. Date,
+	// reviewer name, and high-level category — never the encrypted
+	// justification text.
+	RedactedAt             string `json:"redactedAt,omitempty"`
+	RedactedByName         string `json:"redactedByName,omitempty"`
+	RedactedReasonCategory string `json:"redactedReasonCategory,omitempty"`
 
 	// Pending redaction request metadata, when one exists. Never
 	// includes decrypted justification — only the canonical category.
@@ -52,6 +60,13 @@ type pendingRedactionInfo struct {
 type timelineResponse struct {
 	Contractor contractorSummary `json:"contractor"`
 	Notes      []timelineNote    `json:"notes"`
+	// CanWrite is false when the contractor's manual_coaching_note
+	// consent is inactive OR the lead's relationship to them has
+	// ended. The UI uses this to render a paused-composer state with
+	// neutral copy. The reason isn't surfaced (consent vs ended
+	// relationship is a policy detail the lead doesn't need on the
+	// composer surface).
+	CanWrite bool `json:"canWrite"`
 }
 
 // createNoteRequest is the JSON body for POST /api/coaching-notes.

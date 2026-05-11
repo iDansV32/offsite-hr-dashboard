@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -38,12 +39,15 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListContractors(w http.ResponseWriter, r *http.Request) {
 	actor, _ := actorFromContext(r.Context())
 
+	// Sort by started_at ASC so the longest-tenured relationship sits
+	// at the top — that's typically the lead's most context-laden
+	// contractor and the natural focus on initial load.
 	rows, err := s.pool.Query(r.Context(), `
 		SELECT p.id, p.display_name, r.started_at, r.ended_at
 		FROM relationships r
 		JOIN people p ON p.id = r.contractor_id
 		WHERE r.lead_id = $1 AND r.redacted_at IS NULL
-		ORDER BY r.started_at DESC`, actor.ID)
+		ORDER BY r.started_at ASC`, actor.ID)
 	if err != nil {
 		writeServerError(w, err)
 		return
@@ -166,10 +170,44 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	canWrite, err := s.contractorCanWrite(r.Context(), actor.ID, contractorID)
+	if err != nil {
+		writeServerError(w, err)
+		return
+	}
+
 	writeJSON(w, http.StatusOK, timelineResponse{
 		Contractor: *contractor,
 		Notes:      notes,
+		CanWrite:   canWrite,
 	})
+}
+
+// contractorCanWrite reports whether the actor can currently write a
+// new coaching note about the contractor: the relationship must be
+// active AND the contractor's manual_coaching_note consent must be
+// active. Mirrors the gates inside coaching.WriteManualCoachingNote's
+// decider so the UI's blocked-composer state matches what the API
+// would actually deny.
+func (s *Server) contractorCanWrite(ctx context.Context, actorID, contractorID uuid.UUID) (bool, error) {
+	var canWrite bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT
+			EXISTS (
+				SELECT 1 FROM relationships
+				WHERE lead_id = $1 AND contractor_id = $2
+				  AND ended_at IS NULL AND redacted_at IS NULL
+			)
+			AND
+			EXISTS (
+				SELECT 1 FROM consents
+				WHERE person_id = $2 AND purpose_name = 'manual_coaching_note'
+				  AND revoked_at IS NULL AND redacted_at IS NULL
+			)`, actorID, contractorID).Scan(&canWrite)
+	if err != nil {
+		return false, fmt.Errorf("contractor canWrite check: %w", err)
+	}
+	return canWrite, nil
 }
 
 // handleCreateNote creates a coaching note (or correction). Body, kind,
@@ -423,12 +461,27 @@ func (s *Server) fetchNote(
 			return timelineNote{}, err
 		}
 	}
+	var (
+		redactedAt             *time.Time
+		redactedByID           *uuid.UUID
+		redactedReasonCategory *string
+	)
 	err = mtx.QueryRow(ctx, `
-		SELECT cn.kind::text, te.author_id, te.created_at, te.corrects_id
+		SELECT cn.kind::text, te.author_id, te.created_at, te.corrects_id,
+		       te.redacted_at, te.redacted_by,
+		       (
+		           SELECT rr.reason_category::text
+		           FROM redaction_requests rr
+		           JOIN redaction_request_resolutions rrr ON rrr.request_id = rr.id
+		           WHERE rr.timeline_entry_id = te.id
+		             AND rrr.outcome = 'redacted'
+		           ORDER BY rrr.resolved_at DESC
+		           LIMIT 1
+		       )
 		FROM coaching_notes cn
 		JOIN timeline_entries te ON te.id = cn.timeline_entry_id
 		WHERE te.id = $1`, entryID,
-	).Scan(&kind, &authorID, &createdAt, &correctsID)
+	).Scan(&kind, &authorID, &createdAt, &correctsID, &redactedAt, &redactedByID, &redactedReasonCategory)
 	if err != nil {
 		return timelineNote{}, err
 	}
@@ -436,6 +489,14 @@ func (s *Server) fetchNote(
 		`SELECT display_name FROM people WHERE id = $1`, authorID,
 	).Scan(&authorName); err != nil {
 		authorName = "(unknown)"
+	}
+	var redactedByName string
+	if redactedByID != nil {
+		if err := mtx.QueryRow(ctx,
+			`SELECT display_name FROM people WHERE id = $1`, *redactedByID,
+		).Scan(&redactedByName); err != nil {
+			redactedByName = "(unknown reviewer)"
+		}
 	}
 
 	note := timelineNote{
@@ -451,6 +512,15 @@ func (s *Server) fetchNote(
 	if correctsID != nil {
 		s := correctsID.String()
 		note.CorrectsID = &s
+	}
+	if res.Redacted {
+		if redactedAt != nil {
+			note.RedactedAt = formatTime(*redactedAt)
+		}
+		note.RedactedByName = redactedByName
+		if redactedReasonCategory != nil {
+			note.RedactedReasonCategory = *redactedReasonCategory
+		}
 	}
 	return note, nil
 }
