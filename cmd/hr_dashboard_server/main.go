@@ -33,18 +33,17 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	dbURL := os.Getenv("APP_DATABASE_URL")
-	if dbURL == "" {
+	cfg := api.EnvConfig()
+	if cfg.AppDBURL == "" {
 		return errors.New("APP_DATABASE_URL is required")
 	}
 
-	pool, err := pgxpool.New(ctx, dbURL)
+	pool, err := pgxpool.New(ctx, cfg.AppDBURL)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
 
-	cfg := api.EnvConfig()
 	server, err := api.NewServer(pool, cfg)
 	if err != nil {
 		return err

@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"offsite.com/hr-dashboard/internal/api"
+	"offsite.com/hr-dashboard/internal/auth"
 )
 
 const testEncryptionKey = "api-test-key"
@@ -65,6 +66,176 @@ func TestStartup_RequiresEncryptionKey(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "HR_COACHING_NOTE_KEY") {
 		t.Errorf("expected encryption key error, got: %v", err)
+	}
+}
+
+// ---- production safety rail tests (M2.0a) ----
+
+// prodSafeConfig returns a Config that satisfies every production
+// invariant. Tests mutate one field at a time and assert refusal;
+// the unmutated baseline must pass.
+func prodSafeConfig() api.Config {
+	return api.Config{
+		Addr:          "10.0.0.1:8090",
+		DevAuthEnv:    "", // dev auth must be off in prod
+		Env:           "production",
+		EncryptionKey: "a-very-long-real-production-key-not-the-example-default",
+		AuthConfig: auth.Config{
+			GoogleClientID:     "fake-prod-client.apps.googleusercontent.com",
+			GoogleClientSecret: "fake-prod-secret",
+			GoogleRedirectURL:  "https://hr.example.com/auth/callback",
+			GoogleHostedDomain: "example.com",
+			SecureCookies:      true,
+		},
+		AppDBURL:       "postgres://app_user:realpw@db.internal:5432/hr",
+		MigrationDBURL: "postgres://mig_user:realpw@db.internal:5432/hr",
+	}
+}
+
+// TestStartup_ProdBaselinePasses asserts the prodSafeConfig template
+// itself is accepted — every refusal test below mutates this baseline,
+// so if the baseline is wrong every refusal test is meaningless.
+func TestStartup_ProdBaselinePasses(t *testing.T) {
+	// nil pool is fine: validate runs before any DB access, and
+	// NewHandlers only stores the pointer.
+	_, err := api.NewServer(nil, prodSafeConfig())
+	if err != nil {
+		t.Fatalf("baseline prod config must pass validate, got: %v", err)
+	}
+}
+
+func TestStartup_ProdRefusals(t *testing.T) {
+	cases := []struct {
+		name      string
+		mutate    func(c *api.Config)
+		wantInErr string
+	}{
+		{
+			name:      "dev auth on in prod",
+			mutate:    func(c *api.Config) { c.DevAuthEnv = "true" },
+			wantInErr: "DEV_AUTH_ENABLED=true",
+		},
+		{
+			name:      "encryption key is the .env.example default",
+			mutate:    func(c *api.Config) { c.EncryptionKey = "local-dev-key-not-for-production" },
+			wantInErr: ".env.example default",
+		},
+		{
+			name:      "encryption key shorter than minProdKeyLen",
+			mutate:    func(c *api.Config) { c.EncryptionKey = "short" },
+			wantInErr: "at least 16 characters",
+		},
+		{
+			name:      "addr empty (no default fallback in prod)",
+			mutate:    func(c *api.Config) { c.Addr = "" },
+			wantInErr: "HR_DASHBOARD_ADDR",
+		},
+		{
+			name:      "google client id missing",
+			mutate:    func(c *api.Config) { c.AuthConfig.GoogleClientID = "" },
+			wantInErr: "GOOGLE_OAUTH_CLIENT_ID",
+		},
+		{
+			name:      "google client secret missing",
+			mutate:    func(c *api.Config) { c.AuthConfig.GoogleClientSecret = "" },
+			wantInErr: "GOOGLE_OAUTH_CLIENT_SECRET",
+		},
+		{
+			name:      "google redirect url missing",
+			mutate:    func(c *api.Config) { c.AuthConfig.GoogleRedirectURL = "" },
+			wantInErr: "GOOGLE_OAUTH_REDIRECT_URL",
+		},
+		{
+			name:      "hosted domain missing",
+			mutate:    func(c *api.Config) { c.AuthConfig.GoogleHostedDomain = "" },
+			wantInErr: "GOOGLE_OAUTH_HOSTED_DOMAIN",
+		},
+		{
+			name:      "secure cookies off",
+			mutate:    func(c *api.Config) { c.AuthConfig.SecureCookies = false },
+			wantInErr: "Secure cookies",
+		},
+		{
+			name:      "app db url empty",
+			mutate:    func(c *api.Config) { c.AppDBURL = "" },
+			wantInErr: "APP_DATABASE_URL must be set",
+		},
+		{
+			name:      "app db url still carrying .env.example password",
+			mutate:    func(c *api.Config) { c.AppDBURL = "postgres://hr_dashboard_app:app_dev_password@prod-db:5432/hr" },
+			wantInErr: "APP_DATABASE_URL contains the .env.example default password",
+		},
+		{
+			name:      "app db url targets localhost",
+			mutate:    func(c *api.Config) { c.AppDBURL = "postgres://app_user:realpw@127.0.0.1:5432/hr" },
+			wantInErr: "APP_DATABASE_URL targets localhost",
+		},
+		{
+			name:      "app db url targets localhost (named)",
+			mutate:    func(c *api.Config) { c.AppDBURL = "postgres://app_user:realpw@localhost:5432/hr" },
+			wantInErr: "APP_DATABASE_URL targets localhost",
+		},
+		{
+			name:      "migration db url still carrying .env.example password",
+			mutate:    func(c *api.Config) { c.MigrationDBURL = "postgres://hr_dashboard_migration:migration_dev_password@prod-db:5432/hr" },
+			wantInErr: "DATABASE_URL contains the .env.example default password",
+		},
+		{
+			name:      "migration db url targets localhost",
+			mutate:    func(c *api.Config) { c.MigrationDBURL = "postgres://mig_user:realpw@127.0.0.1:5432/hr" },
+			wantInErr: "DATABASE_URL targets localhost",
+		},
+		// Migration URL is optional from the server's POV — empty is OK
+		// in prod, the migrate command runs separately.
+		{
+			name:   "migration db url empty is allowed in prod",
+			mutate: func(c *api.Config) { c.MigrationDBURL = "" },
+			// no wantInErr — this case must NOT refuse.
+			wantInErr: "",
+		},
+		// Either casing of the env value should trigger production rules.
+		{
+			name:      "Env=prod (short form) still triggers refusals",
+			mutate:    func(c *api.Config) { c.Env = "prod"; c.AuthConfig.GoogleHostedDomain = "" },
+			wantInErr: "GOOGLE_OAUTH_HOSTED_DOMAIN",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := prodSafeConfig()
+			tc.mutate(&cfg)
+			_, err := api.NewServer(nil, cfg)
+			if tc.wantInErr == "" {
+				if err != nil {
+					t.Errorf("expected no error, got: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Errorf("expected error containing %q, got nil", tc.wantInErr)
+				return
+			}
+			if !strings.Contains(err.Error(), tc.wantInErr) {
+				t.Errorf("error message %q does not contain %q", err.Error(), tc.wantInErr)
+			}
+		})
+	}
+}
+
+// TestStartup_NonProdAddrDefaults asserts the local/dev convenience —
+// HR_DASHBOARD_ADDR defaults to 127.0.0.1:8090 when not explicitly
+// set, but only outside production-tagged envs.
+func TestStartup_NonProdAddrDefaults(t *testing.T) {
+	pool := openPool(t)
+	defer pool.Close()
+	_, err := api.NewServer(pool, api.Config{
+		Addr:          "", // empty
+		DevAuthEnv:    "true",
+		Env:           "local",
+		EncryptionKey: testEncryptionKey,
+	})
+	if err != nil {
+		t.Errorf("non-prod with empty Addr should default and pass; got: %v", err)
 	}
 }
 

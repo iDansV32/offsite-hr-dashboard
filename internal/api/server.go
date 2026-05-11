@@ -7,22 +7,28 @@
 // only way to obtain an authenticated session is the /auth/login →
 // Google callback → session-cookie flow.
 //
-// Startup invariants enforced before serving:
+// Startup invariants enforced before serving (see validate()):
 //
-//  1. HR_COACHING_NOTE_KEY must be set. The server doesn't serve
-//     coaching reads or writes without an encryption key.
+// Universal:
+//  1. HR_COACHING_NOTE_KEY must be set.
+//  2. At least one auth path must be available — dev auth enabled,
+//     or full Google OAuth (CLIENT_ID + SECRET + REDIRECT_URL).
+//  3. DEV_AUTH_ENABLED=true must not coexist with HR_ENV=production.
 //
-//  2. If DEV_AUTH_ENABLED is "true", HR_ENV must NOT be "production"
-//     or "prod". Refusing to start with dev auth in a
-//     production-tagged environment is the lock that prevents dev
-//     auth from accidentally shipping.
-//
-//  3. At least one auth path must be available — either dev auth
-//     enabled, or the Google OAuth credentials configured. Starting
-//     with neither would leave the server unreachable.
-//
-// These checks happen in validate(), which NewServer calls before
-// returning a Server.
+// Production-only (M2.0a — refuse to boot if any of these are wrong
+// while HR_ENV=production/prod):
+//  4. Encryption key must not be the .env.example default and must be
+//     at least 16 characters.
+//  5. HR_DASHBOARD_ADDR must be explicitly set (no default fallback).
+//  6. DEV_AUTH_ENABLED must be off.
+//  7. Full Google OAuth must be configured.
+//  8. GOOGLE_OAUTH_HOSTED_DOMAIN must be set (the cheap guardrail that
+//     restricts sign-in to the organisation's Workspace).
+//  9. Session cookies must be Secure.
+//  10. APP_DATABASE_URL must be set, must not contain the
+//     .env.example local password, and must not target localhost.
+//  11. If DATABASE_URL is set, the same checks apply with the
+//     migration-role default password.
 package api
 
 import (
@@ -56,6 +62,13 @@ type Config struct {
 	// Auth configuration. Empty GoogleClientID disables OAuth (only
 	// usable in local with dev auth enabled).
 	AuthConfig auth.Config
+
+	// DB URLs are not used by the server at runtime (pgxpool is
+	// passed in already), but the production safety check refuses to
+	// boot when these still hold the .env.example local-dev values.
+	// MigrationDBURL is optional; AppDBURL is required in production.
+	AppDBURL       string // value of APP_DATABASE_URL env var
+	MigrationDBURL string // value of DATABASE_URL env var
 }
 
 type Server struct {
@@ -68,7 +81,7 @@ type Server struct {
 }
 
 func NewServer(pool *pgxpool.Pool, cfg Config) (*Server, error) {
-	if err := validate(cfg); err != nil {
+	if err := validate(&cfg); err != nil {
 		return nil, err
 	}
 	devAuthOn := cfg.DevAuthEnv == "true"
@@ -93,29 +106,117 @@ func NewServer(pool *pgxpool.Pool, cfg Config) (*Server, error) {
 }
 
 // validate enforces the startup invariants. Returns the most specific
-// error so misconfiguration is obvious in logs.
-func validate(cfg Config) error {
+// error so misconfiguration is obvious in logs. May mutate cfg to
+// apply safe defaults (e.g., Addr) in non-production environments.
+func validate(cfg *Config) error {
+	devOn := cfg.DevAuthEnv == "true"
+	envProd := cfg.Env == "production" || cfg.Env == "prod"
+
+	// --- encryption key ---
 	if cfg.EncryptionKey == "" {
 		return errors.New("HR_COACHING_NOTE_KEY must be set")
 	}
-	if cfg.Addr == "" {
-		return errors.New("server Addr must be set")
+	if envProd {
+		if cfg.EncryptionKey == envExampleEncryptionKey {
+			return errors.New("HR_COACHING_NOTE_KEY is the .env.example default — refusing to start with HR_ENV=production")
+		}
+		if len(cfg.EncryptionKey) < minProdKeyLen {
+			return fmt.Errorf("HR_COACHING_NOTE_KEY must be at least %d characters when HR_ENV=production", minProdKeyLen)
+		}
 	}
 
-	devOn := cfg.DevAuthEnv == "true"
-	envProd := cfg.Env == "production" || cfg.Env == "prod"
+	// --- listen address ---
+	if cfg.Addr == "" {
+		if envProd {
+			return errors.New("HR_DASHBOARD_ADDR must be explicitly set when HR_ENV=production")
+		}
+		cfg.Addr = "127.0.0.1:8090"
+	}
+
+	// --- dev auth + env interaction ---
 	if devOn && envProd {
 		return fmt.Errorf("refusing to start with DEV_AUTH_ENABLED=true while HR_ENV=%q", cfg.Env)
 	}
 
+	// --- auth path availability ---
+	// In production-tagged envs, give the production-specific error
+	// message first so the operator sees exactly which env vars are
+	// missing rather than the generic "enable DEV_AUTH_ENABLED" hint
+	// (which is meaningless in prod).
 	oauthConfigured := cfg.AuthConfig.GoogleClientID != "" &&
 		cfg.AuthConfig.GoogleClientSecret != "" &&
 		cfg.AuthConfig.GoogleRedirectURL != ""
+	if envProd {
+		switch {
+		case cfg.AuthConfig.GoogleClientID == "":
+			return errors.New("HR_ENV=production requires GOOGLE_OAUTH_CLIENT_ID")
+		case cfg.AuthConfig.GoogleClientSecret == "":
+			return errors.New("HR_ENV=production requires GOOGLE_OAUTH_CLIENT_SECRET")
+		case cfg.AuthConfig.GoogleRedirectURL == "":
+			return errors.New("HR_ENV=production requires GOOGLE_OAUTH_REDIRECT_URL")
+		}
+	}
 	if !devOn && !oauthConfigured {
 		return errors.New("no auth path available: enable DEV_AUTH_ENABLED for local, or configure GOOGLE_OAUTH_CLIENT_ID/SECRET/REDIRECT_URL")
 	}
-	if envProd && !oauthConfigured {
-		return errors.New("HR_ENV=production requires Google OAuth to be configured")
+
+	// --- production-only checks ---
+	if envProd {
+		if cfg.AuthConfig.GoogleHostedDomain == "" {
+			return errors.New("HR_ENV=production requires GOOGLE_OAUTH_HOSTED_DOMAIN to restrict sign-in to the organisation's Workspace")
+		}
+		if !cfg.AuthConfig.SecureCookies {
+			return errors.New("HR_ENV=production requires Secure cookies — Config.AuthConfig.SecureCookies must be true (EnvConfig sets this automatically)")
+		}
+		if err := validateProdDBURL("APP_DATABASE_URL", cfg.AppDBURL, appDevPasswordSubstring); err != nil {
+			return err
+		}
+		// MigrationDBURL is optional from the server's POV (it doesn't
+		// connect with it), but if the operator left the local-dev
+		// value in env we want to refuse — that signals a confused
+		// production deployment.
+		if cfg.MigrationDBURL != "" {
+			if err := validateProdDBURL("DATABASE_URL", cfg.MigrationDBURL, migrationDevPasswordSubstring); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+const (
+	// envExampleEncryptionKey is the literal value shipped in
+	// .env.example for HR_COACHING_NOTE_KEY. We block it in prod so a
+	// "forgot to set the real key" deploy fails closed rather than
+	// silently encrypting everything with a public placeholder.
+	envExampleEncryptionKey = "local-dev-key-not-for-production"
+	// minProdKeyLen is a heuristic lower bound. A real per-environment
+	// key supplied by a secret store is going to be much longer; this
+	// catches the case of someone setting HR_COACHING_NOTE_KEY="x" to
+	// "satisfy" the empty-check.
+	minProdKeyLen = 16
+
+	// Default DB passwords from .env.example. validateProdDBURL refuses
+	// any production URL that still contains them.
+	appDevPasswordSubstring       = "app_dev_password"
+	migrationDevPasswordSubstring = "migration_dev_password"
+)
+
+// validateProdDBURL refuses obviously-misconfigured production DB
+// URLs: empty, still carrying the .env.example default password, or
+// targeting localhost. The localhost check catches the
+// "I forgot to change DATABASE_URL" case; a real production deploy
+// connects to a managed DB host, not 127.0.0.1.
+func validateProdDBURL(name, url, defaultPasswordSubstring string) error {
+	if url == "" {
+		return fmt.Errorf("%s must be set when HR_ENV=production", name)
+	}
+	if strings.Contains(url, defaultPasswordSubstring) {
+		return fmt.Errorf("%s contains the .env.example default password — refusing to start with HR_ENV=production", name)
+	}
+	if strings.Contains(url, "@127.0.0.1") || strings.Contains(url, "@localhost") {
+		return fmt.Errorf("%s targets localhost — refusing to start with HR_ENV=production", name)
 	}
 	return nil
 }
@@ -165,12 +266,10 @@ func (s *Server) Handler() http.Handler {
 }
 
 // EnvConfig builds a Config from process environment. Convenience for
-// main.go; tests construct Config directly.
+// main.go; tests construct Config directly. Defaults are not applied
+// here — validate() decides which defaults are safe for the
+// production-tagged environment.
 func EnvConfig() Config {
-	addr := os.Getenv("HR_DASHBOARD_ADDR")
-	if addr == "" {
-		addr = "127.0.0.1:8090"
-	}
 	authCfg := auth.Config{
 		GoogleClientID:     os.Getenv("GOOGLE_OAUTH_CLIENT_ID"),
 		GoogleClientSecret: os.Getenv("GOOGLE_OAUTH_CLIENT_SECRET"),
@@ -189,11 +288,13 @@ func EnvConfig() Config {
 		}
 	}
 	return Config{
-		Addr:          addr,
-		DevAuthEnv:    os.Getenv("DEV_AUTH_ENABLED"),
-		Env:           os.Getenv("HR_ENV"),
-		EncryptionKey: os.Getenv("HR_COACHING_NOTE_KEY"),
-		AuthConfig:    authCfg,
+		Addr:           os.Getenv("HR_DASHBOARD_ADDR"),
+		DevAuthEnv:     os.Getenv("DEV_AUTH_ENABLED"),
+		Env:            os.Getenv("HR_ENV"),
+		EncryptionKey:  os.Getenv("HR_COACHING_NOTE_KEY"),
+		AuthConfig:     authCfg,
+		AppDBURL:       os.Getenv("APP_DATABASE_URL"),
+		MigrationDBURL: os.Getenv("DATABASE_URL"),
 	}
 }
 

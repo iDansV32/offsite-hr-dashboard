@@ -114,13 +114,36 @@ unreachable.
 authenticated actor is always read from request context (set by
 `auth.RequireSession`), which is the same contract for both paths.
 
-Startup invariants enforced by `api.NewServer`:
+Startup invariants enforced by `api.NewServer` (M2.0a):
+
+Universal:
 1. `HR_COACHING_NOTE_KEY` must be set.
-2. If `DEV_AUTH_ENABLED=true`, `HR_ENV` must not be production-tagged.
-3. At least one auth path must be available — dev auth enabled, or
-   Google OAuth fully configured. The server refuses to start with
-   neither.
-4. `HR_ENV=production` requires Google OAuth to be configured.
+2. At least one auth path must be available — dev auth enabled, or
+   Google OAuth fully configured (CLIENT_ID + SECRET + REDIRECT_URL).
+3. If `DEV_AUTH_ENABLED=true`, `HR_ENV` must not be production-tagged.
+
+Production-only (refuses to boot if any of these fail while
+`HR_ENV=production`/`prod`):
+
+4. `HR_COACHING_NOTE_KEY` must not be the `.env.example` default and
+   must be at least 16 characters.
+5. `HR_DASHBOARD_ADDR` must be explicitly set (no fallback to
+   `127.0.0.1:8090`).
+6. `DEV_AUTH_ENABLED` must be off.
+7. Full Google OAuth must be configured.
+8. `GOOGLE_OAUTH_HOSTED_DOMAIN` must be set (restricts sign-in to the
+   organisation's Workspace).
+9. Session cookies must be `Secure` (set automatically by `EnvConfig`
+   when `HR_ENV` is not local).
+10. `APP_DATABASE_URL` must be set, must not contain the `.env.example`
+    default password (`app_dev_password`), and must not target
+    `@127.0.0.1` / `@localhost`.
+11. If `DATABASE_URL` is set, the same checks apply with the migration
+    role's default password (`migration_dev_password`).
+
+These are tripwires for the most common "forgot to swap env" mistakes,
+not a security boundary. A determined operator can still deploy a
+misconfigured server; the goal is to make the obvious accidents loud.
 
 ## Encryption key
 

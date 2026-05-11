@@ -2,6 +2,16 @@
 
 _Last updated: 2026-05-11._
 
+_Hardening since M1 acceptance:_
+* **M2.0a — production safety rails:** `api.NewServer` refuses to boot
+  with `HR_ENV=production`/`prod` unless every production invariant
+  holds (Google OAuth fully configured + hosted domain set, Secure
+  cookies on, dev auth off, encryption key not the `.env.example`
+  default and ≥16 chars, `HR_DASHBOARD_ADDR` explicit, database URLs
+  not still carrying local-dev passwords or localhost hosts). See the
+  README for the full contract.
+
+
 This is a working v0.5 prototype, not a production system. It is safe
 to demo internally and to keep using for design-validation; it is **not**
 ready for real HR coaching data.
