@@ -136,7 +136,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if err := resolveRedaction(ctx, appPool, noteToRedact.RecordID, requested.RedactionRequestID); err != nil {
+	if err := resolveRedaction(ctx, appPool, noteToRedact.RecordID, requested.RedactionRequestID, encKey); err != nil {
 		return err
 	}
 
@@ -281,13 +281,15 @@ func requestRedaction(ctx context.Context, pool *pgxpool.Pool, key string, recor
 	return res, nil
 }
 
-func resolveRedaction(ctx context.Context, pool *pgxpool.Pool, recordID, requestID uuid.UUID) error {
+func resolveRedaction(ctx context.Context, pool *pgxpool.Pool, recordID, requestID uuid.UUID, encKey string) error {
 	if _, err := coaching.RedactCoachingNote(ctx, pool, coaching.RedactRequest{
 		ActorID:            policyOwnerUUID,
 		RecordID:           recordID,
 		RequestID:          uuid.New(),
 		Reason:             "demo: resolution via seed",
 		RedactionRequestID: requestID,
+		ResolutionCategory: "record_inaccurate",
+		EncryptionKey:      encKey,
 	}); err != nil {
 		return fmt.Errorf("redact: %w", err)
 	}

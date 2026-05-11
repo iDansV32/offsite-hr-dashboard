@@ -86,6 +86,26 @@
         <h3>Justification</h3>
         <p class="queue__detail-justification" id="queue-detail-justification"></p>
       </section>
+      <fieldset class="queue__resolution">
+        <legend class="queue__resolution-legend">Resolution</legend>
+        <label class="queue__resolution-field">
+          <span class="queue__resolution-label">Category <span class="queue__resolution-required">(required)</span></span>
+          <select id="queue-resolution-category" class="queue__resolution-select">
+            <option value="" selected disabled>Select a category…</option>
+            <option value="record_inaccurate">Record inaccurate</option>
+            <option value="inappropriate_content">Inappropriate content</option>
+            <option value="insufficient_basis">Insufficient basis</option>
+            <option value="duplicate_request">Duplicate request</option>
+            <option value="policy_not_met">Policy not met</option>
+            <option value="other">Other</option>
+          </select>
+        </label>
+        <label class="queue__resolution-field">
+          <span class="queue__resolution-label">Notes <span class="queue__resolution-optional">(optional, encrypted, policy-only)</span></span>
+          <textarea id="queue-resolution-notes" class="queue__resolution-notes" rows="3"
+                    placeholder="Internal context. Not shown back in the list view."></textarea>
+        </label>
+      </fieldset>
       <div class="queue__detail-actions">
         <button type="button" class="queue__reject" id="queue-reject">Reject request</button>
         <button type="button" class="queue__approve" id="queue-approve">Approve &amp; redact</button>

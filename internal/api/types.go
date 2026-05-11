@@ -139,17 +139,21 @@ type redactionQueueResponse struct {
 
 // resolvedQueueItem is one entry in the policy-owner history view.
 // Read-only — the UI doesn't expose actions for resolved items.
-// Like the pending shape, body and justification never appear here.
+// Like the pending shape, body, justification, and decrypted
+// resolution notes never appear here. resolutionCategory is what
+// the policy_owner picked when they resolved the request;
+// reasonCategory is what the lead supplied when submitting it.
 type resolvedQueueItem struct {
-	ID             string `json:"id"`
-	SubjectName    string `json:"subjectName"`
-	AuthorName     string `json:"authorName"`
-	RequesterName  string `json:"requesterName"`
-	RequestedAt    string `json:"requestedAt"`
-	ReasonCategory string `json:"reasonCategory"`
-	ResolverName   string `json:"resolverName"`
-	ResolvedAt     string `json:"resolvedAt"`
-	Outcome        string `json:"outcome"` // "redacted" or "rejected"
+	ID                 string `json:"id"`
+	SubjectName        string `json:"subjectName"`
+	AuthorName         string `json:"authorName"`
+	RequesterName      string `json:"requesterName"`
+	RequestedAt        string `json:"requestedAt"`
+	ReasonCategory     string `json:"reasonCategory"`
+	ResolverName       string `json:"resolverName"`
+	ResolvedAt         string `json:"resolvedAt"`
+	Outcome            string `json:"outcome"` // "redacted" or "rejected"
+	ResolutionCategory string `json:"resolutionCategory"`
 }
 
 type resolvedQueueResponse struct {
@@ -165,11 +169,13 @@ type redactionQueueDetailResponse struct {
 	Justification string             `json:"justification,omitempty"`
 }
 
-// approveOrRejectRequest is the JSON body for both
-// /approve and /reject. detail is optional — when present it lands on
-// the audit row + the resolution row's detail column.
+// approveOrRejectRequest is the JSON body for both /approve and
+// /reject. resolutionCategory is required (one of the
+// resolution_category enum values); notes is optional and is
+// encrypted at rest if present.
 type approveOrRejectRequest struct {
-	Detail string `json:"detail,omitempty"`
+	ResolutionCategory string `json:"resolutionCategory"`
+	Notes              string `json:"notes,omitempty"`
 }
 
 // approveOrRejectResponse confirms the outcome. The UI uses this to

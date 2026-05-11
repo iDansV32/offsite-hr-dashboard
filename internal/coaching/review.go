@@ -109,22 +109,23 @@ func ListPendingForReview(
 }
 
 // ResolvedForReview is one entry in the policy-owner history list.
-// Like PendingForReview, this is metadata-only — body and
-// justification never appear here.
+// Like PendingForReview, this is metadata-only — body, justification,
+// and decrypted notes never appear here.
 type ResolvedForReview struct {
-	RequestID      uuid.UUID
-	SubjectID      uuid.UUID
-	SubjectName    string
-	AuthorID       uuid.UUID
-	AuthorName     string
-	RequestedBy    uuid.UUID
-	RequesterName  string
-	RequestedAt    time.Time
-	ReasonCategory string
-	ResolvedBy     uuid.UUID
-	ResolverName   string
-	ResolvedAt     time.Time
-	Outcome        string // 'redacted' or 'rejected'
+	RequestID          uuid.UUID
+	SubjectID          uuid.UUID
+	SubjectName        string
+	AuthorID           uuid.UUID
+	AuthorName         string
+	RequestedBy        uuid.UUID
+	RequesterName      string
+	RequestedAt        time.Time
+	ReasonCategory     string // what the lead claimed when submitting
+	ResolvedBy         uuid.UUID
+	ResolverName       string
+	ResolvedAt         time.Time
+	Outcome            string // 'redacted' or 'rejected'
+	ResolutionCategory string // policy_owner's classification of the decision
 }
 
 // ListResolvedForReview returns the resolved redaction requests
@@ -154,6 +155,9 @@ func ListResolvedForReview(
 			return err
 		}
 
+		// notes_encrypted is intentionally NOT selected — the list view
+		// is metadata only. Detail-fetch / dedicated audit-export is
+		// the future path for surfacing decrypted notes.
 		rows, err := tx.Query(ctx, `
 			SELECT
 			    rr.id,
@@ -162,7 +166,8 @@ func ListResolvedForReview(
 			    rr.requested_by, requester.display_name,
 			    rr.requested_at, rr.reason_category::text,
 			    rrr.resolved_by, resolver.display_name,
-			    rrr.resolved_at, rrr.outcome::text
+			    rrr.resolved_at, rrr.outcome::text,
+			    rrr.resolution_category::text
 			FROM redaction_request_resolutions rrr
 			JOIN redaction_requests rr  ON rr.id = rrr.request_id
 			JOIN timeline_entries te    ON te.id = rr.timeline_entry_id
@@ -186,6 +191,7 @@ func ListResolvedForReview(
 				&r.RequestedAt, &r.ReasonCategory,
 				&r.ResolvedBy, &r.ResolverName,
 				&r.ResolvedAt, &r.Outcome,
+				&r.ResolutionCategory,
 			); err != nil {
 				return fmt.Errorf("scan: %w", err)
 			}
@@ -414,11 +420,18 @@ func (r ReadForReviewRequest) validate() error {
 }
 
 // RejectRedactionRequestParams is the input to RejectRedactionRequest.
+//
+// Category is required and must be one of the resolution_category
+// enum values (validated server-side at the API boundary; the DB
+// enum is the final guard). Notes is optional and is encrypted at
+// rest with EncryptionKey when present.
 type RejectRedactionRequestParams struct {
 	ActorID            uuid.UUID
 	RequestID          uuid.UUID
 	RedactionRequestID uuid.UUID
-	Detail             string // optional; lands on the resolution row + audit detail
+	Category           string // required; one of the resolution_category enum values
+	Notes              string // optional; will be encrypted at rest
+	EncryptionKey      string // required when Notes != ""
 }
 
 // RejectResult carries the audit decision. On deny RejectionID is
@@ -506,26 +519,39 @@ func RejectRedactionRequest(
 
 	var resolutionID uuid.UUID
 	err = runTx(ctx, pool, req.ActorID, "note_redact", req.RequestID, func(tx pgx.Tx) error {
-		var detailArg any
-		if req.Detail != "" {
-			detailArg = req.Detail
-		}
 		resolutionID = uuid.New()
+		// Notes are encrypted with pgp_sym_encrypt only when the
+		// caller supplied a non-empty string; for the empty case we
+		// pass a SQL NULL so the column stays NULL rather than
+		// holding a ciphertext of the empty string.
+		var notesArg any
+		if req.Notes != "" {
+			notesArg = req.Notes
+		}
 		_, err := tx.Exec(ctx, `
 			INSERT INTO redaction_request_resolutions
-				(id, request_id, resolved_by, outcome, detail)
-			VALUES ($1, $2, $3, 'rejected', $4)`,
-			resolutionID, req.RedactionRequestID, req.ActorID, detailArg,
+				(id, request_id, resolved_by, outcome,
+				 resolution_category,
+				 notes_encrypted)
+			VALUES ($1, $2, $3, 'rejected',
+			        $4,
+			        CASE WHEN $5::text IS NULL THEN NULL
+			             ELSE pgp_sym_encrypt($5::text, $6) END)`,
+			resolutionID, req.RedactionRequestID, req.ActorID,
+			req.Category,
+			notesArg, req.EncryptionKey,
 		)
 		if err != nil {
 			return fmt.Errorf("insert resolution: %w", err)
 		}
+		// Audit detail mirrors the category so the audit trail is
+		// browsable without joining back to the resolution row.
 		_, err = tx.Exec(ctx, `
 			INSERT INTO audit.write_attempts
 				(request_id, actor_id, purpose_name, record_type, record_id,
 				 subject_person_id, decision, outcome, detail)
 			VALUES ($1, $2, 'note_redact', 'coaching_note', $3, $4, $5, 'rejected_request', $6)`,
-			req.RequestID, req.ActorID, timelineEntryID, subjectID, decision, detailArg,
+			req.RequestID, req.ActorID, timelineEntryID, subjectID, decision, req.Category,
 		)
 		if err != nil {
 			return fmt.Errorf("insert audit.write_attempts: %w", err)
@@ -548,7 +574,50 @@ func (r RejectRedactionRequestParams) validate() error {
 	if r.RedactionRequestID == uuid.Nil {
 		return errors.New("coaching: RejectRedactionRequestParams.RedactionRequestID required")
 	}
+	if !IsValidResolutionCategory(r.Category) {
+		return ErrInvalidCategory
+	}
+	if r.Notes != "" && r.EncryptionKey == "" {
+		return errors.New("coaching: EncryptionKey required when Notes is set")
+	}
 	return nil
+}
+
+// ErrInvalidCategory is returned by RejectRedactionRequest /
+// RedactCoachingNote (via resolution path) when the supplied category
+// isn't a recognised value. API callers translate this to a 400.
+var ErrInvalidCategory = errors.New("coaching: invalid resolution_category")
+
+// validResolutionCategories is the set the DB enum recognises.
+// Surfaced as a slice so the API layer can include it in the 400
+// response and the UI can render it as a dropdown without
+// duplicating the list.
+var validResolutionCategories = []string{
+	"record_inaccurate",
+	"inappropriate_content",
+	"insufficient_basis",
+	"duplicate_request",
+	"policy_not_met",
+	"other",
+}
+
+// ResolutionCategories returns a copy of the valid category set.
+// Callers must not mutate the returned slice.
+func ResolutionCategories() []string {
+	out := make([]string, len(validResolutionCategories))
+	copy(out, validResolutionCategories)
+	return out
+}
+
+// IsValidResolutionCategory reports whether s is one of the
+// recognised resolution_category enum values.
+func IsValidResolutionCategory(s string) bool {
+	for _, c := range validResolutionCategories {
+		if c == s {
+			return true
+		}
+	}
+	return false
 }
 
 // writeRejectAudit lands a single write_attempts row in its own
@@ -573,8 +642,8 @@ func writeRejectAudit(
 		if subjectID != uuid.Nil {
 			subjectArg = subjectID
 		}
-		if req.Detail != "" {
-			detailArg = req.Detail
+		if req.Category != "" {
+			detailArg = req.Category
 		}
 		_, err := tx.Exec(ctx, `
 			INSERT INTO audit.write_attempts

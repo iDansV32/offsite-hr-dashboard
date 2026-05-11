@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -73,15 +74,16 @@ func (s *Server) handleListResolvedRedactionQueue(w http.ResponseWriter, r *http
 	items := make([]resolvedQueueItem, 0, len(resolved))
 	for _, p := range resolved {
 		items = append(items, resolvedQueueItem{
-			ID:             p.RequestID.String(),
-			SubjectName:    p.SubjectName,
-			AuthorName:     p.AuthorName,
-			RequesterName:  p.RequesterName,
-			RequestedAt:    formatTime(p.RequestedAt),
-			ReasonCategory: p.ReasonCategory,
-			ResolverName:   p.ResolverName,
-			ResolvedAt:     formatTime(p.ResolvedAt),
-			Outcome:        p.Outcome,
+			ID:                 p.RequestID.String(),
+			SubjectName:        p.SubjectName,
+			AuthorName:         p.AuthorName,
+			RequesterName:      p.RequesterName,
+			RequestedAt:        formatTime(p.RequestedAt),
+			ReasonCategory:     p.ReasonCategory,
+			ResolverName:       p.ResolverName,
+			ResolvedAt:         formatTime(p.ResolvedAt),
+			Outcome:            p.Outcome,
+			ResolutionCategory: p.ResolutionCategory,
 		})
 	}
 	writeJSON(w, http.StatusOK, resolvedQueueResponse{Resolved: items})
@@ -141,6 +143,10 @@ func (s *Server) handleRedactionQueueDetail(w http.ResponseWriter, r *http.Reque
 // the note tombstones AND the resolution row lands in the same
 // transaction. The note's subject is discovered server-side by the
 // decider.
+//
+// Body requires resolutionCategory (must be one of the
+// resolution_category enum values); notes is optional and is
+// encrypted at rest if present.
 func (s *Server) handleApproveRedaction(w http.ResponseWriter, r *http.Request) {
 	actor, _ := actorFromContext(r.Context())
 	if actor.Role != "policy_owner" {
@@ -154,11 +160,9 @@ func (s *Server) handleApproveRedaction(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Body is optional; "detail" lands on both the audit row and the
-	// resolution row's detail column. Helpful for non-trivial reviews.
-	var req approveOrRejectRequest
-	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&req)
+	req, ok := decodeResolutionRequest(w, r)
+	if !ok {
+		return
 	}
 
 	// We need the underlying timeline_entry_id to pass to
@@ -175,8 +179,11 @@ func (s *Server) handleApproveRedaction(w http.ResponseWriter, r *http.Request) 
 		ActorID:            actor.PersonID,
 		RecordID:           entryID,
 		RequestID:          uuid.New(),
-		Reason:             req.Detail,
+		Reason:             req.ResolutionCategory,
 		RedactionRequestID: redReqID,
+		ResolutionCategory: req.ResolutionCategory,
+		ResolutionNotes:    req.Notes,
+		EncryptionKey:      s.encryptionKey,
 	})
 	if err != nil {
 		if errors.Is(err, coaching.ErrUniformNotFound) {
@@ -195,6 +202,9 @@ func (s *Server) handleApproveRedaction(w http.ResponseWriter, r *http.Request) 
 // handleRejectRedaction rejects a queue item: writes a resolution row
 // with outcome='rejected'. The underlying note is unchanged; the
 // queue stops surfacing it because the request is no longer pending.
+//
+// Body requires resolutionCategory; notes is optional and encrypted
+// at rest.
 func (s *Server) handleRejectRedaction(w http.ResponseWriter, r *http.Request) {
 	actor, _ := actorFromContext(r.Context())
 	if actor.Role != "policy_owner" {
@@ -208,16 +218,18 @@ func (s *Server) handleRejectRedaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req approveOrRejectRequest
-	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&req)
+	req, ok := decodeResolutionRequest(w, r)
+	if !ok {
+		return
 	}
 
 	res, err := coaching.RejectRedactionRequest(r.Context(), s.pool, coaching.RejectRedactionRequestParams{
 		ActorID:            actor.PersonID,
 		RequestID:          uuid.New(),
 		RedactionRequestID: redReqID,
-		Detail:             req.Detail,
+		Category:           req.ResolutionCategory,
+		Notes:              req.Notes,
+		EncryptionKey:      s.encryptionKey,
 	})
 	if err != nil {
 		if errors.Is(err, coaching.ErrUniformNotFound) {
@@ -231,6 +243,27 @@ func (s *Server) handleRejectRedaction(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, approveOrRejectResponse{
 		Outcome: "rejected",
 	})
+}
+
+// decodeResolutionRequest parses an approve/reject body and validates
+// resolutionCategory against the recognised set. On failure it writes
+// the 400 response and returns ok=false so the caller bails. Shared
+// between the two handlers so the validation message is identical.
+func decodeResolutionRequest(w http.ResponseWriter, r *http.Request) (approveOrRejectRequest, bool) {
+	var req approveOrRejectRequest
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+	if req.ResolutionCategory == "" {
+		writeInvalidInput(w, "resolutionCategory is required.")
+		return req, false
+	}
+	if !coaching.IsValidResolutionCategory(req.ResolutionCategory) {
+		writeInvalidInput(w, "resolutionCategory must be one of: "+
+			strings.Join(coaching.ResolutionCategories(), ", "))
+		return req, false
+	}
+	return req, true
 }
 
 // resolvePendingNoteID fetches the timeline_entry_id behind a pending

@@ -288,6 +288,8 @@ func TestRedactCoachingNote_ResolvesPendingRequest(t *testing.T) {
 		RequestID:          uuid.New(),
 		RedactionRequestID: requested.RedactionRequestID,
 		Reason:             "after-review: confirmed inaccurate",
+		ResolutionCategory: "record_inaccurate",
+		EncryptionKey:      testEncryptionKey,
 	})
 	if err != nil {
 		t.Fatalf("RedactCoachingNote: %v", err)
@@ -342,6 +344,8 @@ func TestRedactCoachingNote_ResolutionUniquenessEnforced(t *testing.T) {
 		RecordID:           rs.noteID,
 		RequestID:          uuid.New(),
 		RedactionRequestID: requested.RedactionRequestID,
+		ResolutionCategory: "record_inaccurate",
+		EncryptionKey:      testEncryptionKey,
 	}); err != nil {
 		t.Fatalf("first redact: %v", err)
 	}
@@ -368,8 +372,9 @@ func TestRedactCoachingNote_ResolutionUniquenessEnforced(t *testing.T) {
 		}
 	}
 	_, err = tx.Exec(ctx, `
-		INSERT INTO redaction_request_resolutions (request_id, resolved_by, outcome)
-		VALUES ($1, $2, 'rejected')`,
+		INSERT INTO redaction_request_resolutions
+			(request_id, resolved_by, outcome, resolution_category)
+		VALUES ($1, $2, 'rejected', 'other')`,
 		requested.RedactionRequestID, rs.policyOwner,
 	)
 	if err == nil {

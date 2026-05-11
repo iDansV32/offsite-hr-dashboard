@@ -40,6 +40,15 @@ _Hardening since M1 acceptance:_
   `timeline_entry.id` instead of the `redaction_request.id` the API
   receives. The two are 1:1, but the timeline entry is the canonical
   "thing the actor read." Closes the M2.1 follow-up.
+* **M2.2c — resolution categories + notes:** both approve and reject
+  require a `resolutionCategory` (enum with six values: record_inaccurate,
+  inappropriate_content, insufficient_basis, duplicate_request,
+  policy_not_met, other). Optional `notes_encrypted` carries
+  policy-internal text encrypted at the same M1 key as note bodies;
+  list endpoints never surface decrypted notes. Migration 014
+  introduces the `resolution_category` enum + the
+  `notes_encrypted BYTEA NULL` column. Resolved tab in the UI shows
+  the resolution category alongside the outcome pill.
 * **M2.1 — redaction review queue:** first policy_owner surface.
   `GET /api/redaction-queue` lists pending requests (metadata only,
   no body, no justification). `GET /api/redaction-queue/{id}` is an

@@ -682,7 +682,7 @@ function renderResolvedList() {
         el('span', { className: 'queue-item__sep' }, '·'),
         el('span', {}, `note by ${item.authorName}`),
         el('span', { className: 'queue-item__sep' }, '·'),
-        el('span', {}, item.reasonCategory.replace(/_/g, ' ')),
+        el('span', {}, `requester said: ${item.reasonCategory.replace(/_/g, ' ')}`),
       ),
       el('span', { className: 'resolved-item__outcome ' + outcomeClass }, item.outcome),
       el('div', { className: 'resolved-item__line2' },
@@ -693,6 +693,10 @@ function renderResolvedList() {
         ' ',
         el('span', { className: 'resolved-item__time' }, formatDate(item.resolvedAt)),
       ),
+      el('div', { className: 'resolved-item__resolution-category' },
+        'Resolution category: ',
+        el('strong', {}, (item.resolutionCategory || 'unspecified').replace(/_/g, ' ')),
+      ),
     );
     list.appendChild(node);
   }
@@ -700,6 +704,7 @@ function renderResolvedList() {
 
 async function openQueueDetail(requestId) {
   $('#queue-detail-error').hidden = true;
+  resetResolutionForm();
   try {
     const resp = await api('GET', `/api/redaction-queue/${requestId}`);
     queueState.currentDetail = resp;
@@ -742,11 +747,35 @@ function showQueueDetailError(msg) {
   errEl.textContent = msg;
 }
 
+// readResolutionForm pulls the category + notes off the detail panel
+// form, validates that a category is selected, and returns null +
+// an error message if not. Shared between approve and reject so
+// the validation message is identical.
+function readResolutionForm() {
+  const category = $('#queue-resolution-category').value;
+  const notes = $('#queue-resolution-notes').value.trim();
+  if (!category) {
+    showQueueDetailError('A resolution category is required.');
+    return null;
+  }
+  const payload = { resolutionCategory: category };
+  if (notes) payload.notes = notes;
+  return payload;
+}
+
+function resetResolutionForm() {
+  $('#queue-resolution-category').value = '';
+  $('#queue-resolution-notes').value = '';
+}
+
 async function approveCurrent() {
   if (!queueState.currentDetail) return;
+  const payload = readResolutionForm();
+  if (!payload) return;
   const id = queueState.currentDetail.item.id;
   try {
-    await api('POST', `/api/redaction-queue/${id}/approve`, {});
+    await api('POST', `/api/redaction-queue/${id}/approve`, payload);
+    resetResolutionForm();
     closeQueueDetail();
     await loadQueue();
   } catch (err) {
@@ -756,9 +785,12 @@ async function approveCurrent() {
 
 async function rejectCurrent() {
   if (!queueState.currentDetail) return;
+  const payload = readResolutionForm();
+  if (!payload) return;
   const id = queueState.currentDetail.item.id;
   try {
-    await api('POST', `/api/redaction-queue/${id}/reject`, {});
+    await api('POST', `/api/redaction-queue/${id}/reject`, payload);
+    resetResolutionForm();
     closeQueueDetail();
     await loadQueue();
   } catch (err) {

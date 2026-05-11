@@ -23,12 +23,22 @@ import (
 // fail at the DB layer. When unset, the redaction proceeds without
 // resolving any request (the existing direct-redaction path from
 // step 6).
+//
+// When RedactionRequestID is set (resolution path), ResolutionCategory
+// is REQUIRED and ResolutionNotes is optional. Notes are encrypted at
+// rest with EncryptionKey when present. For the direct-redaction path
+// these fields are ignored.
 type RedactRequest struct {
 	ActorID            uuid.UUID
 	RecordID           uuid.UUID
 	RequestID          uuid.UUID
 	Reason             string
 	RedactionRequestID uuid.UUID // optional
+
+	// Used only when RedactionRequestID != uuid.Nil.
+	ResolutionCategory string
+	ResolutionNotes    string
+	EncryptionKey      string
 }
 
 // RedactResult carries the audit decision. On deny, the redaction did
@@ -85,6 +95,16 @@ func (r RedactRequest) validate() error {
 	}
 	if r.RequestID == uuid.Nil {
 		return errors.New("coaching: RedactRequest.RequestID required")
+	}
+	// Resolution-path inputs are validated only when actually used —
+	// the direct-redaction path doesn't need a category.
+	if r.RedactionRequestID != uuid.Nil {
+		if !IsValidResolutionCategory(r.ResolutionCategory) {
+			return ErrInvalidCategory
+		}
+		if r.ResolutionNotes != "" && r.EncryptionKey == "" {
+			return errors.New("coaching: EncryptionKey required when ResolutionNotes is set")
+		}
 	}
 	return nil
 }
@@ -234,13 +254,27 @@ func applyAuditedRedact(
 
 		// If this redaction resolves a pending request, write the
 		// resolution row atomically. The UNIQUE constraint on
-		// resolutions(request_id) catches double-resolves.
+		// resolutions(request_id) catches double-resolves; the
+		// resolution_category enum guards against bogus values; the
+		// WITH CHECK on the INSERT policy stops a policy_owner from
+		// resolving their own submitted request (M2.2a).
 		if req.RedactionRequestID != uuid.Nil {
+			var notesArg any
+			if req.ResolutionNotes != "" {
+				notesArg = req.ResolutionNotes
+			}
 			_, err = tx.Exec(ctx, `
 				INSERT INTO redaction_request_resolutions
-					(request_id, resolved_by, outcome, detail)
-				VALUES ($1, $2, 'redacted', $3)`,
-				req.RedactionRequestID, req.ActorID, detailArg,
+					(request_id, resolved_by, outcome,
+					 resolution_category,
+					 notes_encrypted)
+				VALUES ($1, $2, 'redacted',
+				        $3,
+				        CASE WHEN $4::text IS NULL THEN NULL
+				             ELSE pgp_sym_encrypt($4::text, $5) END)`,
+				req.RedactionRequestID, req.ActorID,
+				req.ResolutionCategory,
+				notesArg, req.EncryptionKey,
 			)
 			if err != nil {
 				return fmt.Errorf("insert resolution: %w", err)

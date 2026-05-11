@@ -209,6 +209,16 @@ multi-role actors today, so the check is latent until a future
 multi-role model is introduced; better to have it now than to
 remember to add it later.
 
+**Resolution categories (M2.2c):** both approve and reject require a
+`resolutionCategory` from the policy_owner. Valid values:
+`record_inaccurate`, `inappropriate_content`, `insufficient_basis`,
+`duplicate_request`, `policy_not_met`, `other`. The category lands on
+both the `redaction_request_resolutions` row and the audit detail, so
+the Resolved tab and the audit trail agree on the policy_owner's
+classification. Optional `notes` are encrypted at rest with the same
+M1 key as note bodies and never surface in the resolved list — they
+are policy-internal text, not part of the lead-facing trail.
+
 Authorization is enforced in two layers: the application-level role
 check returns the **uniform 404** that lead/contractor probes get,
 and the DB-level RLS policies on `redaction_requests` /

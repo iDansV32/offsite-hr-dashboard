@@ -928,7 +928,7 @@ func TestQueue_Approve_TombstonesNote(t *testing.T) {
 	_, redReqID := seedPendingRedactionRequest(t, srv, fx, "x")
 
 	// Approve.
-	doRequest(t, srv, "POST", "/api/redaction-queue/"+redReqID+"/approve", fx.policyOwner, []byte("{}"))
+	doRequest(t, srv, "POST", "/api/redaction-queue/"+redReqID+"/approve", fx.policyOwner, []byte(`{"resolutionCategory":"other"}`))
 
 	// Lead refreshes their timeline; the note should now be a tombstone.
 	tlBody := doRequest(t, srv, "GET", "/api/contractors/"+fx.contractorA.String()+"/timeline", fx.lead1, nil)
@@ -948,7 +948,7 @@ func TestQueue_Reject_DropsFromQueue(t *testing.T) {
 	defer srv.Close()
 	_, redReqID := seedPendingRedactionRequest(t, srv, fx, "x")
 
-	doRequest(t, srv, "POST", "/api/redaction-queue/"+redReqID+"/reject", fx.policyOwner, []byte(`{"detail":"insufficient cause"}`))
+	doRequest(t, srv, "POST", "/api/redaction-queue/"+redReqID+"/reject", fx.policyOwner, []byte(`{"resolutionCategory":"insufficient_basis","notes":"insufficient cause"}`))
 
 	// Queue empty.
 	qb := doRequest(t, srv, "GET", "/api/redaction-queue", fx.policyOwner, nil)
@@ -970,18 +970,183 @@ func TestQueue_DoubleResolveFails(t *testing.T) {
 	_, redReqID := seedPendingRedactionRequest(t, srv, fx, "x")
 
 	// First reject succeeds.
-	doRequest(t, srv, "POST", "/api/redaction-queue/"+redReqID+"/reject", fx.policyOwner, []byte("{}"))
+	doRequest(t, srv, "POST", "/api/redaction-queue/"+redReqID+"/reject", fx.policyOwner, []byte(`{"resolutionCategory":"insufficient_basis"}`))
 
 	// Second resolve attempt (approve or reject) must 404.
-	r1 := rawRequest(t, srv, "POST", "/api/redaction-queue/"+redReqID+"/reject", fx.policyOwner, []byte("{}"))
+	r1 := rawRequest(t, srv, "POST", "/api/redaction-queue/"+redReqID+"/reject", fx.policyOwner, []byte(`{"resolutionCategory":"insufficient_basis"}`))
 	r1.Body.Close()
 	if r1.StatusCode != http.StatusNotFound {
 		t.Errorf("double reject: got %d, want 404", r1.StatusCode)
 	}
-	r2 := rawRequest(t, srv, "POST", "/api/redaction-queue/"+redReqID+"/approve", fx.policyOwner, []byte("{}"))
+	r2 := rawRequest(t, srv, "POST", "/api/redaction-queue/"+redReqID+"/approve", fx.policyOwner, []byte(`{"resolutionCategory":"other"}`))
 	r2.Body.Close()
 	if r2.StatusCode != http.StatusNotFound {
 		t.Errorf("approve after reject: got %d, want 404", r2.StatusCode)
+	}
+}
+
+// ---- M2.2c: resolution categories + notes ----
+
+func TestQueue_ApproveRequiresCategory(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	_, redReqID := seedPendingRedactionRequest(t, srv, fx, "x")
+
+	resp := rawRequest(t, srv, "POST",
+		"/api/redaction-queue/"+redReqID+"/approve", fx.policyOwner, []byte(`{}`))
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("approve without category: got %d, want 400", resp.StatusCode)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(body), "resolutionCategory") {
+		t.Errorf("error body should mention resolutionCategory: %s", body)
+	}
+}
+
+func TestQueue_RejectRequiresCategory(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	_, redReqID := seedPendingRedactionRequest(t, srv, fx, "x")
+
+	resp := rawRequest(t, srv, "POST",
+		"/api/redaction-queue/"+redReqID+"/reject", fx.policyOwner, []byte(`{}`))
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("reject without category: got %d, want 400", resp.StatusCode)
+	}
+}
+
+func TestQueue_RejectInvalidCategory(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	_, redReqID := seedPendingRedactionRequest(t, srv, fx, "x")
+
+	resp := rawRequest(t, srv, "POST",
+		"/api/redaction-queue/"+redReqID+"/reject", fx.policyOwner,
+		[]byte(`{"resolutionCategory":"made-up-category"}`))
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("reject with bogus category: got %d, want 400", resp.StatusCode)
+	}
+}
+
+func TestQueue_ApproveStoresCategory(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	_, redReqID := seedPendingRedactionRequest(t, srv, fx, "x")
+
+	doRequest(t, srv, "POST", "/api/redaction-queue/"+redReqID+"/approve", fx.policyOwner,
+		[]byte(`{"resolutionCategory":"policy_not_met"}`))
+
+	body := doRequest(t, srv, "GET", "/api/redaction-queue/resolved", fx.policyOwner, nil)
+	var resp struct {
+		Resolved []struct {
+			ID                 string `json:"id"`
+			ResolutionCategory string `json:"resolutionCategory"`
+		} `json:"resolved"`
+	}
+	_ = json.Unmarshal(body, &resp)
+	var hit bool
+	for _, r := range resp.Resolved {
+		if r.ID == redReqID {
+			hit = true
+			if r.ResolutionCategory != "policy_not_met" {
+				t.Errorf("category: got %q, want policy_not_met", r.ResolutionCategory)
+			}
+		}
+	}
+	if !hit {
+		t.Error("approved request not found in resolved list")
+	}
+}
+
+func TestQueue_RejectStoresCategory(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	_, redReqID := seedPendingRedactionRequest(t, srv, fx, "x")
+
+	doRequest(t, srv, "POST", "/api/redaction-queue/"+redReqID+"/reject", fx.policyOwner,
+		[]byte(`{"resolutionCategory":"duplicate_request"}`))
+
+	body := doRequest(t, srv, "GET", "/api/redaction-queue/resolved", fx.policyOwner, nil)
+	var resp struct {
+		Resolved []struct {
+			ID                 string `json:"id"`
+			Outcome            string `json:"outcome"`
+			ResolutionCategory string `json:"resolutionCategory"`
+		} `json:"resolved"`
+	}
+	_ = json.Unmarshal(body, &resp)
+	var hit bool
+	for _, r := range resp.Resolved {
+		if r.ID == redReqID {
+			hit = true
+			if r.Outcome != "rejected" {
+				t.Errorf("outcome: got %q, want rejected", r.Outcome)
+			}
+			if r.ResolutionCategory != "duplicate_request" {
+				t.Errorf("category: got %q, want duplicate_request", r.ResolutionCategory)
+			}
+		}
+	}
+	if !hit {
+		t.Error("rejected request not found in resolved list")
+	}
+}
+
+// TestQueue_NotesEncryptedAtRest: notes_encrypted column contains
+// ciphertext, never the plaintext. Verified by reading the raw BYTEA
+// out of the DB via the migration pool and scanning for the secret.
+func TestQueue_NotesEncryptedAtRest(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	_, redReqID := seedPendingRedactionRequest(t, srv, fx, "x")
+
+	const notes = "NEEDLE-policy-decision-notes-DO-NOT-LOG"
+	body, _ := json.Marshal(map[string]any{
+		"resolutionCategory": "insufficient_basis",
+		"notes":              notes,
+	})
+	doRequest(t, srv, "POST", "/api/redaction-queue/"+redReqID+"/reject", fx.policyOwner, body)
+
+	// Read the raw BYTEA via the migration pool.
+	migURL := os.Getenv("DATABASE_URL")
+	mig, err := pgxpool.New(context.Background(), migURL)
+	if err != nil {
+		t.Fatalf("connect migration pool: %v", err)
+	}
+	defer mig.Close()
+	var raw []byte
+	if err := mig.QueryRow(context.Background(),
+		`SELECT notes_encrypted FROM redaction_request_resolutions WHERE request_id = $1`,
+		redReqID,
+	).Scan(&raw); err != nil {
+		t.Fatalf("read raw notes: %v", err)
+	}
+	if len(raw) == 0 {
+		t.Fatal("notes_encrypted is empty; expected ciphertext")
+	}
+	if strings.Contains(string(raw), "NEEDLE-policy-decision-notes") {
+		t.Errorf("plaintext notes found in stored BYTEA — encryption not applied")
+	}
+
+	// Resolved list MUST NOT include notes — they're not in the
+	// list shape and never decrypted on this path.
+	resolved := doRequest(t, srv, "GET", "/api/redaction-queue/resolved", fx.policyOwner, nil)
+	if strings.Contains(string(resolved), "NEEDLE-policy-decision-notes") {
+		t.Errorf("resolved list leaked decrypted notes: %s", resolved)
+	}
+	// Defensive: also confirm the field literally isn't in the
+	// JSON shape so a future "convenience" join doesn't sneak it in.
+	var shape struct {
+		Resolved []map[string]any `json:"resolved"`
+	}
+	_ = json.Unmarshal(resolved, &shape)
+	for _, item := range shape.Resolved {
+		if _, present := item["notes"]; present {
+			t.Errorf("resolved list item carries a notes field; should not: %+v", item)
+		}
 	}
 }
 
@@ -1042,7 +1207,7 @@ func TestQueue_SelfApproveDenied(t *testing.T) {
 	redReqID := seedSelfReviewSetup(t, srv, fx)
 
 	resp := rawRequest(t, srv, "POST",
-		"/api/redaction-queue/"+redReqID+"/approve", fx.policyOwner, []byte("{}"))
+		"/api/redaction-queue/"+redReqID+"/approve", fx.policyOwner, []byte(`{"resolutionCategory":"other"}`))
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound {
 		t.Errorf("self-approve: got %d, want 404 (uniform deny)", resp.StatusCode)
@@ -1060,7 +1225,7 @@ func TestQueue_SelfRejectDenied(t *testing.T) {
 	redReqID := seedSelfReviewSetup(t, srv, fx)
 
 	resp := rawRequest(t, srv, "POST",
-		"/api/redaction-queue/"+redReqID+"/reject", fx.policyOwner, []byte("{}"))
+		"/api/redaction-queue/"+redReqID+"/reject", fx.policyOwner, []byte(`{"resolutionCategory":"insufficient_basis"}`))
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound {
 		t.Errorf("self-reject: got %d, want 404 (uniform deny)", resp.StatusCode)
@@ -1085,7 +1250,7 @@ func TestQueue_ResolvedAfterApprove_ExcludesBody(t *testing.T) {
 	_, redReqID := seedPendingRedactionRequest(t, srv, fx, just)
 
 	doRequest(t, srv, "POST",
-		"/api/redaction-queue/"+redReqID+"/approve", fx.policyOwner, []byte("{}"))
+		"/api/redaction-queue/"+redReqID+"/approve", fx.policyOwner, []byte(`{"resolutionCategory":"other"}`))
 
 	body := doRequest(t, srv, "GET", "/api/redaction-queue/resolved", fx.policyOwner, nil)
 	var resp struct {
@@ -1137,7 +1302,7 @@ func TestQueue_ApproveMovesPendingToResolved(t *testing.T) {
 	}
 
 	doRequest(t, srv, "POST",
-		"/api/redaction-queue/"+redReqID+"/approve", fx.policyOwner, []byte("{}"))
+		"/api/redaction-queue/"+redReqID+"/approve", fx.policyOwner, []byte(`{"resolutionCategory":"other"}`))
 
 	pendingAfter := doRequest(t, srv, "GET", "/api/redaction-queue", fx.policyOwner, nil)
 	if strings.Contains(string(pendingAfter), redReqID) {
@@ -1155,7 +1320,7 @@ func TestQueue_RejectMovesPendingToResolved(t *testing.T) {
 	_, redReqID := seedPendingRedactionRequest(t, srv, fx, "x")
 
 	doRequest(t, srv, "POST",
-		"/api/redaction-queue/"+redReqID+"/reject", fx.policyOwner, []byte("{}"))
+		"/api/redaction-queue/"+redReqID+"/reject", fx.policyOwner, []byte(`{"resolutionCategory":"insufficient_basis"}`))
 
 	pendingAfter := doRequest(t, srv, "GET", "/api/redaction-queue", fx.policyOwner, nil)
 	if strings.Contains(string(pendingAfter), redReqID) {
@@ -1206,7 +1371,7 @@ func TestQueue_CSRFRequired(t *testing.T) {
 	}
 
 	// With CSRF token: 200.
-	r2 := sessionRequest(t, srv, "POST", "/api/redaction-queue/"+redReqID+"/approve", rawCookie, sess.CSRFToken, []byte("{}"))
+	r2 := sessionRequest(t, srv, "POST", "/api/redaction-queue/"+redReqID+"/approve", rawCookie, sess.CSRFToken, []byte(`{"resolutionCategory":"other"}`))
 	r2.Body.Close()
 	if r2.StatusCode != http.StatusOK {
 		t.Errorf("approve with CSRF: got %d, want 200", r2.StatusCode)
