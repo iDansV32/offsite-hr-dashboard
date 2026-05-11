@@ -288,12 +288,19 @@ async function refreshTimeline() {
     renderTimeline();
     renderComposerState();
   } catch (err) {
+    // Surface the error in the UI rather than silently leaving the
+    // user on the placeholder. Network errors, API 4xx/5xx, or JS
+    // exceptions inside the renders all land here.
+    console.error('refreshTimeline failed:', err);
     state.currentContractor = null;
     state.notes = [];
     state.canWrite = false;
     renderProfile();
     renderTimeline();
-    showComposerError(err.message);
+    const ph = document.querySelector('#placeholder');
+    if (ph) {
+      ph.textContent = 'Could not load this contractor: ' + (err && err.message ? err.message : String(err));
+    }
   }
 }
 
