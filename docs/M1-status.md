@@ -33,6 +33,13 @@ _Hardening since M1 acceptance:_
   approved + rejected requests; body and justification are absent
   from the list shape (same metadata-only contract as the pending
   queue). UI grows Pending / Resolved tabs in the policy-owner view.
+* **M2.2b — audit target refinement:** `audit.DeciderExtras` now
+  carries an optional `RecordID` override alongside `SubjectID`.
+  `ReadForRedactionReview` uses it to point the
+  `audit.read_authorization_decisions` row at the underlying
+  `timeline_entry.id` instead of the `redaction_request.id` the API
+  receives. The two are 1:1, but the timeline entry is the canonical
+  "thing the actor read." Closes the M2.1 follow-up.
 * **M2.1 — redaction review queue:** first policy_owner surface.
   `GET /api/redaction-queue` lists pending requests (metadata only,
   no body, no justification). `GET /api/redaction-queue/{id}` is an
@@ -51,15 +58,9 @@ declaring a slice "done for real."
 
 ### From M2.1 acceptance (2026-05-11)
 
-1. **Audit target refinement.** `coaching.ReadForRedactionReview`
-   currently writes `audit.read_*` rows with
-   `record_id = redaction_request.id`. The two are 1:1 with the
-   underlying `timeline_entry.id`, so audit lookups still resolve,
-   but the natural pointer is the coaching note. Refactor:
-   widen `audit.DeciderExtras` to override `RecordID` so the
-   decider can fold in the discovered timeline-entry id, the same
-   way it already folds in `SubjectID`. Touches the audit package
-   so worth a small slice on its own.
+1. **Audit target refinement.** _(M2.2b addressed: `audit.DeciderExtras`
+   now carries an optional `RecordID` override; `ReadForRedactionReview`
+   audits the underlying `timeline_entry.id`.)_
 2. **Reviewer separation.** _(M2.2a addressed: service-layer decider
    plus DB-level `WITH CHECK` on the resolutions INSERT policy.)_
 3. **Justification visibility.** Decrypted justification is shown to

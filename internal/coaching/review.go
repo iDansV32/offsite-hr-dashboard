@@ -315,6 +315,13 @@ func ReadForRedactionReview(
 		if pending.SubjectID != uuid.Nil {
 			extras.SubjectID = pending.SubjectID
 		}
+		// Override RecordID so the audit rows point at the underlying
+		// coaching-note timeline_entry, not the redaction_request id
+		// that the API hands us. The two are 1:1, but the timeline
+		// entry is the canonical "thing the actor read."
+		if pending.TimelineEntryID != uuid.Nil {
+			extras.RecordID = pending.TimelineEntryID
+		}
 		return decision, extras, nil
 	}
 
@@ -355,27 +362,18 @@ func ReadForRedactionReview(
 		return audit.Delivered, payload, nil
 	}
 
+	// RecordID is a placeholder here — the decider replaces it with
+	// the underlying timeline_entry_id via DeciderExtras before any
+	// audit row is written. audit.ReadRequest requires a non-nil
+	// RecordID at validate time, so we seed it with the
+	// redaction-request id we already know.
 	auditReq := audit.ReadRequest{
 		ActorID:     req.ActorID,
 		PurposeName: "note_redact",
 		RequestID:   req.RequestID,
 		RecordType:  "coaching_note",
-		RecordID:    req.RedactionRequestID, // will be overridden via extras
+		RecordID:    req.RedactionRequestID,
 	}
-	// We don't know the timeline_entry_id until the decider runs, so
-	// fold it in via DeciderExtras.SubjectID — wait, that's subject.
-	// For the audit row we want record_id = timeline_entry_id; the
-	// audit.ReadRequest only lets us override SubjectID via extras.
-	// Acceptable for v1: audit row's record_id will be the
-	// redaction_request id, which is itself stable and indexed.
-	// Document this:
-	//
-	//   audit row identifies the coaching_note being read INDIRECTLY,
-	//   via the redaction_request id. The full record_type ↔ record_id
-	//   pair is enough to reconstruct: redaction_requests.id is unique
-	//   and resolves to a single timeline_entry_id.
-	//
-	// A future refactor can let DeciderExtras also override record_id.
 
 	result, err := audit.ReadRecord(ctx, pool, auditReq, decide, fetch)
 	if err != nil && result == nil {

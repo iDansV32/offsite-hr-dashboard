@@ -102,8 +102,16 @@ type ReadRequest struct {
 // before audit rows are written. Lets a decider that has to look the
 // record up to decide (e.g., to read its subject) propagate that into
 // audit without the caller having to know the subject up front.
+//
+// RecordID is useful when the caller can only identify the target
+// indirectly — e.g., the redaction-review read knows the
+// redaction_request id at the API boundary but the audit semantics
+// want to point at the underlying coaching note's timeline_entry id.
+// The decider does the resolve, and the audit rows pick up the
+// authoritative pointer.
 type DeciderExtras struct {
 	SubjectID uuid.UUID // overrides ReadRequest.SubjectID when non-nil
+	RecordID  uuid.UUID // overrides ReadRequest.RecordID when non-nil
 }
 
 type (
@@ -158,9 +166,15 @@ func ReadRecord(
 		return nil, fmt.Errorf("audit: decide: %w", err)
 	}
 
-	// Fold decider-discovered metadata into the request before audit lands.
+	// Fold decider-discovered metadata into the request before audit
+	// lands. Both writeAuthorization and writeDelivery read from the
+	// (now-overridden) req struct, so authorization and delivery rows
+	// reference the same logical target.
 	if extras.SubjectID != uuid.Nil {
 		req.SubjectID = extras.SubjectID
+	}
+	if extras.RecordID != uuid.Nil {
+		req.RecordID = extras.RecordID
 	}
 
 	if err := writeAuthorization(ctx, pool, req, decision); err != nil {
