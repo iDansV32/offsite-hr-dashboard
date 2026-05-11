@@ -85,6 +85,34 @@ func TestStaticFiles_ServeRoot(t *testing.T) {
 	}
 }
 
+// TestStaticFiles_UniversalHiddenRule: tripwire for the universal
+// [hidden] CSS rule. Three CSS-specificity bugs hit the prototype
+// during preview review (modal stays visible; redaction modal renders
+// behind everything; placeholder eats the content area). All three
+// shared the same root cause: class rules with `display: flex` /
+// `display: grid` silently overrode the browser default
+// `[hidden] { display: none }`.
+//
+// The universal rule at the top of styles.css fixes them by
+// specificity-beating-via-!important. This test asserts the rule is
+// still present so a future refactor doesn't silently delete it. NOT
+// a substitute for a real rendered-DOM smoke test — just a tripwire.
+func TestStaticFiles_UniversalHiddenRule(t *testing.T) {
+	srv, _ := newTestServer(t)
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/styles.css")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	want := "[hidden] { display: none !important; }"
+	if !strings.Contains(string(body), want) {
+		t.Errorf("styles.css missing the universal hidden rule %q — see commit history for the three CSS specificity bugs this prevents", want)
+	}
+}
+
 // TestStaticFiles_AppJSServed: app.js is served from the embed and is
 // JavaScript (basic sanity).
 func TestStaticFiles_AppJSServed(t *testing.T) {

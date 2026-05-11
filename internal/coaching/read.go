@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -24,11 +25,36 @@ type ReadRequest struct {
 // when the read was denied or the record was redacted. Callers inspect
 // Decision to render a uniform 404-style response (any deny_*) or to
 // surface the redaction (allow_redacted).
+//
+// Envelope fields (Kind, AuthorID, AuthorName, CreatedAt, CorrectsID,
+// SubjectID) are populated whenever the decider was able to load the
+// timeline_entry — i.e., when the actor has visibility on the record.
+// They're safe to read on any allow_* decision. On deny decisions
+// where the record itself was found (e.g., deny_consent_missing),
+// they may also be populated, but the UI should still treat the
+// result as not-found per uniform response shape.
+//
+// Redaction fields (RedactedAt, RedactedBy, RedactedByName,
+// RedactedReasonCategory) are populated only when Redacted is true.
 type ReadResult struct {
 	Decision audit.Decision
 	Outcome  audit.Outcome
 	Body     string
 	Redacted bool
+
+	// Envelope metadata.
+	Kind       string
+	AuthorID   uuid.UUID
+	AuthorName string
+	SubjectID  uuid.UUID
+	CreatedAt  time.Time
+	CorrectsID uuid.UUID // uuid.Nil when not a correction
+
+	// Redaction metadata (only meaningful when Redacted).
+	RedactedAt             time.Time
+	RedactedBy             uuid.UUID
+	RedactedByName         string
+	RedactedReasonCategory string
 }
 
 // ReadCoachingNote performs a single audited read of a coaching note.
@@ -63,12 +89,24 @@ func ReadCoachingNote(
 		return nil, err
 	}
 
-	// Closure-captured state populated by the decider; the fetcher reads
-	// these to know whether to decrypt or return a redaction placeholder.
+	// Closure-captured state populated by the decider. Two roles:
+	//   * fetcher reads `redacted` to skip decryption when redacted.
+	//   * the result assembly at the bottom of this function copies
+	//     these into ReadResult so the handler doesn't have to issue
+	//     a second metadata query.
 	var (
-		subjectID uuid.UUID
-		redacted  bool
-		found     bool
+		subjectID         uuid.UUID
+		redacted          bool
+		found             bool
+		kind              string
+		authorID          uuid.UUID
+		authorName        string
+		createdAt         time.Time
+		correctsID        uuid.UUID
+		redactedAt        time.Time
+		redactedBy        uuid.UUID
+		redactedByName    string
+		redactedCategory  string
 	)
 
 	auditReq := audit.ReadRequest{
@@ -98,15 +136,41 @@ func ReadCoachingNote(
 				return nil
 			}
 
-			// SELECT on timeline_entries; RLS limits to rows the actor has
-			// an active grant for. Zero rows = no grant (or record doesn't
-			// exist; indistinguishable by design — both produce DenyNoGrant).
-			var redactedAt *string
+			// SELECT on timeline_entries (joined to coaching_notes for
+			// kind; subquery to redaction_request_resolutions for the
+			// resolved reason category). RLS limits to rows the actor
+			// has an active grant for. Zero rows = no grant (or record
+			// doesn't exist; indistinguishable by design — both produce
+			// DenyNoGrant).
+			//
+			// This one query subsumes what used to be two: the decider's
+			// older "subject_person_id + redacted" probe AND the timeline
+			// handler's per-note envelope-metadata query. Folded together
+			// in step 7.5 cleanup.
+			var (
+				redactedAtN          *time.Time
+				redactedByN          *uuid.UUID
+				correctsIDN          *uuid.UUID
+				redactedCategoryN    *string
+			)
 			err = tx.QueryRow(ctx, `
-				SELECT subject_person_id, (redacted_at IS NOT NULL)::text
-				FROM timeline_entries
-				WHERE id = $1`, req.RecordID,
-			).Scan(&subjectID, &redactedAt)
+				SELECT te.subject_person_id, cn.kind::text, te.author_id,
+				       te.created_at, te.corrects_id,
+				       te.redacted_at, te.redacted_by,
+				       (
+				           SELECT rr.reason_category::text
+				           FROM redaction_requests rr
+				           JOIN redaction_request_resolutions rrr ON rrr.request_id = rr.id
+				           WHERE rr.timeline_entry_id = te.id
+				             AND rrr.outcome = 'redacted'
+				           ORDER BY rrr.resolved_at DESC
+				           LIMIT 1
+				       )
+				FROM timeline_entries te
+				JOIN coaching_notes cn ON cn.timeline_entry_id = te.id
+				WHERE te.id = $1`, req.RecordID,
+			).Scan(&subjectID, &kind, &authorID, &createdAt, &correctsIDN,
+				&redactedAtN, &redactedByN, &redactedCategoryN)
 			if errors.Is(err, pgx.ErrNoRows) {
 				decision = audit.DenyNoGrant
 				return nil
@@ -115,7 +179,33 @@ func ReadCoachingNote(
 				return fmt.Errorf("check timeline_entry: %w", err)
 			}
 			found = true
-			redacted = (redactedAt != nil && *redactedAt == "true")
+			if correctsIDN != nil {
+				correctsID = *correctsIDN
+			}
+			if redactedAtN != nil {
+				redacted = true
+				redactedAt = *redactedAtN
+				if redactedByN != nil {
+					redactedBy = *redactedByN
+				}
+				if redactedCategoryN != nil {
+					redactedCategory = *redactedCategoryN
+				}
+			}
+
+			// Author display name; cheap. Same connection.
+			if err := tx.QueryRow(ctx,
+				`SELECT display_name FROM people WHERE id = $1`, authorID,
+			).Scan(&authorName); err != nil {
+				authorName = "(unknown)"
+			}
+			if redacted && redactedBy != uuid.Nil {
+				if err := tx.QueryRow(ctx,
+					`SELECT display_name FROM people WHERE id = $1`, redactedBy,
+				).Scan(&redactedByName); err != nil {
+					redactedByName = "(unknown reviewer)"
+				}
+			}
 
 			var hasConsent bool
 			err = tx.QueryRow(ctx, `
@@ -183,12 +273,24 @@ func ReadCoachingNote(
 	}
 
 	out := &ReadResult{
-		Decision: result.Decision,
-		Outcome:  result.Outcome,
-		Redacted: redacted,
+		Decision:   result.Decision,
+		Outcome:    result.Outcome,
+		Redacted:   redacted,
+		Kind:       kind,
+		AuthorID:   authorID,
+		AuthorName: authorName,
+		SubjectID:  subjectID,
+		CreatedAt:  createdAt,
+		CorrectsID: correctsID,
 	}
 	if result.Decision.IsAllow() && !redacted {
 		out.Body = string(result.Payload)
+	}
+	if redacted {
+		out.RedactedAt = redactedAt
+		out.RedactedBy = redactedBy
+		out.RedactedByName = redactedByName
+		out.RedactedReasonCategory = redactedCategory
 	}
 
 	if !result.Decision.IsAllow() {

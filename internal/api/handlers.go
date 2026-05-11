@@ -407,9 +407,10 @@ func (s *Server) listVisibleEntryIDs(
 	return ids, rows.Err()
 }
 
-// fetchNote runs the audited ReadCoachingNote and shapes the result for
-// the timeline response. Looks up the author's display name as a
-// separate query (cheap; cached in pgx pool).
+// fetchNote runs the audited ReadCoachingNote and shapes the result
+// for the timeline response. After step 7.5, ReadCoachingNote returns
+// envelope metadata alongside the body, so no second query is needed
+// here — one audited read produces everything the UI renders.
 func (s *Server) fetchNote(
 	ctx context.Context,
 	actor Actor,
@@ -421,106 +422,32 @@ func (s *Server) fetchNote(
 		RequestID:     uuid.New(),
 		EncryptionKey: s.encryptionKey,
 	})
-	if err != nil && !errors.Is(err, coaching.ErrUniformNotFound) {
-		return timelineNote{}, err
-	}
-	if errors.Is(err, coaching.ErrUniformNotFound) {
-		// The actor has no grant on this entry. Shouldn't happen given
-		// listVisibleEntryIDs filtered to visible IDs, but guard anyway.
-		return timelineNote{}, err
-	}
-
-	// Lookup envelope metadata. timeline_entries + coaching_notes are
-	// RLS-gated on the app role's grant; we need the actor context
-	// set for the query to see rows. The author display name has no
-	// RLS gate (people SELECT is permissive for the app role) but we
-	// keep it in the same tx to avoid an extra connection acquire.
-	var (
-		kind       string
-		authorID   uuid.UUID
-		authorName string
-		createdAt  time.Time
-		correctsID *uuid.UUID
-	)
-	conn, err := s.pool.Acquire(ctx)
 	if err != nil {
+		// Both ErrUniformNotFound and unexpected errors land here.
+		// The caller (handleTimeline) skips the note and logs.
 		return timelineNote{}, err
-	}
-	defer conn.Release()
-	mtx, err := conn.Begin(ctx)
-	if err != nil {
-		return timelineNote{}, err
-	}
-	defer func() { _ = mtx.Rollback(ctx) }()
-	for _, kv := range []struct{ name, value string }{
-		{"app.actor_id", actor.ID.String()},
-		{"app.purpose", "timeline_view"},
-		{"app.request_id", uuid.New().String()},
-	} {
-		if _, err := mtx.Exec(ctx, "SELECT set_config($1, $2, true)", kv.name, kv.value); err != nil {
-			return timelineNote{}, err
-		}
-	}
-	var (
-		redactedAt             *time.Time
-		redactedByID           *uuid.UUID
-		redactedReasonCategory *string
-	)
-	err = mtx.QueryRow(ctx, `
-		SELECT cn.kind::text, te.author_id, te.created_at, te.corrects_id,
-		       te.redacted_at, te.redacted_by,
-		       (
-		           SELECT rr.reason_category::text
-		           FROM redaction_requests rr
-		           JOIN redaction_request_resolutions rrr ON rrr.request_id = rr.id
-		           WHERE rr.timeline_entry_id = te.id
-		             AND rrr.outcome = 'redacted'
-		           ORDER BY rrr.resolved_at DESC
-		           LIMIT 1
-		       )
-		FROM coaching_notes cn
-		JOIN timeline_entries te ON te.id = cn.timeline_entry_id
-		WHERE te.id = $1`, entryID,
-	).Scan(&kind, &authorID, &createdAt, &correctsID, &redactedAt, &redactedByID, &redactedReasonCategory)
-	if err != nil {
-		return timelineNote{}, err
-	}
-	if err := mtx.QueryRow(ctx,
-		`SELECT display_name FROM people WHERE id = $1`, authorID,
-	).Scan(&authorName); err != nil {
-		authorName = "(unknown)"
-	}
-	var redactedByName string
-	if redactedByID != nil {
-		if err := mtx.QueryRow(ctx,
-			`SELECT display_name FROM people WHERE id = $1`, *redactedByID,
-		).Scan(&redactedByName); err != nil {
-			redactedByName = "(unknown reviewer)"
-		}
 	}
 
 	note := timelineNote{
 		ID:         entryID.String(),
-		Kind:       kind,
-		AuthorName: authorName,
-		CreatedAt:  formatTime(createdAt),
+		Kind:       res.Kind,
+		AuthorName: res.AuthorName,
+		CreatedAt:  formatTime(res.CreatedAt),
 		Redacted:   res.Redacted,
 	}
 	if !res.Redacted {
 		note.Body = res.Body
 	}
-	if correctsID != nil {
-		s := correctsID.String()
-		note.CorrectsID = &s
+	if res.CorrectsID != uuid.Nil {
+		c := res.CorrectsID.String()
+		note.CorrectsID = &c
 	}
 	if res.Redacted {
-		if redactedAt != nil {
-			note.RedactedAt = formatTime(*redactedAt)
+		if !res.RedactedAt.IsZero() {
+			note.RedactedAt = formatTime(res.RedactedAt)
 		}
-		note.RedactedByName = redactedByName
-		if redactedReasonCategory != nil {
-			note.RedactedReasonCategory = *redactedReasonCategory
-		}
+		note.RedactedByName = res.RedactedByName
+		note.RedactedReasonCategory = res.RedactedReasonCategory
 	}
 	return note, nil
 }

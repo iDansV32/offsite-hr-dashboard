@@ -359,3 +359,53 @@ body { min-height: 100vh; display: flex; flex-direction: column; font-size: 15px
 }
 .modal__submit:hover { background: #b34935; }
 .modal__error { color: var(--coral); font-size: 12px; margin-top: 10px; margin-bottom: 0; }
+
+/* ---- Narrow preview / small screens ---- */
+@media (max-width: 760px) {
+  .topbar {
+    align-items: flex-start;
+    gap: 12px;
+    padding: 14px 18px;
+  }
+  .topbar__right {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .layout {
+    display: flex;
+    flex-direction: column;
+  }
+  .sidebar {
+    border-right: 0;
+    border-bottom: 1px solid var(--clay-line);
+    max-height: 42vh;
+  }
+  .content {
+    padding: 24px 18px 64px;
+    overflow: visible;
+  }
+  .profile__name {
+    font-size: 28px;
+  }
+  .profile__meta {
+    grid-template-columns: 1fr;
+  }
+  .profile__meta-cell {
+    border-right: 0;
+    border-bottom: 1px solid var(--clay-line);
+  }
+  .profile__meta-cell:last-child {
+    border-bottom: 0;
+  }
+  .note__header,
+  .note__footer,
+  .composer__footer {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .composer__kind-group {
+    flex-direction: column;
+  }
+}
