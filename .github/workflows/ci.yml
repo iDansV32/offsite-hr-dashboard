@@ -78,8 +78,8 @@ jobs:
           check_role hr_dashboard_migration rolsuper f
           check_role hr_dashboard_migration rolcreatedb f
 
-      - name: Run test harness
+      - name: Run internal tests
         env:
           DATABASE_URL: postgres://hr_dashboard_migration:migration_dev_password@127.0.0.1:5435/hr_dashboard?sslmode=disable
           APP_DATABASE_URL: postgres://hr_dashboard_app:app_dev_password@127.0.0.1:5435/hr_dashboard?sslmode=disable
-        run: go test ./internal/testharness/...
+        run: go test ./internal/...
