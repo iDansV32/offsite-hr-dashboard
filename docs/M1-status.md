@@ -76,6 +76,28 @@ _Hardening since M1 acceptance:_
   modal, which gains a "Redact source" affordance for
   policy_owner with confirm copy clarifying that the parent note
   is untouched. Closes M2.3 follow-up #1.
+* **M2.7 — accessibility review:** four-pass keyboard / focus /
+  contrast / ARIA sweep across the lead and policy-owner UIs.
+  Pass 1: every modal (actor selector, redaction request, attach
+  source, source detail) routes through `openModal` / `closeModal`
+  helpers that capture the opener, trap Tab and Shift+Tab inside
+  the modal, treat ESC as a close intent, and restore focus to
+  the opener on close. Pass 2: universal `:focus-visible` ring on
+  every interactive surface; redacted source chips become disabled
+  `<button>`s with `aria-disabled="true"` + descriptive
+  `aria-label`s; live `<div role="status" aria-live="polite">`
+  used only for triggered async state changes (e.g. redaction
+  submitted), not static page-load state. Pass 3: `--ink-muted`
+  bumped from `#756e60` to `#605a4f` to clear AA 4.5:1 on cream
+  (smoke-measured 5.98:1); explicit `:disabled` styling instead
+  of browser defaults. Pass 4: queue tabs implement the ARIA
+  Authoring Practices tablist pattern — Left/Right/Home/End
+  arrow navigation with roving `tabindex` and `aria-selected`
+  flipping. Tripwire test
+  (`TestStaticFiles_AccessibilityWiring`) asserts the 15 key
+  static markers stay in place; functional verification was a
+  manual keyboard smoke in preview (tab wrap, ESC close, focus
+  restore, arrow tab nav). No product feature changes.
 * **M3.0a — provider-posture CI gate:** lands the build gate that
   the M3.0 AI shadow-mode work depends on, without landing any
   AI code itself. New `cmd/m3_posture_check` validator + tiny

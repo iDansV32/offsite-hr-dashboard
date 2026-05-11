@@ -132,6 +132,121 @@ function formatDateOnly(iso) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+// --- Accessibility helpers ------------------------------------------
+//
+// Modal focus management (M2.7 pass 1).
+//
+// openModal captures the element that triggered the modal, moves
+// focus to the first focusable inside the modal, and installs a
+// keydown handler that (a) wraps Tab / Shift+Tab so focus can't
+// leave the modal, (b) treats ESC as a close intent. closeModal
+// uninstalls the handler and restores focus to the opener.
+//
+// All four modals (actor selector, redaction request, attach
+// source, source detail) flow through these two functions. The
+// invariant "focus is always somewhere meaningful" holds across
+// open and close.
+
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(',');
+
+const modalState = {
+  active: null,   // { el, opener, keydownHandler, onEscape }
+};
+
+function focusablesIn(modalEl) {
+  return Array.from(modalEl.querySelectorAll(FOCUSABLE_SELECTOR))
+    .filter(el => !el.hasAttribute('hidden') && el.offsetParent !== null);
+}
+
+function openModal(modalEl, opts = {}) {
+  if (!modalEl) return;
+  // If another modal is open, close it first — the stack of two
+  // open modals is a known accessibility footgun.
+  if (modalState.active) closeModal();
+
+  // Caller may pass an explicit opener — useful when there's an
+  // async gap (e.g. await fetch) between the click and the modal
+  // appearing, by which time activeElement has drifted.
+  const opener = opts.opener || document.activeElement;
+  modalEl.hidden = false;
+
+  // Move focus to the configured initial target, or the first
+  // focusable element, or the modal panel itself as a fallback.
+  let target = null;
+  if (opts.initialFocus) {
+    target = modalEl.querySelector(opts.initialFocus);
+  }
+  if (!target) {
+    const focusables = focusablesIn(modalEl);
+    target = focusables[0] || modalEl.querySelector('.modal__panel');
+  }
+  if (target && typeof target.focus === 'function') {
+    target.focus();
+  }
+
+  const onKeydown = (e) => {
+    if (e.key === 'Escape' && opts.escapeCloses !== false) {
+      e.preventDefault();
+      closeModal();
+      if (typeof opts.onEscape === 'function') opts.onEscape();
+      return;
+    }
+    if (e.key === 'Tab') {
+      const focusables = focusablesIn(modalEl);
+      if (focusables.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  };
+  document.addEventListener('keydown', onKeydown);
+  modalState.active = { el: modalEl, opener, keydownHandler: onKeydown };
+}
+
+function closeModal() {
+  const s = modalState.active;
+  if (!s) return;
+  document.removeEventListener('keydown', s.keydownHandler);
+  s.el.hidden = true;
+  modalState.active = null;
+  // Restore focus to the opener if it still exists in the document.
+  if (s.opener && document.contains(s.opener) && typeof s.opener.focus === 'function') {
+    s.opener.focus();
+  }
+}
+
+// announce writes msg to the polite live region. Used for
+// result/submit announcements (e.g. "redaction request submitted").
+// Static state on initial load should NOT go through this — only
+// state changes that the user triggered or that arrive
+// asynchronously.
+function announce(msg) {
+  const region = document.getElementById('live-status');
+  if (!region) return;
+  // Briefly blank then set so AT re-announces even if the same
+  // message fires twice in a row.
+  region.textContent = '';
+  // Schedule the actual write to the next microtask so the empty
+  // string lands first.
+  Promise.resolve().then(() => { region.textContent = msg; });
+}
+
 // --- Renders ---------------------------------------------------------
 
 function renderActor() {
@@ -521,9 +636,16 @@ function renderSourcesStrip(note) {
 
 function renderSourceChip(src) {
   if (src.redacted) {
-    return el('span', {
+    // Render as a disabled-shaped <button> so screen-reader tooling
+    // treats it as a non-actionable control rather than inert text.
+    // aria-disabled communicates the state; the onclick is a no-op.
+    return el('button', {
+      type: 'button',
       className: 'source-chip source-chip--redacted',
+      'aria-disabled': 'true',
+      'aria-label': `Source redacted (${src.kind}). Not available.`,
       title: 'Source redacted; not available.',
+      onclick: (e) => e.preventDefault(),
     },
       el('span', { className: 'source-chip__kind' }, src.kind),
       ' redacted source',
@@ -531,17 +653,22 @@ function renderSourceChip(src) {
   }
   // Click behaviour depends on kind:
   //   link        → window.open('/api/sources/{id}/open') so the
-  //                 audited 302 lands in a new tab. The raw href is
-  //                 NEVER rendered as an <a href="https://…"> — that
-  //                 would skip the audit + leak the URL to the DOM.
+  //                 audited interstitial lands in a new tab. The raw
+  //                 URL is NEVER rendered as an <a href="https://…">
+  //                 — that would skip the audit + leak the URL.
   //   excerpt/observation → audited GET /api/sources/{id} then show
   //                 the detail modal with the decrypted body.
+  const label = src.label || `(${src.kind})`;
+  const ariaLabel = src.kind === 'link'
+    ? `Open external link source: ${label}`
+    : `View source ${label} (${src.kind})`;
   return el('button', {
     type: 'button', className: 'source-chip',
+    'aria-label': ariaLabel,
     onclick: () => activateSource(src),
   },
     el('span', { className: 'source-chip__kind' }, src.kind),
-    el('span', {}, src.label || `(${src.kind})`),
+    el('span', {}, label),
   );
 }
 
@@ -574,12 +701,12 @@ function openSourceModal(noteId) {
   // Default to link kind.
   document.querySelectorAll('input[name=source-kind]').forEach(r => { r.checked = (r.value === 'link'); });
   updateSourceModalKind();
-  $('#source-modal').hidden = false;
+  openModal($('#source-modal'), { initialFocus: '#source-label' });
 }
 
 function closeSourceModal() {
   state.sourceTargetNoteId = null;
-  $('#source-modal').hidden = true;
+  closeModal();
 }
 
 function updateSourceModalKind() {
@@ -639,6 +766,7 @@ function showSourceError(msg) {
 // --- Source detail modal (excerpt / observation) ---
 
 async function openSourceDetail(sourceId) {
+  const opener = document.activeElement;
   $('#source-detail-error').hidden = true;
   $('#source-detail-error').textContent = '';
   try {
@@ -674,7 +802,10 @@ async function openSourceDetail(sourceId) {
     btn.dataset.sourceId = sourceId;
     $('#source-detail-redact-reason').value = '';
 
-    $('#source-detail-modal').hidden = false;
+    openModal($('#source-detail-modal'), {
+      opener,
+      initialFocus: canRedact ? '#source-detail-redact-reason' : '#source-detail-modal .modal__cancel',
+    });
   } catch (err) {
     console.error('openSourceDetail failed:', err);
     // Tiny inline error: the user will retry. We deliberately don't
@@ -682,7 +813,7 @@ async function openSourceDetail(sourceId) {
   }
 }
 
-function closeSourceDetail() { $('#source-detail-modal').hidden = true; }
+function closeSourceDetail() { closeModal(); }
 
 async function submitSourceRedact() {
   const btn = $('#source-detail-redact-btn');
@@ -718,11 +849,11 @@ function openRedactionModal(noteId) {
   $('#redaction-error').hidden = true;
   $('#redaction-justification').value = '';
   $('#redaction-category').value = 'inaccurate';
-  $('#redaction-modal').hidden = false;
+  openModal($('#redaction-modal'), { initialFocus: '#redaction-category' });
 }
 function closeRedactionModal() {
   state.redactionTargetId = null;
-  $('#redaction-modal').hidden = true;
+  closeModal();
 }
 async function submitRedaction() {
   const reasonCategory = $('#redaction-category').value;
@@ -735,6 +866,7 @@ async function submitRedaction() {
     });
     closeRedactionModal();
     await refreshTimeline();
+    announce('Redaction request submitted. Pending policy review.');
   } catch (err) {
     errEl.hidden = false;
     errEl.textContent = err.message;
@@ -747,9 +879,9 @@ function openActorModal() {
   if (!authInfo.devAuthEnabled) return; // safety: should never be reachable
   $('#actor-uuid').value = getActorId() || '';
   $('#actor-error').hidden = true;
-  $('#actor-modal').hidden = false;
+  openModal($('#actor-modal'), { initialFocus: '#actor-uuid' });
 }
-function closeActorModal() { $('#actor-modal').hidden = true; }
+function closeActorModal() { closeModal(); }
 async function submitActor() {
   const v = $('#actor-uuid').value.trim();
   if (!v) {
@@ -832,11 +964,49 @@ async function loadResolved() {
 
 function setQueueTab(tab) {
   queueState.tab = tab;
-  $('#queue-tab-pending').classList.toggle('queue__tab--active', tab === 'pending');
-  $('#queue-tab-pending').setAttribute('aria-selected', String(tab === 'pending'));
-  $('#queue-tab-resolved').classList.toggle('queue__tab--active', tab === 'resolved');
-  $('#queue-tab-resolved').setAttribute('aria-selected', String(tab === 'resolved'));
+  const pending = $('#queue-tab-pending');
+  const resolved = $('#queue-tab-resolved');
+  pending.classList.toggle('queue__tab--active', tab === 'pending');
+  pending.setAttribute('aria-selected', String(tab === 'pending'));
+  resolved.classList.toggle('queue__tab--active', tab === 'resolved');
+  resolved.setAttribute('aria-selected', String(tab === 'resolved'));
+  // Roving tabindex pattern (M2.7 pass 4): the selected tab is the
+  // only tab in the document tab order. Arrow keys move between
+  // tabs without leaving the tablist; Tab moves to the panel.
+  pending.tabIndex = (tab === 'pending') ? 0 : -1;
+  resolved.tabIndex = (tab === 'resolved') ? 0 : -1;
   renderActiveTab();
+}
+
+// onQueueTabKeydown implements ARIA Authoring Practices keyboard
+// support for the tablist: Left/Right move between tabs (with wrap),
+// Home/End jump to ends, Enter/Space activate (the underlying
+// <button> already does that via its native click).
+function onQueueTabKeydown(e) {
+  const tabs = [$('#queue-tab-pending'), $('#queue-tab-resolved')];
+  const currentIdx = tabs.indexOf(document.activeElement);
+  if (currentIdx === -1) return;
+  let nextIdx = null;
+  switch (e.key) {
+    case 'ArrowRight':
+      nextIdx = (currentIdx + 1) % tabs.length;
+      break;
+    case 'ArrowLeft':
+      nextIdx = (currentIdx - 1 + tabs.length) % tabs.length;
+      break;
+    case 'Home':
+      nextIdx = 0;
+      break;
+    case 'End':
+      nextIdx = tabs.length - 1;
+      break;
+    default:
+      return;
+  }
+  e.preventDefault();
+  const next = tabs[nextIdx];
+  setQueueTab(next.dataset.tab);
+  next.focus();
 }
 
 function renderActiveTab() {
@@ -1068,6 +1238,8 @@ async function init() {
   $('#queue-reject').addEventListener('click', rejectCurrent);
   $('#queue-tab-pending').addEventListener('click', () => setQueueTab('pending'));
   $('#queue-tab-resolved').addEventListener('click', () => setQueueTab('resolved'));
+  $('#queue-tab-pending').addEventListener('keydown', onQueueTabKeydown);
+  $('#queue-tab-resolved').addEventListener('keydown', onQueueTabKeydown);
 
   // Auth info has to load before we hit /api/me — the latter may
   // attach the dev header, and the sign-in view's affordances depend

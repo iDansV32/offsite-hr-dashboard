@@ -12,7 +12,9 @@
   --cream-soft: #fbf6ec;
   --ink: #1f1d18;
   --ink-soft: #4a463d;
-  --ink-muted: #756e60;
+  /* M2.7: bumped from #756e60 to clear AA 4.5:1 on cream backgrounds
+   * for small text (the original ratio was ~4.25 — borderline fail). */
+  --ink-muted: #605a4f;
   --clay: #b89a76;
   --clay-soft: #d8c4a5;
   --clay-line: #c4b094;
@@ -37,6 +39,44 @@ body { min-height: 100vh; display: flex; flex-direction: column; font-size: 15px
  * silently has no effect. !important is justified: there is no
  * legitimate case for a `hidden` element to be visually present. */
 [hidden] { display: none !important; }
+
+/* Screen-reader-only utility for the M2.7 live region.
+ * Visually hidden but reachable by assistive tech. */
+.visually-hidden {
+  position: absolute !important;
+  width: 1px; height: 1px;
+  padding: 0; margin: -1px; overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---- Focus visibility (M2.7 pass 2) ----------------------------------
+ * Default :focus-visible ring is the same coral the rest of the UI uses
+ * for primary actions. Applied to every interactive surface so keyboard
+ * users always see where focus is. */
+:focus-visible {
+  outline: 2px solid var(--coral);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+/* Chips already have rounded corners; match them so the ring doesn't look
+ * mismatched on rounded buttons. */
+.source-chip:focus-visible,
+.note__add-source:focus-visible,
+.queue-item:focus-visible,
+.resolved-item:focus-visible { outline-offset: 3px; border-radius: 12px; }
+
+/* Disabled state for form controls (M2.7 pass 3). The browser default
+ * is illegibly grey on cream; this token gives us deliberate contrast
+ * without screaming. */
+input:disabled, textarea:disabled, select:disabled, button:disabled {
+  background: var(--cream);
+  color: var(--ink-muted);
+  border-color: var(--clay-line);
+  cursor: not-allowed;
+  opacity: 1;
+}
 
 /* ---- Top bar ---- */
 .topbar {

@@ -310,6 +310,64 @@ func TestStaticFiles_AppJSServed(t *testing.T) {
 	}
 }
 
+// TestStaticFiles_AccessibilityWiring is the M2.7 tripwire. It
+// fetches the three static files (HTML, CSS, JS) and asserts the
+// key accessibility wiring is present. A future refactor that
+// silently strips one of these will fail the test rather than
+// the user noticing later.
+//
+// Tripwire only — these checks don't prove the features WORK,
+// only that they're declared. Functional verification is the
+// manual keyboard smoke documented in the M2.7 commit message.
+func TestStaticFiles_AccessibilityWiring(t *testing.T) {
+	srv, _ := newTestServer(t)
+	defer srv.Close()
+
+	fetch := func(path string) string {
+		resp, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatalf("get %s: %v", path, err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return string(b)
+	}
+
+	htmlBody := fetch("/")
+	cssBody := fetch("/styles.css")
+	jsBody := fetch("/app.js")
+
+	checks := []struct {
+		name  string
+		body  string
+		probe string
+	}{
+		// HTML
+		{"index.html exposes live region", htmlBody, `id="live-status"`},
+		{"live region uses role=status", htmlBody, `role="status"`},
+		{"live region uses aria-live=polite", htmlBody, `aria-live="polite"`},
+		{"queue tabs use roving tabindex (pending selected)", htmlBody, `id="queue-tab-pending"`},
+		{"selected tab is tabindex=0", htmlBody, `aria-selected="true" tabindex="0"`},
+		{"unselected tab is tabindex=-1", htmlBody, `aria-selected="false" tabindex="-1"`},
+		// CSS
+		{"styles.css has :focus-visible ring", cssBody, `:focus-visible`},
+		{"styles.css has visually-hidden utility", cssBody, `.visually-hidden`},
+		{"styles.css has explicit :disabled style", cssBody, `:disabled`},
+		// JS
+		{"app.js has modal focus trap helper", jsBody, `function openModal`},
+		{"app.js has modal close helper that restores focus", jsBody, `function closeModal`},
+		{"app.js has live-region announce() helper", jsBody, `function announce`},
+		{"app.js has queue tab keyboard handler", jsBody, `function onQueueTabKeydown`},
+		{"app.js handles ArrowRight on tabs", jsBody, `ArrowRight`},
+		{"app.js handles ArrowLeft on tabs", jsBody, `ArrowLeft`},
+	}
+	for _, c := range checks {
+		if !strings.Contains(c.body, c.probe) {
+			t.Errorf("a11y wiring missing — %s: probe %q not found", c.name, c.probe)
+		}
+	}
+}
+
 func TestMe_RequiresAuth(t *testing.T) {
 	srv, _ := newTestServer(t)
 	defer srv.Close()
