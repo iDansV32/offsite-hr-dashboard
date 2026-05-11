@@ -81,6 +81,7 @@ func NewServer(pool *pgxpool.Pool, cfg Config) (*Server, error) {
 		verifier = &auth.GoogleVerifier{Audience: cfg.AuthConfig.GoogleClientID}
 	}
 	handlers := auth.NewHandlers(pool, &cfg.AuthConfig, verifier)
+	handlers.DevAuthEnabled = devAuthOn
 
 	return &Server{
 		pool:          pool,

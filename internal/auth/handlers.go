@@ -29,6 +29,12 @@ type Handlers struct {
 	OAuthConfig *oauth2.Config // nil when Google OAuth isn't configured
 	NowFunc     func() time.Time
 
+	// DevAuthEnabled is reflected in /auth/info so the UI knows
+	// whether to render the dev actor selector. The session middleware
+	// is the actual authority on whether to honour the header; this
+	// is a UI-affordance hint only.
+	DevAuthEnabled bool
+
 	// ExchangeFunc swaps an authorization code for an id_token. The
 	// default impl calls OAuthConfig.Exchange and extracts the
 	// id_token extra. Tests override this to skip the live Google
@@ -83,6 +89,26 @@ func (h *Handlers) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /auth/login", h.HandleLogin)
 	mux.HandleFunc("GET /auth/callback", h.HandleCallback)
 	mux.HandleFunc("POST /auth/logout", h.HandleLogout)
+	mux.HandleFunc("GET /auth/info", h.HandleInfo)
+}
+
+// HandleInfo returns the configured auth paths so the UI can render
+// the right sign-in affordances. Public — does not require a session.
+//
+// Shape:
+//
+//	{"googleEnabled": true, "devAuthEnabled": false}
+//
+// Neither field is sensitive: clients learn nothing they couldn't
+// derive by trying /auth/login (503 vs 302) or by inspecting whether
+// X-Dev-Actor-Id is honoured.
+func (h *Handlers) HandleInfo(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(fmt.Sprintf(
+		`{"googleEnabled":%t,"devAuthEnabled":%t}`,
+		h.OAuthConfig != nil,
+		h.DevAuthEnabled,
+	)))
 }
 
 // ----------------------------------------------------------------------------

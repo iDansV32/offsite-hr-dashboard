@@ -424,6 +424,44 @@ func TestRequireSession_DevAuthHeaderIgnoredWhenDisabled(t *testing.T) {
 	}
 }
 
+// ---- HandleInfo ----
+
+func TestHandleInfo_ReflectsConfiguration(t *testing.T) {
+	app := openPool(t)
+	h := newHandlers(t, app)
+	h.DevAuthEnabled = true
+
+	mux := http.NewServeMux()
+	h.Register(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	resp, err := http.Get(srv.URL + "/auth/info")
+	if err != nil {
+		t.Fatalf("get info: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("status: %d, want 200", resp.StatusCode)
+	}
+	var info struct {
+		GoogleEnabled  bool `json:"googleEnabled"`
+		DevAuthEnabled bool `json:"devAuthEnabled"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	// newHandlers always populates Google OAuth fields, so
+	// googleEnabled should be true here. devAuthEnabled is what we
+	// set above.
+	if !info.GoogleEnabled {
+		t.Error("googleEnabled: got false, want true")
+	}
+	if !info.DevAuthEnabled {
+		t.Error("devAuthEnabled: got false, want true")
+	}
+}
+
 // ---- HandleLogin ----
 
 func TestHandleLogin_RedirectsAndSetsStateCookie(t *testing.T) {

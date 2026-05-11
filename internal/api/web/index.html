@@ -11,14 +11,43 @@
     <div class="topbar__brand">HR Coaching Record <span class="topbar__version">v0.5 · prototype</span></div>
     <div class="topbar__right">
       <span class="audited-pill" title="Every read and write on this surface is recorded.">Audited session</span>
-      <div class="actor-selector" id="actor-selector">
-        <span class="actor-selector__label">No actor</span>
-        <button type="button" class="actor-selector__btn" id="actor-selector-btn">Set actor</button>
+      <div class="actor-selector" id="actor-selector" hidden>
+        <span class="actor-selector__label" id="actor-selector-label">No actor</span>
+        <span class="actor-selector__dev-pill" id="actor-selector-dev-pill" hidden title="This session is using the X-Dev-Actor-Id header. Local development only.">DEV AUTH</span>
+        <button type="button" class="actor-selector__btn" id="actor-switch-btn" hidden>Switch actor</button>
+        <button type="button" class="actor-selector__btn" id="logout-btn">Sign out</button>
       </div>
     </div>
   </header>
 
-  <main class="layout">
+  <!-- Sign-in view. Shown when /api/me returns 401. The choices
+       rendered here depend on /auth/info — Google button shows only
+       when OAuth is configured; the dev actor option shows only when
+       DEV_AUTH_ENABLED=true. -->
+  <section class="signin" id="signin-view" hidden>
+    <div class="signin__card">
+      <h1 class="signin__title">HR Coaching Record</h1>
+      <p class="signin__copy">Sign in with your Workspace account to view your coaching dashboard.</p>
+      <div class="signin__actions">
+        <a class="signin__google" id="signin-google" href="/auth/login?return_to=/" hidden>
+          Sign in with Google
+        </a>
+        <p class="signin__google-unavailable" id="signin-google-unavailable" hidden>
+          Google sign-in is not configured on this server.
+        </p>
+      </div>
+      <div class="signin__dev" id="signin-dev" hidden>
+        <p class="signin__dev-label"><span class="signin__dev-pill">PROTOTYPE ONLY</span> Local development</p>
+        <p class="signin__dev-copy">
+          DEV_AUTH_ENABLED is on. You can sign in with a seeded actor UUID. This
+          path is unreachable in production-tagged environments.
+        </p>
+        <button type="button" class="signin__dev-btn" id="signin-dev-btn">Sign in as dev actor</button>
+      </div>
+    </div>
+  </section>
+
+  <main class="layout" id="layout" hidden>
     <aside class="sidebar" id="sidebar">
       <section class="sidebar__section">
         <h2 class="sidebar__heading">Active crew</h2>
@@ -118,19 +147,25 @@
     </div>
   </div>
 
-  <!-- Actor selector modal -->
+  <!-- Dev actor selector modal. Only opened from the sign-in view's
+       "Sign in as dev actor" path, or from the topbar "Switch actor"
+       button when running with DEV_AUTH_ENABLED. -->
   <div class="modal" id="actor-modal" hidden>
     <div class="modal__backdrop" data-close-actor-modal></div>
     <div class="modal__panel" role="dialog" aria-labelledby="actor-modal-title">
       <h2 id="actor-modal-title" class="modal__title">Set dev actor</h2>
-      <p class="modal__copy">Paste a lead's UUID. This is a prototype-only mechanism; production auth replaces it entirely.</p>
+      <p class="modal__copy">
+        <span class="signin__dev-pill">PROTOTYPE ONLY</span>
+        Paste a seeded lead's UUID. The X-Dev-Actor-Id header is honoured
+        only when DEV_AUTH_ENABLED=true.
+      </p>
       <label class="modal__field">
         <span class="modal__field-label">Lead UUID</span>
         <input type="text" id="actor-uuid" placeholder="00000000-0000-0000-0000-000000000000" autocomplete="off">
       </label>
       <div class="modal__actions">
         <button type="button" class="modal__cancel" data-close-actor-modal>Cancel</button>
-        <button type="button" class="modal__submit" id="actor-submit">Sign in</button>
+        <button type="button" class="modal__submit" id="actor-submit">Use this actor</button>
       </div>
       <p class="modal__error" id="actor-error" hidden></p>
     </div>

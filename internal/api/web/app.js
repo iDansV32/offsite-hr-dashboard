@@ -1,13 +1,29 @@
 // HR Coaching Record · v0.5 prototype.
 //
 // Vanilla JS, no build step, no framework. Talks to the Go API on the
-// same origin. Dev auth ships the actor UUID via X-Dev-Actor-Id header;
-// the UUID is persisted in localStorage. No actor_id in request bodies.
+// same origin.
+//
+// Auth flow (Step 8.1):
+//   1. On load, fetch /auth/info to learn which sign-in paths the
+//      server offers (Google + dev actor).
+//   2. Fetch /api/me. 200 → render dashboard. 401 → render sign-in.
+//   3. Google sign-in is a server-side OAuth flow: the button just
+//      links to /auth/login?return_to=/. No tokens ever live in JS.
+//   4. The dev actor path is only available when authInfo.devAuthEnabled
+//      is true. The UUID is persisted in localStorage and attached as
+//      X-Dev-Actor-Id on subsequent API calls. Never in request bodies.
+//   5. Logout POSTs /auth/logout and reloads the page (drops the
+//      cookie + any local state).
 
 const ACTOR_STORAGE_KEY = 'hr_dashboard_dev_actor';
 
+const authInfo = {
+  googleEnabled: false,
+  devAuthEnabled: false,
+};
+
 const state = {
-  actor: null,           // { id, displayName, role }
+  actor: null,           // { displayName, role, email, devAuth }
   contractors: { active: [], past: [] },
   currentContractorId: null,
   currentContractor: null,
@@ -28,8 +44,14 @@ function setActorId(uuid) {
 
 async function api(method, path, body) {
   const headers = { 'Accept': 'application/json' };
-  const actorId = getActorId();
-  if (actorId) headers['X-Dev-Actor-Id'] = actorId;
+  // Only attach X-Dev-Actor-Id when the server has confirmed dev auth
+  // is on. Otherwise stale localStorage from a previous dev session
+  // would leak the header onto a real production request — harmless
+  // (the server ignores it) but noisy.
+  if (authInfo.devAuthEnabled) {
+    const actorId = getActorId();
+    if (actorId) headers['X-Dev-Actor-Id'] = actorId;
+  }
   const opts = { method, headers };
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -42,9 +64,23 @@ async function api(method, path, body) {
     const err = new Error((payload && payload.message) || res.statusText);
     err.status = res.status;
     err.code = payload && payload.code;
+    err.reason = payload && payload.reason;
     throw err;
   }
   return payload;
+}
+
+async function loadAuthInfo() {
+  try {
+    const r = await fetch('/auth/info', { headers: { 'Accept': 'application/json' } });
+    if (!r.ok) return;
+    const data = await r.json();
+    authInfo.googleEnabled = !!data.googleEnabled;
+    authInfo.devAuthEnabled = !!data.devAuthEnabled;
+  } catch (_) {
+    // Network error: leave defaults. The sign-in view will be
+    // unhelpful but the user can refresh.
+  }
 }
 
 // --- DOM helpers -----------------------------------------------------
@@ -90,12 +126,44 @@ function formatDateOnly(iso) {
 // --- Renders ---------------------------------------------------------
 
 function renderActor() {
-  const label = $('#actor-selector .actor-selector__label');
-  if (state.actor) {
-    label.textContent = `${state.actor.displayName}`;
-  } else {
-    label.textContent = 'No actor';
+  const selector = $('#actor-selector');
+  const label = $('#actor-selector-label');
+  const devPill = $('#actor-selector-dev-pill');
+  const switchBtn = $('#actor-switch-btn');
+  if (!state.actor) {
+    selector.hidden = true;
+    return;
   }
+  selector.hidden = false;
+  // Role + name so a reviewer who's eyes-on a dev session can tell at
+  // a glance who they're acting as.
+  label.textContent = state.actor.email
+    ? `${state.actor.displayName} · ${state.actor.email}`
+    : state.actor.displayName;
+  // The DEV AUTH pill + "Switch actor" button only make sense when
+  // the X-Dev-Actor-Id header is actually being honoured.
+  devPill.hidden = !state.actor.devAuth;
+  switchBtn.hidden = !authInfo.devAuthEnabled;
+}
+
+function renderSignInView() {
+  $('#signin-view').hidden = false;
+  $('#layout').hidden = true;
+  $('#actor-selector').hidden = true;
+
+  // Google button: show only when the server has OAuth configured;
+  // otherwise show a clear "not configured" notice so the user isn't
+  // staring at an empty card wondering what's wrong.
+  $('#signin-google').hidden = !authInfo.googleEnabled;
+  $('#signin-google-unavailable').hidden = authInfo.googleEnabled;
+
+  // Dev path: only when DEV_AUTH_ENABLED.
+  $('#signin-dev').hidden = !authInfo.devAuthEnabled;
+}
+
+function renderDashboardView() {
+  $('#signin-view').hidden = true;
+  $('#layout').hidden = false;
 }
 
 function renderSidebar() {
@@ -240,22 +308,46 @@ function renderNote(note) {
 // --- Actions ---------------------------------------------------------
 
 async function loadActor() {
-  const id = getActorId();
-  if (!id) {
-    state.actor = null;
-    renderActor();
-    return false;
-  }
+  // Calls /api/me to learn the current session state. Two outcomes:
+  //   * 200 → bind state.actor and return true.
+  //   * 401 → clear state.actor and return false. Caller will render
+  //     the sign-in view.
   try {
     const me = await api('GET', '/api/me');
-    state.actor = { id, displayName: me.displayName, role: me.role };
+    state.actor = {
+      displayName: me.displayName,
+      role: me.role,
+      email: me.email || '',
+      devAuth: !!me.devAuth,
+    };
     renderActor();
     return true;
   } catch (err) {
     state.actor = null;
     renderActor();
+    if (err.status === 401) return false;
+    // Anything else (500, network) — still treat as unauthenticated so
+    // the user sees a useful screen. The error gets logged for
+    // diagnosis.
+    console.error('loadActor failed:', err);
     return false;
   }
+}
+
+async function logout() {
+  try {
+    await api('POST', '/auth/logout');
+  } catch (err) {
+    // /auth/logout always returns 204 — but be defensive anyway.
+    console.warn('logout request failed:', err);
+  }
+  // Drop the dev actor too: if we were running on dev auth, the user
+  // explicitly clicked "Sign out" so we shouldn't bounce them back
+  // into the same dev actor on reload.
+  setActorId('');
+  // Reload to clear all in-memory state and re-run init() against the
+  // now-unauthenticated server.
+  window.location.assign('/');
 }
 
 async function loadContractors() {
@@ -418,9 +510,10 @@ async function submitRedaction() {
   }
 }
 
-// --- Actor modal ---
+// --- Actor modal (dev-only) ---
 
 function openActorModal() {
+  if (!authInfo.devAuthEnabled) return; // safety: should never be reachable
   $('#actor-uuid').value = getActorId() || '';
   $('#actor-error').hidden = true;
   $('#actor-modal').hidden = false;
@@ -428,24 +521,37 @@ function openActorModal() {
 function closeActorModal() { $('#actor-modal').hidden = true; }
 async function submitActor() {
   const v = $('#actor-uuid').value.trim();
-  if (!v) { setActorId(''); state.actor = null; renderActor(); closeActorModal(); return; }
+  if (!v) {
+    setActorId('');
+    closeActorModal();
+    return;
+  }
   setActorId(v);
   const ok = await loadActor();
   if (!ok) {
     $('#actor-error').hidden = false;
-    $('#actor-error').textContent = 'Could not verify actor. Check the UUID and that DEV_AUTH_ENABLED=true on the server.';
+    $('#actor-error').textContent = 'Could not verify actor. Check the UUID is one the server knows about.';
     return;
   }
   closeActorModal();
+  // The submit might have happened from the sign-in view OR from the
+  // topbar "Switch actor" affordance. In both cases the right next
+  // step is rendering the dashboard for the (possibly new) actor.
+  renderDashboardView();
+  state.currentContractorId = null;
+  state.currentContractor = null;
   await loadContractors();
 }
 
 // --- Init ------------------------------------------------------------
 
 async function init() {
-  // Wire static handlers.
-  $('#actor-selector-btn').addEventListener('click', openActorModal);
+  // Static handlers — these refer to elements that always exist in
+  // the DOM regardless of which view is currently visible.
+  $('#actor-switch-btn').addEventListener('click', openActorModal);
+  $('#logout-btn').addEventListener('click', logout);
   $('#actor-submit').addEventListener('click', submitActor);
+  $('#signin-dev-btn').addEventListener('click', openActorModal);
   $$('[data-close-actor-modal]').forEach(b => b.addEventListener('click', closeActorModal));
   $$('[data-close-modal]').forEach(b => b.addEventListener('click', closeRedactionModal));
   $('#redaction-submit').addEventListener('click', submitRedaction);
@@ -461,12 +567,24 @@ async function init() {
     list.hidden = expanded;
   });
 
-  // Attempt to load actor from localStorage.
+  // Auth info has to load before we hit /api/me — the latter may
+  // attach the dev header, and the sign-in view's affordances depend
+  // on the flags either way.
+  await loadAuthInfo();
+
+  // If dev auth is disabled but localStorage still has a stale dev
+  // actor UUID from a prior local session, drop it now to keep the
+  // request surface tidy.
+  if (!authInfo.devAuthEnabled && getActorId()) {
+    setActorId('');
+  }
+
   const ok = await loadActor();
   if (ok) {
+    renderDashboardView();
     await loadContractors();
   } else {
-    openActorModal();
+    renderSignInView();
   }
 }
 

@@ -138,11 +138,14 @@ func TestStaticFiles_AppJSServed(t *testing.T) {
 	}
 }
 
-func TestMe_RequiresActorHeader(t *testing.T) {
+func TestMe_RequiresAuth(t *testing.T) {
 	srv, _ := newTestServer(t)
 	defer srv.Close()
 
-	resp, _ := http.Get(srv.URL + "/api/me")
+	resp, err := http.Get(srv.URL + "/api/me")
+	if err != nil {
+		t.Fatalf("get /api/me: %v", err)
+	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("expected 401, got %d", resp.StatusCode)
