@@ -1,0 +1,149 @@
+// Package meetings implements the M3.1a Fireflies metadata ingest and
+// the audited read path for meeting records.
+//
+// Scope (M3.1a only):
+//   - Metadata-only ingest. No AI-derived content (summaries, action
+//     items, sentiment) and no transcript body. The M3.0 design doc
+//     (v1.1) splits the Fireflies surface into metadata vs AI-content
+//     gates; this package implements the metadata side.
+//   - Idempotent upserts keyed by the Fireflies transcript id.
+//   - Audited reads of meeting records — list (no per-row audit) and
+//     detail (audited via audit.ReadRecord).
+//
+// The sync service is driven by a small FirefliesClient interface so
+// tests can substitute a fake without an HTTP layer.
+package meetings
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// MeetingType is our local classification of a Fireflies meeting.
+// Run at ingest time and recomputed on every sync (so reclassification
+// follows participant changes). Maps to the meeting_type enum.
+type MeetingType string
+
+const (
+	MeetingTypeOneOnOne   MeetingType = "one_on_one"
+	MeetingTypeInternal   MeetingType = "internal"
+	MeetingTypeClientCall MeetingType = "client_call"
+	MeetingTypeUnknown    MeetingType = "unknown"
+)
+
+// MappingStatus tracks whether the meeting's subject was resolved
+// to exactly one contractor. Maps to the meeting_mapping_status enum.
+type MappingStatus string
+
+const (
+	MappingMatched   MappingStatus = "matched"
+	MappingAmbiguous MappingStatus = "ambiguous"
+	MappingUnmatched MappingStatus = "unmatched"
+)
+
+// Availability tracks whether the meeting is still reachable in
+// Fireflies. Maps to the meeting_availability enum.
+type Availability string
+
+const (
+	AvailabilityAvailable   Availability = "available"
+	AvailabilityUnavailable Availability = "unavailable"
+)
+
+// FirefliesTranscript is the slice of the Fireflies GraphQL Transcript
+// type the sync consumes. Field names mirror the Fireflies schema (see
+// design v1.1 §"Fields ingested — M3.1a"). Anything we don't ingest is
+// deliberately absent so a future regression can't silently start
+// pulling AI content through this struct.
+type FirefliesTranscript struct {
+	ID             string                 // transcript.id
+	Title          string                 // transcript.title
+	DateString     string                 // transcript.dateString (ISO 8601)
+	Duration       float64                // transcript.duration (minutes; may be fractional)
+	OrganizerEmail string                 // transcript.organizer_email
+	TranscriptURL  string                 // transcript.transcript_url (Fireflies dashboard)
+	MeetingLink    string                 // transcript.meeting_link (Zoom/Meet/etc.; optional)
+	IsLive         bool                   // transcript.is_live (skip when true)
+	Attendees      []FirefliesAttendee    // transcript.meeting_attendees[]
+}
+
+// FirefliesAttendee is the meeting_attendees[] element shape we need.
+// Phone and location are documented Fireflies fields but unused by
+// M3.1a — included here as zero values for forward-compat.
+type FirefliesAttendee struct {
+	Email       string
+	DisplayName string
+}
+
+// ClassifiedMeeting is the result of running the classification +
+// mapping heuristics against a Fireflies transcript. The sync upserts
+// rows shaped from this struct.
+type ClassifiedMeeting struct {
+	FirefliesMeetingID string
+	StartedAt          time.Time
+	DurationMinutes    int
+	Title              string
+	OrganizerEmail     string
+	OrganizerName      string
+	FirefliesURL       string
+	MeetingLink        string
+	MeetingType        MeetingType
+	MappingStatus      MappingStatus
+	SubjectPersonID    uuid.UUID // uuid.Nil when not matched
+
+	Participants []ClassifiedParticipant
+}
+
+// ClassifiedParticipant carries the per-attendee state after
+// matching against the people table.
+type ClassifiedParticipant struct {
+	Email       string
+	DisplayName string
+	PersonID    uuid.UUID // uuid.Nil when not internal
+	IsInternal  bool
+	IsOrganizer bool
+}
+
+// MeetingListItem is the metadata view returned by the list endpoint.
+// Participants are summarised as a count; the detail surface returns
+// the full list. No AI-derived fields ever appear here.
+type MeetingListItem struct {
+	ID               uuid.UUID
+	StartedAt        time.Time
+	DurationMinutes  int
+	Title            string
+	OrganizerEmail   string
+	OrganizerName    string
+	MeetingType      MeetingType
+	ParticipantCount int
+	FirefliesURL     string
+}
+
+// MeetingDetail is the metadata returned by the audited detail
+// endpoint. Includes the full participant list.
+type MeetingDetail struct {
+	ID                 uuid.UUID
+	FirefliesMeetingID string
+	StartedAt          time.Time
+	DurationMinutes    int
+	Title              string
+	OrganizerEmail     string
+	OrganizerName      string
+	FirefliesURL       string
+	MeetingLink        string
+	MeetingType        MeetingType
+	SubjectPersonID    uuid.UUID
+	Participants       []MeetingParticipantView
+}
+
+// MeetingParticipantView is the read-side participant shape. PersonID
+// is exposed as a string so the UI can render "internal" badges or
+// link to the contractor profile when matched.
+type MeetingParticipantView struct {
+	Email       string
+	DisplayName string
+	PersonID    uuid.UUID
+	IsInternal  bool
+	IsOrganizer bool
+}

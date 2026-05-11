@@ -15,6 +15,7 @@ build:
 	go build -o bin/hr_dashboard_seed ./cmd/hr_dashboard_seed
 	go build -o bin/hr_dashboard_server ./cmd/hr_dashboard_server
 	go build -o bin/m3_posture_check ./cmd/m3_posture_check
+	go build -o bin/hr_dashboard_fireflies_sync ./cmd/hr_dashboard_fireflies_sync
 
 migrate: build
 	./bin/hr_dashboard_migrate
