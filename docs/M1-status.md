@@ -76,6 +76,26 @@ _Hardening since M1 acceptance:_
   modal, which gains a "Redact source" affordance for
   policy_owner with confirm copy clarifying that the parent note
   is untouched. Closes M2.3 follow-up #1.
+* **M3.0a — provider-posture CI gate:** lands the build gate that
+  the M3.0 AI shadow-mode work depends on, without landing any
+  AI code itself. New `cmd/m3_posture_check` validator + tiny
+  `internal/m3posture` package + Makefile target +
+  `docs/m3-posture-check.md` (the gate contract) +
+  `docs/m3-provider-posture-template.md` (the frontmatter
+  template; intentionally invalid so a mis-pointed gate fails
+  closed). Behaviour: when `M3_AI_ENABLED` is unset the gate is
+  a no-op (CI doesn't block on a posture file that isn't
+  relevant yet); when `M3_AI_ENABLED=true` the gate refuses to
+  pass unless `M3_PROVIDER_POSTURE_PATH` resolves to a markdown
+  file whose YAML frontmatter has `provider`, `model_id`
+  (matching `M3_MODEL_ID` env var), `zero_retention_or_no_training`
+  (must be true; default false), `approved_by` (non-empty),
+  `approved_at`, and `expires_at` (must not have passed). 8
+  validator tests cover happy path + every refusal path + the
+  joined-error contract. **What this does NOT include:** AI
+  schema, draft tables, model client, prompts, runtime, UI —
+  none of those land until policy / consent / provider sign-off
+  exist outside this repo.
 * **M2.6 — link-open interstitial:** `GET /api/sources/{id}/open`
   no longer 302s to the external URL. Instead it renders an
   internal HTML interstitial that shows the destination, says the

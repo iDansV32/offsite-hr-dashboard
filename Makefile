@@ -1,4 +1,4 @@
-.PHONY: db-up db-down db-reset build migrate seed serve clean
+.PHONY: db-up db-down db-reset build migrate seed serve clean m3-posture-check
 
 db-up:
 	docker-compose up -d
@@ -14,6 +14,7 @@ build:
 	go build -o bin/hr_dashboard_migrate ./cmd/hr_dashboard_migrate
 	go build -o bin/hr_dashboard_seed ./cmd/hr_dashboard_seed
 	go build -o bin/hr_dashboard_server ./cmd/hr_dashboard_server
+	go build -o bin/m3_posture_check ./cmd/m3_posture_check
 
 migrate: build
 	./bin/hr_dashboard_migrate
@@ -26,6 +27,13 @@ seed: build
 # and HR_ENV != production/prod.
 serve: build
 	./bin/hr_dashboard_server
+
+# M3.0 provider-posture CI gate. No-op unless M3_AI_ENABLED=true.
+# When the env is set, refuses to pass unless M3_PROVIDER_POSTURE_PATH
+# points at a valid, unexpired posture file whose model_id matches
+# M3_MODEL_ID. See docs/m3-posture-check.md for the full contract.
+m3-posture-check: build
+	./bin/m3_posture_check
 
 clean:
 	rm -rf bin/
