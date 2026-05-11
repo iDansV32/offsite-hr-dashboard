@@ -143,6 +143,18 @@ _Hardening since M1 acceptance:_
 Logged at acceptance time and held here so future-me sees them before
 declaring a slice "done for real."
 
+### From M3.0a acceptance (2026-05-11)
+
+1. **Wire `make m3-posture-check` into CI when an AI deployment
+   path exists.** The gate is implemented, tested, and documented,
+   but it currently lives outside any CI pipeline. Wiring it in
+   *now* (with `M3_AI_ENABLED` unset) would produce a passing
+   no-op step every build — defensible as a tripwire, but adds
+   noise. Cleaner: defer the wiring until there's an environment
+   that actually sets `M3_AI_ENABLED=true`, so the first time the
+   gate runs in CI it's enforcing something real. Documented here
+   so the wiring isn't forgotten when AI work resumes.
+
 ### From M2.6 acceptance (2026-05-11)
 
 1. **Dev-auth doesn't carry through new-tab navigation.** The lead
