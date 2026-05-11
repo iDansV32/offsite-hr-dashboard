@@ -1,0 +1,79 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-migrate:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hr_dashboard
+        ports:
+          - 5435:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+
+      - name: Bootstrap migration role
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h 127.0.0.1 -p 5435 -U postgres -d hr_dashboard \
+            -v ON_ERROR_STOP=1 \
+            -f init/01_create_migration_role.sql
+
+      - name: Build migrate binary
+        run: go build -o bin/hr_dashboard_migrate ./cmd/hr_dashboard_migrate
+
+      - name: Apply migrations
+        env:
+          DATABASE_URL: postgres://hr_dashboard_migration:migration_dev_password@127.0.0.1:5435/hr_dashboard?sslmode=disable
+          HR_APP_PASSWORD: app_dev_password
+        run: ./bin/hr_dashboard_migrate
+
+      - name: Verify role separation
+        env:
+          PGPASSWORD: postgres
+        run: |
+          set -e
+          check_role() {
+            local role="$1" attr="$2" expected="$3"
+            local actual
+            actual=$(psql -h 127.0.0.1 -p 5435 -U postgres -d hr_dashboard -tA \
+              -c "SELECT ${attr} FROM pg_roles WHERE rolname = '${role}'")
+            if [ "$actual" != "$expected" ]; then
+              echo "FAIL: ${role}.${attr} expected ${expected}, got ${actual}"
+              exit 1
+            fi
+            echo "PASS: ${role}.${attr} = ${actual}"
+          }
+
+          check_role hr_dashboard_app rolbypassrls f
+          check_role hr_dashboard_app rolcanlogin t
+          check_role hr_dashboard_app rolcreaterole f
+
+          check_role hr_dashboard_audit rolbypassrls f
+          check_role hr_dashboard_audit rolcanlogin f
+          check_role hr_dashboard_audit rolcreaterole f
+
+          check_role hr_dashboard_migration rolcreaterole t
+          check_role hr_dashboard_migration rolcanlogin t
+          check_role hr_dashboard_migration rolbypassrls f
+          check_role hr_dashboard_migration rolsuper f
+          check_role hr_dashboard_migration rolcreatedb f
