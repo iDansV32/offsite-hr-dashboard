@@ -51,14 +51,26 @@ UUID and exits without changes) and refuses to run when `HR_ENV` is
 
 The `5eed` prefix makes seed data trivially identifiable in `psql`.
 
-### Reset / reseed
+### Two reset modes
+
+**Clean demo state** — wipes everything (volume + any local writes), then
+applies migrations + seed. Use this before sharing the prototype:
 
 ```bash
 make db-reset && make migrate && make seed
 ```
 
-`db-reset` drops the Docker volume and starts a clean Postgres. The seed
-is the only way to get fresh fixture data.
+**Preserved local state** — keep whatever's in the running Postgres and
+just (re)apply migrations + seed. The seed is idempotent — if the
+seeded lead already exists, it exits without changes, so any notes you
+wrote in the UI since the last `db-reset` survive. Use this if you're
+mid-flow and want to top up without losing context:
+
+```bash
+make migrate && make seed
+```
+
+`db-reset` drops the Docker volume; `seed` never deletes anything.
 
 ## Dev auth (prototype only)
 
