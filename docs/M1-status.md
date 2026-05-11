@@ -1,0 +1,161 @@
+# M1 status — functional prototype
+
+_Last updated: 2026-05-11._
+
+This is a working v0.5 prototype, not a production system. It is safe
+to demo internally and to keep using for design-validation; it is **not**
+ready for real HR coaching data.
+
+This document exists so future-me, future-reviewer, and future-product
+don't conflate "feels complete in the browser" with "ready for HR use."
+
+---
+
+## What works
+
+End-to-end loop, fresh `db-reset → migrate → seed → serve`:
+
+- **Authentication.** Server-side Google Workspace OAuth (when
+  configured) or local `X-Dev-Actor-Id` header. Browser never sees a
+  Google token. Session cookie is an opaque 256-bit random; only the
+  sha256 hash lives in the DB. Sessions slide on 12h inactivity, hard
+  ceiling 30d.
+- **Identity linking.** First Google login matches `(provider, sub)`
+  or one-time link-by-verified-email against an existing `people`
+  row with no existing Google identity. People are never
+  auto-created. Denials use a neutral message.
+- **Dashboard.** Lead lands signed-in, sees their active crew and
+  past stewardship, auto-selects the longest-tenured contractor.
+- **Notes.** Lead writes shared / restricted notes, writes corrections
+  that link via `corrects_id` (no mutation of prior entries).
+- **Redaction requests.** Lead submits a request with a reason
+  category and an optional encrypted justification. Policy-owner role
+  resolves it via a service-layer redaction that produces an
+  audited tombstone visible in the timeline.
+- **Tombstone.** Redacted notes render with date, reviewer name, and
+  high-level reason category — never the original body or the
+  encrypted justification.
+- **Sign out.** `POST /auth/logout` revokes the session row and clears
+  the cookie; the UI clears local state and returns to the sign-in
+  view.
+- **Encryption at rest.** Coaching note bodies and redaction-request
+  justifications are encrypted via pgcrypto with `HR_COACHING_NOTE_KEY`.
+- **RLS.** All sensitive tables run `FORCE ROW LEVEL SECURITY`. App
+  pool has narrow grants. Migration role can DDL but not bypass RLS on
+  read. No role in the database carries `BYPASSRLS` (asserted by test).
+- **Audit.** Every authenticated read of a coaching note and every
+  successful write emits paired authorization + delivery rows, sharing
+  a request_id, atomically with the data change.
+- **Uniform 404.** Every access denial — wrong actor, missing record,
+  consent revoked — returns the same response shape.
+- **Tests.** Full Go test suite green; `go vet ./...` clean. Auth
+  subsystem has store-level + end-to-end callback / logout coverage
+  with an injected verifier and code-exchange.
+
+---
+
+## Intentionally out of scope for M1
+
+Not bugs. Not omissions. Decided.
+
+- **Contractor-facing surface.** No subject view, no subject export,
+  no consent UI for the subject. The current dashboard is lead-only.
+- **Multiple reviewers / quorum on redactions.** A single
+  `policy_owner` role resolves a request. No second-reviewer
+  requirement, no escalation path.
+- **AI-drafted notes.** The design has "rule zero" (humans promote AI
+  drafts; AI never writes to the record without an explicit promote
+  step), but no AI integration is wired up.
+- **Source-backed coaching.** The design principle is to attach
+  source evidence to coaching notes. The schema and UI don't model
+  this yet.
+- **In-product retention / DSR tooling.** Retention class is stored
+  as a column. Nothing automatically applies retention. Subject Access
+  / Right-to-Erasure go through manual operator action.
+- **Per-purpose encryption keys.** One symmetric key encrypts every
+  coaching body and every redaction justification.
+- **CSRF tokens on state-changing requests.** SameSite=Lax + the
+  Origin check that `fetch` performs are the only mitigations.
+- **Email-based account creation.** The link-by-email path requires an
+  existing `people` row. Adding new people remains a migration-role
+  operation.
+- **Notifications.** No email, no Slack, no inbox. Pending redactions
+  surface only on the lead timeline.
+
+---
+
+## What must happen before real HR use
+
+Listed roughly in the order I'd tackle them, but every item below is
+blocking.
+
+### Governance & policy
+1. **Written retention policy** mapping `retention_class` values to
+   concrete intervals, and an enforcement job that respects them.
+2. **DPIA / data-protection assessment** signed off by the
+   organisation's privacy reviewer for the categories of data this
+   stores (subjective coaching observations about identifiable
+   workers).
+3. **Subject-access procedure**: who runs the export, what's included,
+   how the encrypted bodies are decrypted, and the audit trail for the
+   export itself.
+4. **Right-to-erasure procedure**: tombstone vs. true deletion
+   policy, key-shred fallback.
+5. **Reviewer model**: replace the single `policy_owner` role with a
+   second-reviewer requirement on every redaction resolution.
+
+### Security hardening
+6. **Key management**: move `HR_COACHING_NOTE_KEY` to a real secret
+   manager (KMS / vault), support rotation, and consider per-purpose
+   subkeys so a body-key compromise doesn't expose redaction
+   justifications.
+7. **CSRF tokens** on every authenticated POST.
+8. **Rate-limiting** on `/auth/login`, `/auth/callback`, and
+   /api/coaching-notes. Currently unbounded.
+9. **HSTS + force-Secure cookies** in any environment that serves
+   over HTTPS (the config wires `SecureCookies` but the server
+   doesn't terminate TLS itself — reverse-proxy config is part of the
+   deployment story).
+10. **Audit-log export** to an append-only sink outside the
+    application database, so a DB compromise can't rewrite history.
+11. **Backup + restore drill** including the encryption key. A backup
+    you can't decrypt is not a backup.
+
+### Operability
+12. **Health endpoint + dependency check** (DB reachable, encryption
+    key loaded). Currently the server boots silently and only fails on
+    first request.
+13. **Structured logs** shipped somewhere queryable, with PII fields
+    explicitly redacted at log boundary.
+14. **Metrics** for request volume, audit-row insert rate, redaction
+    request rate, login failure rate.
+15. **Deployment story**: container image, secrets injection,
+    reverse-proxy config, migration runbook.
+
+### Product readiness
+16. **Real-user acceptance**: at minimum one lead and one
+    policy-owner doing a coaching cycle end-to-end on staging data,
+    not seed data.
+17. **Empty-states + error copy review**. The current copy is
+    placeholder.
+18. **Accessibility audit** of the lead UI (focus order, contrast,
+    screen-reader labels). The vanilla-HTML approach is forgiving
+    here but nothing has been verified.
+
+---
+
+## Acceptance check, 2026-05-11
+
+Reset-from-empty validated by the M1 acceptance review:
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Fresh `db-reset` → `migrate` → `seed` → `serve` boots clean | ok |
+| 2 | Dev-auth `/api/me` returns 200 + correct actor; unauthenticated returns 401 | ok |
+| 3 | OAuth-disabled state: `/auth/info` reflects it; `/auth/login` returns 503; sign-in UI shows the "not configured" notice | ok |
+| 4 | No actor IDs appear in any client-sent JSON body (`subjectId`, `body`, `kind`, `correctsId`, `reasonCategory`, `justification` only) | ok |
+| 5 | All coaching-body reads go through `coaching.ReadCoachingNote`; the one direct `FROM timeline_entries` query selects IDs only | ok |
+| 6 | UI exposes no `request_id` / decision codes / audit internals | ok |
+| 7 | A newly-requested redaction is present in the timeline after a re-fetch, with `pendingRedaction` populated and `justification` text never present in the response | ok |
+| 8 | `/auth/logout` always returns 204 + a cookie-clearing `Set-Cookie`; UI logout drops localStorage and returns to sign-in | ok |
+| 9 | `go vet ./...` and `go test ./...` are clean | ok |
