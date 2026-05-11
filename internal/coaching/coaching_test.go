@@ -257,51 +257,10 @@ func TestReadCoachingNote_LeadReadsOtherLeadsSubject(t *testing.T) {
 	}
 }
 
-// TestReadCoachingNote_RedactedRecord: a redacted note returns
-// AllowRedacted to an authorized viewer with no body content. Doc 3 row:
-// L1 | timeline_view | N-redacted-A | redacted | allow_redacted
-func TestReadCoachingNote_RedactedRecord(t *testing.T) {
-	h := testharness.New(t)
-	ctx := context.Background()
-	s := seed(ctx, t, h.Migration)
-
-	written, err := coaching.WriteManualCoachingNote(ctx, h.App, coaching.WriteRequest{
-		ActorID:       s.lead1,
-		SubjectID:     s.contractorA,
-		RequestID:     uuid.New(),
-		Body:          "this will be redacted",
-		Kind:          "shared",
-		EncryptionKey: testEncryptionKey,
-	})
-	if err != nil {
-		t.Fatalf("seed write: %v", err)
-	}
-
-	// Redact the record (out-of-band; the write path for redaction is a
-	// future step. Here we manipulate directly as migration role.)
-	mustExec(ctx, t, h.Migration, `
-		UPDATE timeline_entries SET redacted_at = NOW(), redacted_by = $1
-		WHERE id = $2`, s.lead1, written.RecordID)
-
-	res, err := coaching.ReadCoachingNote(ctx, h.App, coaching.ReadRequest{
-		ActorID:       s.lead1,
-		RecordID:      written.RecordID,
-		RequestID:     uuid.New(),
-		EncryptionKey: testEncryptionKey,
-	})
-	if err != nil {
-		t.Fatalf("ReadCoachingNote: %v", err)
-	}
-	if res.Decision != audit.AllowRedacted {
-		t.Errorf("decision: got %q, want allow_redacted", res.Decision)
-	}
-	if !res.Redacted {
-		t.Error("Redacted flag should be true")
-	}
-	if res.Body != "" {
-		t.Errorf("body should be empty when redacted, got %q", res.Body)
-	}
-}
+// (TestReadCoachingNote_RedactedRecord was removed in step 6: its
+// scenario is covered by TestRedact_ReadOfRedactedReturnsAllowRedacted
+// in redact_test.go, which uses the real RedactCoachingNote write path
+// instead of the dropped step-5 migration UPDATE convenience.)
 
 // TestCorrectionEntry: a correction is a new timeline_entries row with
 // corrects_id pointing at the original. The original row is not mutated.
