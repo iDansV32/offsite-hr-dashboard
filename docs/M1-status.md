@@ -92,6 +92,19 @@ _Hardening since M1 acceptance:_
 Logged at acceptance time and held here so future-me sees them before
 declaring a slice "done for real."
 
+### From M2.4 acceptance (2026-05-11)
+
+1. **Reflect M2.4 policy widening in the access-control fixture
+   matrix.** Migration 016 intentionally lets `policy_owner` SELECT
+   on `timeline_entries` under `purpose=source_view` (in addition
+   to `note_redact`) so the source detail endpoint works through
+   the same `ReadSource` code path leads use. The rationale lives
+   in the migration's header comment today; it should also live
+   in the fixture matrix at
+   `offsite-cs-wiki-mvp/docs/hr-dashboard-access-control-fixture-matrix.md`
+   so the matrix stays the source of truth. Fold into the next
+   matrix refresh (M2.5).
+
 ### From M2.3 acceptance (2026-05-11)
 
 1. **Source redaction UI for policy_owner.** _(M2.4 addressed:
