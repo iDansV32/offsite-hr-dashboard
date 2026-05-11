@@ -194,9 +194,20 @@ resolves it. Routes:
 | route | who | what |
 |---|---|---|
 | `GET /api/redaction-queue` | policy_owner | List pending requests. Metadata only — no note body, no justification. |
+| `GET /api/redaction-queue/resolved` | policy_owner | History of approved + rejected requests, most-recent first. Metadata only — body and justification are absent here too. |
 | `GET /api/redaction-queue/{requestId}` | policy_owner | Audited detail read: decrypted note body + decrypted justification + envelope. One `audit.read_*` pair per call. |
 | `POST /api/redaction-queue/{requestId}/approve` | policy_owner | Routes through `coaching.RedactCoachingNote` with the request id; tombstones the note AND writes the resolution row atomically. |
 | `POST /api/redaction-queue/{requestId}/reject` | policy_owner | Inserts a `rejected` resolution. Note is unchanged. |
+
+**Reviewer separation (M2.2a):** a policy_owner cannot approve or
+reject a request they themselves submitted. The service-layer decider
+returns the uniform deny (`audit.deny_policy_review_required`) and
+the DB-level `WITH CHECK` on `redaction_request_resolutions` is the
+defence-in-depth wall — if either layer fails the other still
+prevents the resolution from landing. The role enum disallows
+multi-role actors today, so the check is latent until a future
+multi-role model is introduced; better to have it now than to
+remember to add it later.
 
 Authorization is enforced in two layers: the application-level role
 check returns the **uniform 404** that lead/contractor probes get,

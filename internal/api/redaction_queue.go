@@ -49,6 +49,44 @@ func (s *Server) handleListRedactionQueue(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, redactionQueueResponse{Pending: items})
 }
 
+// handleListResolvedRedactionQueue serves the policy-owner history
+// view: every redaction request that has been resolved (approved or
+// rejected), most-recently-resolved first. Read-only — no
+// per-item action endpoints exist for resolved items. Body and
+// justification are deliberately absent.
+//
+// Lead actors and other roles get a uniform 404, same as the pending
+// queue, so the surface is invisible to non-policy_owners.
+func (s *Server) handleListResolvedRedactionQueue(w http.ResponseWriter, r *http.Request) {
+	actor, _ := actorFromContext(r.Context())
+	if actor.Role != "policy_owner" {
+		writeNotFound(w)
+		return
+	}
+
+	resolved, err := coaching.ListResolvedForReview(r.Context(), s.pool, actor.PersonID)
+	if err != nil {
+		writeServerError(w, err)
+		return
+	}
+
+	items := make([]resolvedQueueItem, 0, len(resolved))
+	for _, p := range resolved {
+		items = append(items, resolvedQueueItem{
+			ID:             p.RequestID.String(),
+			SubjectName:    p.SubjectName,
+			AuthorName:     p.AuthorName,
+			RequesterName:  p.RequesterName,
+			RequestedAt:    formatTime(p.RequestedAt),
+			ReasonCategory: p.ReasonCategory,
+			ResolverName:   p.ResolverName,
+			ResolvedAt:     formatTime(p.ResolvedAt),
+			Outcome:        p.Outcome,
+		})
+	}
+	writeJSON(w, http.StatusOK, resolvedQueueResponse{Resolved: items})
+}
+
 // handleRedactionQueueDetail serves the audited read of one queue
 // item: decrypted note body + decrypted justification + envelope. A
 // single audit row lands per call (record_type=coaching_note,

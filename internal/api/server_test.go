@@ -985,6 +985,201 @@ func TestQueue_DoubleResolveFails(t *testing.T) {
 	}
 }
 
+// ---- M2.2a: reviewer separation + resolved history ----
+
+// seedSelfReviewSetup makes the policy_owner ALSO a lead, has them
+// author a note as that lead, and submit a redaction request on it.
+// Returns the redaction-request ID. This mimics the production
+// concern the M2.2a defence-in-depth check is here to protect
+// against (the role enum disallows multi-role actors today, but the
+// safety check belongs at the data layer regardless).
+func seedSelfReviewSetup(t *testing.T, srv *httptest.Server, fx *fixture) string {
+	t.Helper()
+	migURL := os.Getenv("DATABASE_URL")
+	if migURL == "" {
+		t.Skip("DATABASE_URL required")
+	}
+	migPool, err := pgxpool.New(context.Background(), migURL)
+	if err != nil {
+		t.Fatalf("connect migration pool: %v", err)
+	}
+	defer migPool.Close()
+
+	contractorD := insertPersonAPI(t, migPool, "contractor", "D (self-review test)")
+	mustExecAPI(t, migPool,
+		`INSERT INTO relationships (contractor_id, lead_id) VALUES ($1, $2)`,
+		contractorD, fx.policyOwner)
+	mustExecAPI(t, migPool,
+		`INSERT INTO consents (person_id, source, purpose_name) VALUES ($1, 'direct', 'manual_coaching_note')`,
+		contractorD)
+
+	// Policy_owner authors a note (acting through the dev-auth path).
+	createBody, _ := json.Marshal(map[string]any{
+		"subjectId": contractorD.String(),
+		"body":      "self-review test body",
+		"kind":      "shared",
+	})
+	raw := doRequest(t, srv, "POST", "/api/coaching-notes", fx.policyOwner, createBody)
+	var note struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &note)
+
+	// Same actor submits a redaction request on their own note.
+	rrBody, _ := json.Marshal(map[string]any{"reasonCategory": "inaccurate"})
+	rrRaw := doRequest(t, srv, "POST",
+		"/api/coaching-notes/"+note.ID+"/redaction-requests", fx.policyOwner, rrBody)
+	var rr struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(rrRaw, &rr)
+	return rr.ID
+}
+
+func TestQueue_SelfApproveDenied(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	redReqID := seedSelfReviewSetup(t, srv, fx)
+
+	resp := rawRequest(t, srv, "POST",
+		"/api/redaction-queue/"+redReqID+"/approve", fx.policyOwner, []byte("{}"))
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("self-approve: got %d, want 404 (uniform deny)", resp.StatusCode)
+	}
+	// The wire body must NOT reveal "you submitted this" — uniform shape.
+	body, _ := io.ReadAll(resp.Body)
+	if strings.Contains(string(body), "self") || strings.Contains(string(body), "submitted") {
+		t.Errorf("response leaked self-review reason: %s", body)
+	}
+}
+
+func TestQueue_SelfRejectDenied(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	redReqID := seedSelfReviewSetup(t, srv, fx)
+
+	resp := rawRequest(t, srv, "POST",
+		"/api/redaction-queue/"+redReqID+"/reject", fx.policyOwner, []byte("{}"))
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("self-reject: got %d, want 404 (uniform deny)", resp.StatusCode)
+	}
+}
+
+func TestQueue_LeadCannotListResolved(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+
+	resp := rawRequest(t, srv, "GET", "/api/redaction-queue/resolved", fx.lead1, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("lead /resolved: got %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestQueue_ResolvedAfterApprove_ExcludesBody(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	const just = "RESOLVED-LIST-MUST-NOT-LEAK-THIS-JUSTIFICATION"
+	_, redReqID := seedPendingRedactionRequest(t, srv, fx, just)
+
+	doRequest(t, srv, "POST",
+		"/api/redaction-queue/"+redReqID+"/approve", fx.policyOwner, []byte("{}"))
+
+	body := doRequest(t, srv, "GET", "/api/redaction-queue/resolved", fx.policyOwner, nil)
+	var resp struct {
+		Resolved []struct {
+			ID             string `json:"id"`
+			Outcome        string `json:"outcome"`
+			ResolverName   string `json:"resolverName"`
+			ReasonCategory string `json:"reasonCategory"`
+			Body           string `json:"body"`           // must be absent / empty
+			Justification  string `json:"justification"`  // must be absent / empty
+		} `json:"resolved"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	var hit bool
+	for _, r := range resp.Resolved {
+		if r.ID == redReqID {
+			hit = true
+			if r.Outcome != "redacted" {
+				t.Errorf("outcome: got %q, want redacted", r.Outcome)
+			}
+			if r.ResolverName == "" {
+				t.Errorf("resolverName empty: %+v", r)
+			}
+			if r.Body != "" || r.Justification != "" {
+				t.Errorf("resolved list MUST NOT include body/justification: %+v", r)
+			}
+		}
+	}
+	if !hit {
+		t.Errorf("approved request not in resolved list")
+	}
+	// Cross-check via raw response: the justification text MUST NOT
+	// appear anywhere in the resolved list bytes.
+	if strings.Contains(string(body), just) {
+		t.Errorf("resolved list leaked justification text: %s", body)
+	}
+}
+
+func TestQueue_ApproveMovesPendingToResolved(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	_, redReqID := seedPendingRedactionRequest(t, srv, fx, "x")
+
+	pendingBefore := doRequest(t, srv, "GET", "/api/redaction-queue", fx.policyOwner, nil)
+	if !strings.Contains(string(pendingBefore), redReqID) {
+		t.Fatalf("seeded request not in pending: %s", pendingBefore)
+	}
+
+	doRequest(t, srv, "POST",
+		"/api/redaction-queue/"+redReqID+"/approve", fx.policyOwner, []byte("{}"))
+
+	pendingAfter := doRequest(t, srv, "GET", "/api/redaction-queue", fx.policyOwner, nil)
+	if strings.Contains(string(pendingAfter), redReqID) {
+		t.Errorf("approved request still in pending: %s", pendingAfter)
+	}
+	resolvedAfter := doRequest(t, srv, "GET", "/api/redaction-queue/resolved", fx.policyOwner, nil)
+	if !strings.Contains(string(resolvedAfter), redReqID) {
+		t.Errorf("approved request not in resolved: %s", resolvedAfter)
+	}
+}
+
+func TestQueue_RejectMovesPendingToResolved(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	_, redReqID := seedPendingRedactionRequest(t, srv, fx, "x")
+
+	doRequest(t, srv, "POST",
+		"/api/redaction-queue/"+redReqID+"/reject", fx.policyOwner, []byte("{}"))
+
+	pendingAfter := doRequest(t, srv, "GET", "/api/redaction-queue", fx.policyOwner, nil)
+	if strings.Contains(string(pendingAfter), redReqID) {
+		t.Errorf("rejected request still in pending: %s", pendingAfter)
+	}
+	resolvedAfter := doRequest(t, srv, "GET", "/api/redaction-queue/resolved", fx.policyOwner, nil)
+	if !strings.Contains(string(resolvedAfter), redReqID) {
+		t.Errorf("rejected request not in resolved: %s", resolvedAfter)
+	}
+	// Outcome should be rejected, not redacted.
+	var resp struct {
+		Resolved []struct {
+			ID      string `json:"id"`
+			Outcome string `json:"outcome"`
+		} `json:"resolved"`
+	}
+	_ = json.Unmarshal(resolvedAfter, &resp)
+	for _, r := range resp.Resolved {
+		if r.ID == redReqID && r.Outcome != "rejected" {
+			t.Errorf("outcome: got %q, want rejected", r.Outcome)
+		}
+	}
+}
+
 // TestQueue_CSRFRequired confirms that the queue's state-changing
 // endpoints sit behind the same CSRF guard as every other write —
 // real session POSTs without X-CSRF-Token are refused.

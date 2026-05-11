@@ -25,6 +25,14 @@ _Hardening since M1 acceptance:_
   client gets generic 500. `GET /healthz` (process alive) and
   `GET /readyz` (DB `SELECT 1`) are public, outside auth / CSRF /
   rate-limit. Logs format as logfmt in dev, JSON in `staging`/`prod`.
+* **M2.2a — reviewer separation + resolved history:** policy_owner
+  cannot approve or reject a request they submitted (service-layer
+  decider returns uniform deny; DB-level `WITH CHECK` on the
+  resolutions INSERT policy is the defence-in-depth wall, migration
+  013). `GET /api/redaction-queue/resolved` lists the history of
+  approved + rejected requests; body and justification are absent
+  from the list shape (same metadata-only contract as the pending
+  queue). UI grows Pending / Resolved tabs in the policy-owner view.
 * **M2.1 — redaction review queue:** first policy_owner surface.
   `GET /api/redaction-queue` lists pending requests (metadata only,
   no body, no justification). `GET /api/redaction-queue/{id}` is an
@@ -52,12 +60,8 @@ declaring a slice "done for real."
    decider can fold in the discovered timeline-entry id, the same
    way it already folds in `SubjectID`. Touches the audit package
    so worth a small slice on its own.
-2. **Reviewer separation.** Today the role enum allows exactly one
-   role per person, so a single actor can't simultaneously be a lead
-   and a policy_owner. Before production HR use, add an explicit
-   "policy_owner cannot resolve a request they submitted" check —
-   defensible defence-in-depth in case the role model later allows
-   multi-role actors.
+2. **Reviewer separation.** _(M2.2a addressed: service-layer decider
+   plus DB-level `WITH CHECK` on the resolutions INSERT policy.)_
 3. **Justification visibility.** Decrypted justification is shown to
    any policy_owner on the detail view. Acceptable for the v0.5
    prototype; production needs a written policy on who can read

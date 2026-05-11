@@ -297,10 +297,17 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("POST /api/coaching-notes", s.handleCreateNote)
 	apiMux.HandleFunc("POST /api/coaching-notes/{id}/redaction-requests", s.handleRequestRedaction)
 
-	// Redaction review queue (M2.1). Role check lives inside each
-	// handler — lead/contractor actors get a uniform 404 so the queue
-	// can't be discovered by probing.
+	// Redaction review queue (M2.1, M2.2a). Role check lives inside
+	// each handler — lead/contractor actors get a uniform 404 so the
+	// queue can't be discovered by probing.
+	//
+	// /resolved is registered BEFORE /{requestId} so Go's stdlib mux
+	// picks the literal route over the path-parameter pattern. (The
+	// 1.22 mux ranks more-specific patterns first regardless of
+	// declaration order, but listing /resolved first keeps intent
+	// readable.)
 	apiMux.HandleFunc("GET /api/redaction-queue", s.handleListRedactionQueue)
+	apiMux.HandleFunc("GET /api/redaction-queue/resolved", s.handleListResolvedRedactionQueue)
 	apiMux.HandleFunc("GET /api/redaction-queue/{requestId}", s.handleRedactionQueueDetail)
 	apiMux.HandleFunc("POST /api/redaction-queue/{requestId}/approve", s.handleApproveRedaction)
 	apiMux.HandleFunc("POST /api/redaction-queue/{requestId}/reject", s.handleRejectRedaction)

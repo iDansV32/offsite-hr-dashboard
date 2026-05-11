@@ -108,6 +108,97 @@ func ListPendingForReview(
 	return out, nil
 }
 
+// ResolvedForReview is one entry in the policy-owner history list.
+// Like PendingForReview, this is metadata-only — body and
+// justification never appear here.
+type ResolvedForReview struct {
+	RequestID      uuid.UUID
+	SubjectID      uuid.UUID
+	SubjectName    string
+	AuthorID       uuid.UUID
+	AuthorName     string
+	RequestedBy    uuid.UUID
+	RequesterName  string
+	RequestedAt    time.Time
+	ReasonCategory string
+	ResolvedBy     uuid.UUID
+	ResolverName   string
+	ResolvedAt     time.Time
+	Outcome        string // 'redacted' or 'rejected'
+}
+
+// ListResolvedForReview returns the resolved redaction requests
+// visible to the policy_owner actor — the history view that pairs
+// with the pending queue. Most-recently-resolved first.
+//
+// Authorization parallels ListPendingForReview: tx-scoped purpose
+// note_redact + role check. Same metadata-only contract: no body, no
+// justification.
+//
+// No per-record audit on the list itself; the HTTP request log is
+// sufficient at the prototype stage. Future iteration: per-entry
+// audit if a "policy_owner read history of request X" event ever
+// becomes operationally meaningful.
+func ListResolvedForReview(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	actorID uuid.UUID,
+) ([]ResolvedForReview, error) {
+	if actorID == uuid.Nil {
+		return nil, errors.New("coaching: ListResolvedForReview requires actorID")
+	}
+
+	var out []ResolvedForReview
+	err := runTx(ctx, pool, actorID, "note_redact", uuid.New(), func(tx pgx.Tx) error {
+		if err := verifyPolicyOwner(ctx, tx, actorID); err != nil {
+			return err
+		}
+
+		rows, err := tx.Query(ctx, `
+			SELECT
+			    rr.id,
+			    te.subject_person_id, subject.display_name,
+			    te.author_id, author.display_name,
+			    rr.requested_by, requester.display_name,
+			    rr.requested_at, rr.reason_category::text,
+			    rrr.resolved_by, resolver.display_name,
+			    rrr.resolved_at, rrr.outcome::text
+			FROM redaction_request_resolutions rrr
+			JOIN redaction_requests rr  ON rr.id = rrr.request_id
+			JOIN timeline_entries te    ON te.id = rr.timeline_entry_id
+			JOIN people subject         ON subject.id = te.subject_person_id
+			JOIN people author          ON author.id = te.author_id
+			JOIN people requester       ON requester.id = rr.requested_by
+			JOIN people resolver        ON resolver.id = rrr.resolved_by
+			ORDER BY rrr.resolved_at DESC`,
+		)
+		if err != nil {
+			return fmt.Errorf("query resolved: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r ResolvedForReview
+			if err := rows.Scan(
+				&r.RequestID,
+				&r.SubjectID, &r.SubjectName,
+				&r.AuthorID, &r.AuthorName,
+				&r.RequestedBy, &r.RequesterName,
+				&r.RequestedAt, &r.ReasonCategory,
+				&r.ResolvedBy, &r.ResolverName,
+				&r.ResolvedAt, &r.Outcome,
+			); err != nil {
+				return fmt.Errorf("scan: %w", err)
+			}
+			out = append(out, r)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ReadForReviewRequest is the input to ReadForRedactionReview. The
 // RequestID here is the OPERATIONAL audit request id (one per HTTP
 // request); RedactionRequestID identifies which queue entry is being
@@ -372,8 +463,9 @@ func RejectRedactionRequest(
 			return err
 		}
 
+		var requestedBy uuid.UUID
 		err := tx.QueryRow(ctx, `
-			SELECT te.id, te.subject_person_id
+			SELECT te.id, te.subject_person_id, rr.requested_by
 			FROM redaction_requests rr
 			LEFT JOIN redaction_request_resolutions rrr ON rrr.request_id = rr.id
 			JOIN timeline_entries te ON te.id = rr.timeline_entry_id
@@ -381,7 +473,7 @@ func RejectRedactionRequest(
 			  AND rrr.id IS NULL
 			  AND rr.redacted_at IS NULL
 			  AND te.redacted_at IS NULL`, req.RedactionRequestID,
-		).Scan(&timelineEntryID, &subjectID)
+		).Scan(&timelineEntryID, &subjectID, &requestedBy)
 		if errors.Is(err, pgx.ErrNoRows) {
 			// Request doesn't exist, already resolved, or note is
 			// already redacted. Uniform deny.
@@ -391,6 +483,15 @@ func RejectRedactionRequest(
 		if err != nil {
 			return fmt.Errorf("load pending request: %w", err)
 		}
+
+		// M2.2a: a policy_owner cannot reject their own submitted
+		// request. DB-level wall lives on the resolutions INSERT
+		// policy (migration 013).
+		if requestedBy == req.ActorID {
+			decision = audit.DenyPolicyReviewRequired
+			return nil
+		}
+
 		decision = audit.Allow
 		return nil
 	})

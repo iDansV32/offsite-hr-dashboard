@@ -137,6 +137,25 @@ type redactionQueueResponse struct {
 	Pending []redactionQueueItem `json:"pending"`
 }
 
+// resolvedQueueItem is one entry in the policy-owner history view.
+// Read-only — the UI doesn't expose actions for resolved items.
+// Like the pending shape, body and justification never appear here.
+type resolvedQueueItem struct {
+	ID             string `json:"id"`
+	SubjectName    string `json:"subjectName"`
+	AuthorName     string `json:"authorName"`
+	RequesterName  string `json:"requesterName"`
+	RequestedAt    string `json:"requestedAt"`
+	ReasonCategory string `json:"reasonCategory"`
+	ResolverName   string `json:"resolverName"`
+	ResolvedAt     string `json:"resolvedAt"`
+	Outcome        string `json:"outcome"` // "redacted" or "rejected"
+}
+
+type resolvedQueueResponse struct {
+	Resolved []resolvedQueueItem `json:"resolved"`
+}
+
 // redactionQueueDetailResponse adds the decrypted body and (optional)
 // decrypted justification on top of the list-level metadata. Only
 // served to policy_owner actors via the audited detail endpoint.

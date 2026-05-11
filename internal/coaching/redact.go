@@ -159,6 +159,28 @@ func decideRedact(
 			return nil
 		}
 
+		// M2.2a: a policy_owner cannot approve their own submitted
+		// request. Mirrored at the DB layer by the WITH CHECK clause on
+		// redaction_request_resolutions (migration 013). Service check
+		// produces the clean deny audit row before the INSERT is
+		// attempted.
+		if req.RedactionRequestID != uuid.Nil {
+			var sameRequester bool
+			err := tx.QueryRow(ctx, `
+				SELECT EXISTS (
+					SELECT 1 FROM redaction_requests
+					WHERE id = $1 AND requested_by = $2
+				)`, req.RedactionRequestID, req.ActorID,
+			).Scan(&sameRequester)
+			if err != nil {
+				return fmt.Errorf("check self-review: %w", err)
+			}
+			if sameRequester {
+				decision = audit.DenyPolicyReviewRequired
+				return nil
+			}
+		}
+
 		decision = audit.Allow
 		return nil
 	})

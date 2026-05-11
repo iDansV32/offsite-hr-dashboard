@@ -570,7 +570,9 @@ async function routeByRole() {
 // --- Redaction review queue (policy_owner) ----------------------
 
 const queueState = {
+  tab: 'pending',  // 'pending' | 'resolved'
   pending: [],
+  resolved: [],
   currentDetail: null, // the full detail response when a request is open
 };
 
@@ -582,19 +584,60 @@ function renderQueueView() {
 }
 
 async function loadQueue() {
+  // Fetch both tabs up-front. The list shapes are small (metadata
+  // only — no body, no justification), so the round-trip is cheap
+  // and switching tabs becomes instant. Refreshing one tab after an
+  // approve/reject calls loadQueue() again, which re-fetches both.
+  await Promise.all([loadPending(), loadResolved()]);
+  renderActiveTab();
+}
+
+async function loadPending() {
   try {
     const resp = await api('GET', '/api/redaction-queue');
     queueState.pending = resp.pending || [];
   } catch (err) {
     queueState.pending = [];
-    console.error('loadQueue failed:', err);
+    console.error('loadPending failed:', err);
   }
-  renderQueueList();
+}
+
+async function loadResolved() {
+  try {
+    const resp = await api('GET', '/api/redaction-queue/resolved');
+    queueState.resolved = resp.resolved || [];
+  } catch (err) {
+    queueState.resolved = [];
+    console.error('loadResolved failed:', err);
+  }
+}
+
+function setQueueTab(tab) {
+  queueState.tab = tab;
+  $('#queue-tab-pending').classList.toggle('queue__tab--active', tab === 'pending');
+  $('#queue-tab-pending').setAttribute('aria-selected', String(tab === 'pending'));
+  $('#queue-tab-resolved').classList.toggle('queue__tab--active', tab === 'resolved');
+  $('#queue-tab-resolved').setAttribute('aria-selected', String(tab === 'resolved'));
+  renderActiveTab();
+}
+
+function renderActiveTab() {
+  if (queueState.tab === 'pending') {
+    $('#queue-resolved').hidden = true;
+    $('#queue-resolved-empty').hidden = true;
+    renderQueueList();
+  } else {
+    $('#queue-list').innerHTML = '';
+    $('#queue-empty').hidden = true;
+    closeQueueDetail(); // resolved tab has no detail panel
+    renderResolvedList();
+  }
 }
 
 function renderQueueList() {
   const list = $('#queue-list');
   list.innerHTML = '';
+  $('#queue-list').hidden = false;
   if (queueState.pending.length === 0) {
     $('#queue-empty').hidden = false;
     return;
@@ -614,6 +657,41 @@ function renderQueueList() {
       el('div', { className: 'queue-item__line2' },
         `Requested by ${item.requesterName} `,
         el('span', { className: 'queue-item__time' }, formatDate(item.requestedAt)),
+      ),
+    );
+    list.appendChild(node);
+  }
+}
+
+function renderResolvedList() {
+  const list = $('#queue-resolved');
+  list.innerHTML = '';
+  list.hidden = false;
+  if (queueState.resolved.length === 0) {
+    $('#queue-resolved-empty').hidden = false;
+    return;
+  }
+  $('#queue-resolved-empty').hidden = true;
+  for (const item of queueState.resolved) {
+    const outcomeClass = item.outcome === 'redacted'
+      ? 'resolved-item__outcome--redacted'
+      : 'resolved-item__outcome--rejected';
+    const node = el('article', { className: 'resolved-item' },
+      el('div', { className: 'resolved-item__line1' },
+        el('span', {}, item.subjectName),
+        el('span', { className: 'queue-item__sep' }, '·'),
+        el('span', {}, `note by ${item.authorName}`),
+        el('span', { className: 'queue-item__sep' }, '·'),
+        el('span', {}, item.reasonCategory.replace(/_/g, ' ')),
+      ),
+      el('span', { className: 'resolved-item__outcome ' + outcomeClass }, item.outcome),
+      el('div', { className: 'resolved-item__line2' },
+        `Requested by ${item.requesterName} `,
+        el('span', { className: 'resolved-item__time' }, formatDate(item.requestedAt)),
+        ' · resolved by ',
+        item.resolverName,
+        ' ',
+        el('span', { className: 'resolved-item__time' }, formatDate(item.resolvedAt)),
       ),
     );
     list.appendChild(node);
@@ -715,6 +793,8 @@ async function init() {
   $('#queue-detail-close').addEventListener('click', closeQueueDetail);
   $('#queue-approve').addEventListener('click', approveCurrent);
   $('#queue-reject').addEventListener('click', rejectCurrent);
+  $('#queue-tab-pending').addEventListener('click', () => setQueueTab('pending'));
+  $('#queue-tab-resolved').addEventListener('click', () => setQueueTab('resolved'));
 
   // Auth info has to load before we hit /api/me — the latter may
   // attach the dev header, and the sign-in view's affordances depend

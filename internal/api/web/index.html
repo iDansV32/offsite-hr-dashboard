@@ -60,9 +60,17 @@
         on the lead's timeline; reject to dismiss the request. Both
         actions are audited.
       </p>
+      <div class="queue__tabs" role="tablist" aria-label="Queue tabs">
+        <button type="button" class="queue__tab queue__tab--active" id="queue-tab-pending"
+                role="tab" aria-selected="true" data-tab="pending">Pending</button>
+        <button type="button" class="queue__tab" id="queue-tab-resolved"
+                role="tab" aria-selected="false" data-tab="resolved">Resolved</button>
+      </div>
     </header>
     <section class="queue__list" id="queue-list" aria-live="polite"></section>
     <p class="queue__empty" id="queue-empty" hidden>No pending requests.</p>
+    <section class="queue__resolved" id="queue-resolved" hidden aria-live="polite"></section>
+    <p class="queue__resolved-empty" id="queue-resolved-empty" hidden>No resolved requests yet.</p>
 
     <aside class="queue__detail" id="queue-detail" hidden>
       <header class="queue__detail-header">
