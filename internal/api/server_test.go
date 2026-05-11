@@ -1192,7 +1192,13 @@ func TestSources_DetailForLinkExcludesURL(t *testing.T) {
 	}
 }
 
-func TestSources_OpenRedirectsAndAuditsForAuthorized(t *testing.T) {
+// TestSources_OpenRendersInterstitialForAuthorized: M2.6 replaces
+// the previous 302-redirect behaviour with an internal HTML
+// interstitial. The page shows the destination, says the open was
+// audited, and gives the user an explicit Continue anchor with
+// rel="noreferrer noopener". The audit row still lands BEFORE the
+// page renders, so the audit semantics are unchanged.
+func TestSources_OpenRendersInterstitialForAuthorized(t *testing.T) {
 	srv, fx := newTestServer(t)
 	defer srv.Close()
 	_, linkID, _ := seedNoteAndSource(t, srv, fx)
@@ -1208,38 +1214,205 @@ func TestSources_OpenRedirectsAndAuditsForAuthorized(t *testing.T) {
 		SELECT count(*) FROM audit.read_authorization_decisions
 		WHERE record_type = 'source' AND record_id = $1`, linkID).Scan(&before)
 
-	// Don't auto-follow redirects so we can inspect the 302.
-	req, _ := http.NewRequest("GET", srv.URL+"/api/sources/"+linkID+"/open", nil)
-	req.Header.Set("X-Dev-Actor-Id", fx.lead1.String())
-	client := &http.Client{
-		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatalf("do: %v", err)
-	}
+	resp := rawRequest(t, srv, "GET", "/api/sources/"+linkID+"/open", fx.lead1, nil)
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusFound {
-		t.Errorf("open: got %d, want 302", resp.StatusCode)
+
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("status: got %d, want 200 (interstitial, not 302)", resp.StatusCode)
 	}
-	if loc := resp.Header.Get("Location"); loc != "https://example.com/pr/123" {
-		t.Errorf("Location: got %q, want the attached URL", loc)
+	// No Location header — we no longer 302.
+	if loc := resp.Header.Get("Location"); loc != "" {
+		t.Errorf("Location header should be absent on the interstitial path, got %q", loc)
 	}
-	// Cache-Control + Referrer-Policy hardening present.
+	// Header hardening retained.
 	if !strings.Contains(resp.Header.Get("Cache-Control"), "no-store") {
 		t.Errorf("Cache-Control: got %q, want contains no-store", resp.Header.Get("Cache-Control"))
 	}
 	if got := resp.Header.Get("Referrer-Policy"); got != "no-referrer" {
 		t.Errorf("Referrer-Policy: got %q, want no-referrer", got)
 	}
+	if got := resp.Header.Get("X-Frame-Options"); got != "DENY" {
+		t.Errorf("X-Frame-Options: got %q, want DENY", got)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Errorf("Content-Type: got %q, want text/html", ct)
+	}
 
-	// Audit row landed.
+	body, _ := io.ReadAll(resp.Body)
+	bodyStr := string(body)
+
+	// Destination URL visible to the authorized user — the whole
+	// point of the interstitial is to make the navigation explicit.
+	if !strings.Contains(bodyStr, "https://example.com/pr/123") {
+		t.Errorf("interstitial missing destination URL: %s", bodyStr)
+	}
+	// Continue anchor carries rel="noreferrer noopener". The
+	// destination must be in the same anchor.
+	if !strings.Contains(bodyStr, `rel="noreferrer noopener"`) {
+		t.Errorf("Continue anchor missing rel=\"noreferrer noopener\": %s", bodyStr)
+	}
+	// Audit notice copy visible.
+	if !strings.Contains(bodyStr, "recorded in the audit log") {
+		t.Errorf("interstitial missing audit notice: %s", bodyStr)
+	}
+	// Audit row landed (1 new row for this open).
 	var after int
 	_ = mig.QueryRow(context.Background(), `
 		SELECT count(*) FROM audit.read_authorization_decisions
 		WHERE record_type = 'source' AND record_id = $1`, linkID).Scan(&after)
 	if after != before+1 {
 		t.Errorf("audit count: %d → %d, expected +1", before, after)
+	}
+}
+
+// TestSources_OpenEscapesUserSuppliedFields: defence in depth
+// against XSS via a label or URL the lead supplied. The label and
+// URL flow into the rendered HTML; they must be HTML-escaped so a
+// `<script>` payload in either field renders as text, not a tag.
+func TestSources_OpenEscapesUserSuppliedFields(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+
+	// Attach a link source whose label contains an HTML payload.
+	createBody, _ := json.Marshal(map[string]any{
+		"subjectId": fx.contractorA.String(),
+		"body":      "xss-test parent note",
+		"kind":      "shared",
+	})
+	raw := doRequest(t, srv, "POST", "/api/coaching-notes", fx.lead1, createBody)
+	var note struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &note)
+
+	srcBody, _ := json.Marshal(map[string]any{
+		"kind":  "link",
+		"label": `<script>alert('label-xss')</script>`,
+		"url":   "https://example.com/safe",
+	})
+	srcRaw := doRequest(t, srv, "POST", "/api/coaching-notes/"+note.ID+"/sources", fx.lead1, srcBody)
+	var src struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(srcRaw, &src)
+
+	resp := rawRequest(t, srv, "GET", "/api/sources/"+src.ID+"/open", fx.lead1, nil)
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if strings.Contains(string(body), "<script>alert('label-xss')</script>") {
+		t.Errorf("interstitial rendered unescaped script tag from label: %s", body)
+	}
+	// The escaped form should be present so the user sees what the
+	// label was, just as inert text.
+	if !strings.Contains(string(body), "&lt;script&gt;") {
+		t.Errorf("interstitial did not HTML-escape label: %s", body)
+	}
+}
+
+// TestSources_OpenRejectsNonHTTPScheme: defence in depth — the URL
+// column is opaque text. A lead-attached `javascript:` or `data:`
+// URL must not be rendered into the Continue anchor.
+//
+// Today AttachSource accepts any non-empty URL string (validation
+// is at the open boundary). This test asserts that boundary holds.
+// Future hardening could move the check earlier; this test would
+// then need a different fixture path (direct SQL insert).
+func TestSources_OpenRejectsNonHTTPScheme(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+
+	// Insert a source with a javascript: URL via the migration pool
+	// to bypass the (future) attach-time check and exercise the
+	// open-time check directly.
+	createBody, _ := json.Marshal(map[string]any{
+		"subjectId": fx.contractorA.String(),
+		"body":      "scheme test parent",
+		"kind":      "shared",
+	})
+	raw := doRequest(t, srv, "POST", "/api/coaching-notes", fx.lead1, createBody)
+	var note struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &note)
+
+	migURL := os.Getenv("DATABASE_URL")
+	mig, err := pgxpool.New(context.Background(), migURL)
+	if err != nil {
+		t.Fatalf("connect migration pool: %v", err)
+	}
+	defer mig.Close()
+	appURL := os.Getenv("APP_DATABASE_URL")
+	app, err := pgxpool.New(context.Background(), appURL)
+	if err != nil {
+		t.Fatalf("connect app pool: %v", err)
+	}
+	defer app.Close()
+
+	// The sources INSERT policy requires app role under purpose=
+	// manual_coaching_note with author identity. Set the context
+	// in a tx and insert directly.
+	ctx := context.Background()
+	tx, err := app.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, kv := range []struct{ k, v string }{
+		{"app.actor_id", fx.lead1.String()},
+		{"app.purpose", "manual_coaching_note"},
+		{"app.request_id", uuid.NewString()},
+	} {
+		if _, err := tx.Exec(ctx, "SELECT set_config($1,$2,true)", kv.k, kv.v); err != nil {
+			t.Fatalf("set %s: %v", kv.k, err)
+		}
+	}
+	var bogusID uuid.UUID
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO sources (timeline_entry_id, kind, label, url, author_id)
+		VALUES ($1, 'link', 'bad-scheme', 'javascript:alert(1)', $2)
+		RETURNING id`, note.ID, fx.lead1).Scan(&bogusID); err != nil {
+		t.Fatalf("insert bogus source: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	resp := rawRequest(t, srv, "GET", "/api/sources/"+bogusID.String()+"/open", fx.lead1, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("javascript: URL: got %d, want 404 (uniform deny)", resp.StatusCode)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if strings.Contains(string(body), "javascript:") {
+		t.Errorf("response leaked the rejected URL: %s", body)
+	}
+}
+
+// TestSources_OpenForRedactedLinkReturns404: independent of the
+// existing M2.4 redaction tests; this one specifically asserts the
+// /open path returns 404 and never sets Location for a redacted
+// link.
+func TestSources_OpenForRedactedLinkReturns404(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	_, linkID, _ := seedNoteAndSource(t, srv, fx)
+
+	// Redact the link as policy_owner.
+	doRequest(t, srv, "POST", "/api/sources/"+linkID+"/redact", fx.policyOwner,
+		[]byte(`{"reason":"open-test"}`))
+
+	// /open on redacted link → 404, no URL.
+	resp := rawRequest(t, srv, "GET", "/api/sources/"+linkID+"/open", fx.lead1, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("redacted /open: got %d, want 404", resp.StatusCode)
+	}
+	if loc := resp.Header.Get("Location"); loc != "" {
+		t.Errorf("redacted /open set Location: %q", loc)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if strings.Contains(string(body), "example.com/pr/123") {
+		t.Errorf("redacted /open leaked URL in body: %s", body)
 	}
 }
 

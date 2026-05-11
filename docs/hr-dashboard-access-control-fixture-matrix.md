@@ -9,7 +9,7 @@
 > forward, this file is the source of truth and the Phase 0 file is
 > not edited.
 >
-> **Changes from v1.0 → v2.0:**
+> **Changes from v1.0 → v2.0** (further refinements logged inline; M2.6 swapped the `/api/sources/{id}/open` 302 for an audited HTML interstitial — see edge-case note below):
 > - Added purposes: `request_redaction`, `source_view`.
 > - Added decisions: `deny_already_pending`, `deny_already_redacted`.
 > - Added outcome on writes: `rejected_request` (resolution path).
@@ -147,11 +147,11 @@ The principle: response shape must not leak record existence. `uniform_not_found
 |---|---|---|---|---|---|---|
 | L1 | source_view | S-link-A (metadata via timeline list) | read | (no per-list audit; metadata only) | M2 | `TestSources_TimelineListMetadataOnly` |
 | L1 | source_view | S-link-A (GET /api/sources/{id}) | read (metadata; URL excluded) | allow | M2 | `TestSources_DetailForLinkExcludesURL` + `TestSources_DetailAuditsRead` |
-| L1 | source_view | S-link-A (GET /api/sources/{id}/open) | 302 to URL | allow + delivery row | M2 | `TestSources_OpenRedirectsAndAuditsForAuthorized` |
+| L1 | source_view | S-link-A (GET /api/sources/{id}/open) | 200 HTML interstitial (Continue anchor with `rel="noreferrer noopener"`; destination visible) | allow + delivery row | M2 | `TestSources_OpenRendersInterstitialForAuthorized` |
 | L1 | source_view | S-excerpt-A | read (decrypted body) | allow | M2 | `TestReadSource_ExcerptDecrypts` + `TestSources_DetailAuditsRead` |
 | L1 | source_view | S-obs-A | read (decrypted body) | allow | M2 | `TestReadSource_ExcerptDecrypts` (kind variant) |
 | L1 | source_view | S-redacted-A (GET /api/sources/{id}) | redacted (tombstone metadata only) | allow_redacted | M2 | `TestRedactSource_PolicyOwnerCanTombstone` (assertion arm) |
-| L1 | source_view | S-redacted-A (/open) | uniform_not_found | allow_redacted (no Location) | M2 | gap (covered by service-level test but no API E2E specifically for /open of a redacted link) |
+| L1 | source_view | S-redacted-A (/open) | uniform_not_found | allow_redacted (no interstitial, no destination leak) | M2 | `TestSources_OpenForRedactedLinkReturns404` |
 | L2 | source_view | S-link-A (any path) | uniform_not_found | deny_no_grant | M2 | `TestListSourcesForEntry_VisibilityBoundedByParent` + `TestSources_OpenDoesNotLeakURLOnUnauthorized` |
 | L2 | source_view | S-excerpt-A | uniform_not_found | deny_no_grant | M2 | `TestReadSource_NonGrantDenied` |
 | P | source_view | S-link-A (queue detail chip; via M2.4 policy widening) | read (detail metadata; URL excluded from /api/sources/{id}) | allow | M2 | `TestQueueDetail_IncludesSourcesMetadata` (chip metadata visible) + `TestSourceRedact_PolicyOwnerSucceeds` (audited content read precedes redact) |
@@ -223,7 +223,7 @@ The principle: response shape must not leak record existence. `uniform_not_found
 - **(M2.2a) Reviewer cannot resolve own request:** policy_owner who submitted a request can't approve or reject it. Enforced in the service-layer decider AND a DB-level `WITH CHECK` on `redaction_request_resolutions`. Surfaces externally as uniform 404 — no "you submitted this" leak.
 - **(M2.2c) Resolution category required:** approve/reject without `resolutionCategory` is rejected at the API boundary with 400. The DB enum is the final guard for invalid values.
 - **(M2.3) Source visibility bounded by parent:** RLS on `sources` re-enters `timeline_entries` via `EXISTS`. No new visibility surface — sources are exactly as visible as their parent note.
-- **(M2.3) Link URLs never leak to the DOM:** `GET /api/sources/{id}` deliberately omits the URL for `kind=link`. `GET /api/sources/{id}/open` is the only path; it audits first, then 302s with `Cache-Control: no-store` + `Referrer-Policy: no-referrer`. Unauthorized actors get a uniform 404 with NO `Location` header.
+- **(M2.3, refined in M2.6) Link URLs never leak to the DOM of an unauthorized actor:** `GET /api/sources/{id}` deliberately omits the URL for `kind=link`. `GET /api/sources/{id}/open` is the only authorized path to the URL; it audits first, then **renders an internal HTML interstitial** (not a 302). The interstitial shows the destination to the authorized actor and offers a Continue anchor with `rel="noreferrer noopener"`. Hardening headers on the interstitial: `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`. Unauthorized / redacted / non-http(s)-scheme actors get a uniform 404 with NO interstitial body and NO destination leak.
 - **(M2.3) Encryption is consistent across content surfaces:** coaching note bodies, redaction justifications, resolution notes, and source excerpt/observation bodies all use the same `HR_COACHING_NOTE_KEY` via pgcrypto. Per-purpose subkeys are on the post-M2 hardening list.
 - **(M2.4) policy_owner timeline_entries SELECT under `source_view`:** migration 016 broadens the policy_owner SELECT policy on `timeline_entries` to match `purpose=source_view` (in addition to `note_redact`) so the source-detail endpoint works for policy_owners through the same `ReadSource` code path leads use. The role check (auth_active + role='policy_owner') is unchanged — the purpose set is just broader. Audit rows still record `purpose=source_view` for the read, which keeps the audit trail honest about what was actually being done.
 - **(M2.4) Source redaction is independent of parent note redaction:** redacting a source via `POST /api/sources/{id}/redact` does NOT redact the parent timeline_entry, and vice-versa. The two columns are separate; the redacted source becomes a tombstone chip on the lead's timeline while the parent note continues to render normally.

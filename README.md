@@ -249,7 +249,7 @@ kinds in v0.5:
 |---|---|---|
 | `POST /api/coaching-notes/{id}/sources` | note author | Attach a source. Body: `{ kind, label?, url?, body? }`. Validated server-side; encrypted as needed. |
 | `GET /api/sources/{id}` | anyone with parent-note visibility | Audited (`purpose=source_view`). Returns metadata + decrypted body for excerpt/observation, metadata only for link. **The URL for a link source is NEVER on this endpoint.** |
-| `GET /api/sources/{id}/open` | anyone with parent-note visibility | Audited, then `302` to the URL. Only valid for `kind=link`. Non-link, redacted, and unauthorised actors all get a uniform `404` — the redirect `Location` header is never set in those cases, so the URL never leaks. `Cache-Control: no-store` + `Referrer-Policy: no-referrer`. |
+| `GET /api/sources/{id}/open` | anyone with parent-note visibility | Audited, then renders an **HTML interstitial** showing the destination + an audit notice + a Continue anchor with `rel="noreferrer noopener"`. Only valid for `kind=link` with an `http(s)` URL. Non-link, redacted, non-http(s), and unauthorised actors all get a uniform `404` — no interstitial body, no destination leak. Headers: `Cache-Control: no-store` + `Referrer-Policy: no-referrer` + `X-Frame-Options: DENY`. (M2.6) |
 
 Timeline lists include a **metadata-only** `sources` field per note
 (id, kind, label, authorName, createdAt, redacted). Body and URL

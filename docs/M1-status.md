@@ -76,6 +76,18 @@ _Hardening since M1 acceptance:_
   modal, which gains a "Redact source" affordance for
   policy_owner with confirm copy clarifying that the parent note
   is untouched. Closes M2.3 follow-up #1.
+* **M2.6 — link-open interstitial:** `GET /api/sources/{id}/open`
+  no longer 302s to the external URL. Instead it renders an
+  internal HTML interstitial that shows the destination, says the
+  open was audited, and offers an explicit Continue anchor with
+  `rel="noreferrer noopener"`. Audit semantics unchanged — the
+  audit row still lands before the page renders. Header set:
+  `Cache-Control: no-store`, `Referrer-Policy: no-referrer`,
+  `X-Frame-Options: DENY`. The URL is also validated server-side
+  to be `http`/`https` only at the open boundary (defence-in-depth
+  against an attached source whose URL was set to `javascript:`
+  or `data:` — uniform 404 in that case). User-supplied label and
+  URL are HTML-escaped before rendering. Closes M2.3 follow-up #2.
 * **M2.5 — access-control matrix refresh:** the HR repo now
   owns its trust contract. Three founding docs (design
   principles, threat model, access-control fixture matrix)
@@ -111,6 +123,20 @@ _Hardening since M1 acceptance:_
 Logged at acceptance time and held here so future-me sees them before
 declaring a slice "done for real."
 
+### From M2.6 acceptance (2026-05-11)
+
+1. **Dev-auth doesn't carry through new-tab navigation.** The lead
+   UI's source-chip click calls `window.open('/api/sources/{id}/open')`
+   in a new tab. The X-Dev-Actor-Id header is set by the JS
+   `api()` helper on `fetch()` calls; browsers don't propagate it
+   to a top-level navigation. In production with a real session
+   cookie this works (SameSite=Lax sends the cookie on top-level
+   navs); in dev mode the chip click 401s. Worth either (a)
+   rendering the interstitial via fetch+blob URL from the JS so
+   the header is honoured, or (b) accepting this as a dev-only
+   inconvenience documented in the README. Latent pre-M2.6 —
+   M2.6's interstitial inherits the same constraint.
+
 ### From M2.4 acceptance (2026-05-11)
 
 1. **Reflect M2.4 policy widening in the access-control fixture
@@ -125,12 +151,10 @@ declaring a slice "done for real."
 1. **Source redaction UI for policy_owner.** _(M2.4 addressed:
    `POST /api/sources/{id}/redact` + queue-detail source chips +
    detail-modal Redact action.)_
-2. **Link-open hardening.** `/api/sources/{id}/open` already sets
-   `Cache-Control: no-store` + `Referrer-Policy: no-referrer` on
-   the 302. Future hardening could insert an interstitial page so
-   external navigation is explicit (visible "you are about to
-   leave" surface) and the referrer cannot leak under quirky
-   browser implementations.
+2. **Link-open hardening.** _(M2.6 addressed: `/api/sources/{id}/open`
+   now renders an audited HTML interstitial with `rel="noreferrer
+   noopener"` Continue anchor + `X-Frame-Options: DENY` +
+   non-http(s) scheme rejection.)_
 
 ### From M2.1 acceptance (2026-05-11)
 
