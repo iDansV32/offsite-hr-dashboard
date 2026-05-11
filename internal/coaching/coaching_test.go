@@ -257,6 +257,81 @@ func TestReadCoachingNote_LeadReadsOtherLeadsSubject(t *testing.T) {
 	}
 }
 
+// TestReadCoachingNote_ConsentRevokedDenied: a note written about B
+// while B had manual_coaching_note consent is still on disk after B
+// revokes that consent. The lead reading it now gets a uniform
+// not-found shape and audit records the true reason
+// (deny_consent_missing). Mirrors the v2.0 fixture matrix row for
+// N-shared-B + L1.
+//
+// This is the read-side counterpart to
+// TestWriteManualCoachingNote_ConsentRevoked. M2.5 added this test
+// to close the matrix gap surfaced by the M2.5 access-control
+// refresh — the decision code was implemented in the read decider
+// (ReadCoachingNote) but no test asserted it.
+func TestReadCoachingNote_ConsentRevokedDenied(t *testing.T) {
+	h := testharness.New(t)
+	ctx := context.Background()
+	s := seed(ctx, t, h.Migration)
+
+	// seed() leaves B with manual_coaching_note REVOKED. Lift the
+	// revocation temporarily so we can write a note "from before
+	// the revocation," then re-revoke. This models N-shared-B's
+	// fixture description literally: "created before B revoked
+	// consent."
+	mustExec(ctx, t, h.Migration,
+		`UPDATE consents SET revoked_at = NULL
+		 WHERE person_id = $1 AND purpose_name = 'manual_coaching_note'`,
+		s.contractorB)
+
+	written, err := coaching.WriteManualCoachingNote(ctx, h.App, coaching.WriteRequest{
+		ActorID:       s.lead1,
+		SubjectID:     s.contractorB,
+		RequestID:     uuid.New(),
+		Body:          "pre-revocation observation",
+		Kind:          "shared",
+		EncryptionKey: testEncryptionKey,
+	})
+	if err != nil {
+		t.Fatalf("seed write: %v", err)
+	}
+
+	// Re-revoke. The note persists; future reads should deny.
+	mustExec(ctx, t, h.Migration,
+		`UPDATE consents SET revoked_at = NOW()
+		 WHERE person_id = $1 AND purpose_name = 'manual_coaching_note'`,
+		s.contractorB)
+
+	readReqID := uuid.New()
+	res, err := coaching.ReadCoachingNote(ctx, h.App, coaching.ReadRequest{
+		ActorID:       s.lead1,
+		RecordID:      written.RecordID,
+		RequestID:     readReqID,
+		EncryptionKey: testEncryptionKey,
+	})
+	if !errors.Is(err, coaching.ErrUniformNotFound) {
+		t.Fatalf("err: got %v, want ErrUniformNotFound", err)
+	}
+	if res.Decision != audit.DenyConsentMissing {
+		t.Errorf("decision: got %q, want deny_consent_missing", res.Decision)
+	}
+	if res.Body != "" {
+		t.Errorf("body should be empty on deny, got %q", res.Body)
+	}
+
+	// Audit row records the true reason (consent_missing), not the
+	// uniform external shape. Authorization row only — no delivery
+	// row, since the read was denied.
+	assertCount(ctx, t, h.Migration, `
+		SELECT count(*) FROM audit.read_authorization_decisions
+		WHERE request_id = $1 AND decision = 'deny_consent_missing'`,
+		1, readReqID)
+	assertCount(ctx, t, h.Migration, `
+		SELECT count(*) FROM audit.read_delivery_results
+		WHERE request_id = $1`,
+		0, readReqID)
+}
+
 // (TestReadCoachingNote_RedactedRecord was removed in step 6: its
 // scenario is covered by TestRedact_ReadOfRedactedReturnsAllowRedacted
 // in redact_test.go, which uses the real RedactCoachingNote write path

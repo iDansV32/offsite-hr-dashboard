@@ -343,9 +343,14 @@ database has `BYPASSRLS` (verified by
 
 ## References
 
-Founding documents currently live in `offsite-cs-wiki-mvp/docs/`. They
-will be copied into this repo as a separate task.
+The HR repo now owns its own trust contract (M2.5). The three
+founding documents live in `docs/`. The Phase 0 originals at
+`../offsite-cs-wiki-mvp/docs/` are preserved as historical artifacts;
+this repo's copies are the canonical source from M2.5 forward, and
+implementation is tested against them.
 
-- [Design principles](../offsite-cs-wiki-mvp/docs/hr-dashboard-design-principles.md)
-- [Threat model](../offsite-cs-wiki-mvp/docs/hr-dashboard-threat-model.md)
-- [Access-control fixture matrix](../offsite-cs-wiki-mvp/docs/hr-dashboard-access-control-fixture-matrix.md)
+- [Design principles](docs/hr-dashboard-design-principles.md) (v1.0; verbatim from Phase 0)
+- [Threat model](docs/hr-dashboard-threat-model.md) (v1.0; verbatim from Phase 0)
+- [Access-control fixture matrix](docs/hr-dashboard-access-control-fixture-matrix.md) (**v2.0**; refreshed in M2.5 with policy_owner queue / source lifecycle / new purposes and decisions, plus a Test Coverage column per row)
+- [Status: M1](docs/M1-status.md) — accumulated slice log, open follow-ups
+- [Status: M2 checkpoint](docs/M2-checkpoint.md) — trust-state snapshot

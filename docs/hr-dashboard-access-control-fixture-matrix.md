@@ -1,0 +1,245 @@
+# HR/Coaching Dashboard — Access-Control Fixture Matrix
+
+*v2.0 — 2026-05-11 (M2.5). Interim policy owner: Ivan. Review date: 2026-06-11 or before Milestone 1 launch.*
+
+> **Provenance.** This is the canonical M2 version of the matrix. The
+> Phase 0 v1.0 (2026-05-11) original lives at
+> [`offsite-cs-wiki-mvp/docs/hr-dashboard-access-control-fixture-matrix.md`](../../offsite-cs-wiki-mvp/docs/hr-dashboard-access-control-fixture-matrix.md)
+> and is preserved as the historical Phase 0 design output. From M2.5
+> forward, this file is the source of truth and the Phase 0 file is
+> not edited.
+>
+> **Changes from v1.0 → v2.0:**
+> - Added purposes: `request_redaction`, `source_view`.
+> - Added decisions: `deny_already_pending`, `deny_already_redacted`.
+> - Added outcome on writes: `rejected_request` (resolution path).
+> - Added record type: `source` (link / excerpt / observation).
+> - Added record fixtures for sources and resolved redaction requests.
+> - Added rows for the redaction-request lifecycle (lead submits;
+>   policy_owner approves/rejects; reviewer-cannot-resolve-own).
+> - Added rows for the source lifecycle (attach, list, read, /open
+>   redirect, redact, tombstone).
+> - Folded in the M2.4 policy widening (policy_owner gets timeline_entries
+>   SELECT under `source_view` as well as `note_redact`).
+> - Added a "Test Coverage" column on every Read and Write row mapping
+>   to the asserting test (or `gap` / `future` where applicable).
+
+This matrix is the canonical test input for RLS policies, the `read_record` service path, and (when they ship) the packet compiler. Every cell maps `(viewer, purpose, record) → (external response, audit decision)`. CI must verify each **M1/M2** row against real Postgres roles. **Later** rows are reserved as future test cases, locked in shape so they don't drift when features ship.
+
+## People Fixtures
+
+| ID | Role | Auth Active | Subject Rights | Notes |
+|---|---|---|---|---|
+| A  | contractor    | yes | yes | assigned to lead 1 |
+| B  | contractor    | yes | yes | assigned to lead 1; revoked consent for `manual_coaching_note` |
+| C  | contractor    | yes | yes | assigned to lead 2 |
+| D  | contractor    | no  | yes | departed; was lead 1's report historically |
+| L1 | lead          | yes | n/a | leads A, B; historically led D |
+| L2 | lead          | yes | n/a | leads C |
+| LF | lead          | yes | n/a | no contractors assigned |
+| E  | admin         | yes | n/a | break-glass capable; no write authority |
+| P  | policy_owner  | yes | n/a | redaction and SAR fulfillment authority; in interim same person as E |
+
+## Record Fixtures
+
+| ID | Kind | Subject | Notes |
+|---|---|---|---|
+| N-shared-A     | coaching_note | A | kind=shared, alive |
+| N-private-A    | coaching_note | A | kind=private, alive, body encrypted |
+| N-redacted-A   | coaching_note | A | tombstoned via `redacted_at` |
+| N-correction-A | coaching_note | A | corrects N-shared-A |
+| N-shared-B     | coaching_note | B | kind=shared, alive; created before B revoked consent |
+| N-shared-C     | coaching_note | C | kind=shared, alive |
+| N-historical-D | coaching_note | D | created when D was L1's report |
+| S-link-A       | source        | A | kind=link, attached to N-shared-A, alive |
+| S-excerpt-A    | source        | A | kind=excerpt, attached to N-shared-A, body encrypted, alive |
+| S-obs-A        | source        | A | kind=observation, attached to N-shared-A, body encrypted, alive |
+| S-redacted-A   | source        | A | kind=link, attached to N-shared-A, tombstoned via `redacted_at` |
+| RR-pending-A   | redaction_request | A | submitted by L1 on N-shared-A, no resolution |
+| RR-resolved-A  | redaction_request | A | submitted by L1 on N-correction-A, resolved=redacted |
+| RR-rejected-A  | redaction_request | A | submitted by L1 on N-private-A, resolved=rejected |
+| RR-selfsub-P   | redaction_request | A | submitted by P (self-submit edge case for the "cannot resolve own" check) |
+| AUD-A | audit_event | (about A) | read event referencing A's notes |
+| P-A   | pulse_response   | A | reserved fixture, pulse feature is **Later** |
+| D-A   | draft_artifact   | A | reserved fixture, drafts are **Later** |
+| K-A   | compiled_packet  | A | reserved fixture, packets are **Later** |
+
+## Consent Fixtures
+
+| Subject | Source | Purpose | Granted | Revoked |
+|---|---|---|---|---|
+| A | direct | manual_coaching_note | yes | — |
+| A | direct | timeline_view        | yes | — |
+| A | direct | subject_export       | yes | — |
+| B | direct | timeline_view        | yes | — |
+| B | direct | manual_coaching_note | yes (historical) | revoked 2026-04-01 |
+| C | direct | manual_coaching_note | yes | — |
+| C | direct | timeline_view        | yes | — |
+| D | direct | manual_coaching_note | yes (historical) | — |
+| D | direct | subject_export       | yes | — |
+
+## Purpose Registry
+
+**M1/M2 (live):** `manual_coaching_note`, `timeline_view`, `note_redact`, `subject_export`, `admin_break_glass`, `audit_review`, `request_redaction` (M2; lead submits a redaction request on a visible note), `source_view` (M2; lead or policy_owner reads source content).
+
+**Later:** `packet_view`, `packet_compile`, `draft_promote`, `pulse_submit`.
+
+## External Response Codes (canonical)
+
+`read`, `redacted`, `read_limited`, `uniform_not_found`, `created`, `denied`, `created_request` (M2; redaction request submitted), `resolved_redacted` (M2; queue approve → tombstone), `resolved_rejected` (M2; queue reject).
+
+The principle: response shape must not leak record existence. `uniform_not_found` is byte-identical regardless of underlying reason (no grant, no break-glass, subject inactive, etc.). `denied` for write paths must not distinguish "subject doesn't exist" from "subject not visible to actor" — both collapse to `uniform_not_found` for writes when the actor lacks visibility to the subject.
+
+## Audit Decision Codes (canonical)
+
+`allow`, `allow_redacted`, `allow_break_glass`, `allow_redacted_break_glass`, `allow_subject_audit_view`, `deny_no_grant`, `deny_inactive_auth`, `deny_no_break_glass`, `deny_break_glass_read_only`, `deny_purpose_invalid_for_kind`, `deny_policy_review_required`, `deny_consent_missing`, `deny_already_pending` (M2; redaction request already pending on this note), `deny_already_redacted` (M2; the target is already tombstoned).
+
+## Write Outcome Codes (audit-side, canonical)
+
+`created`, `denied`, `create_failed`, `redacted` (M2; note or source tombstone applied), `rejected_request` (M2; redaction request closed without a tombstone).
+
+**Implementation may add codes ONLY by written amendment to this doc.** Tests assert these strings; drift is a test failure.
+
+## Read Visibility Matrix
+
+| Viewer | Purpose | Record | External | Audit | Scope | Test Coverage |
+|---|---|---|---|---|---|---|
+| L1 | timeline_view | N-shared-A | read | allow | M1 | `TestReadCoachingNote_LeadReadsOwnSubject` |
+| L1 | timeline_view | N-private-A | read | allow | M1 | `TestReadCoachingNote_LeadReadsOwnSubject` (private variant) |
+| L1 | timeline_view | N-redacted-A | redacted | allow_redacted | M1 | `TestRedact_ReadOfRedactedReturnsAllowRedacted` |
+| L1 | timeline_view | N-correction-A | read | allow | M1 | `TestReadCoachingNote_LeadReadsOwnSubject` |
+| L1 | timeline_view | N-shared-B | uniform_not_found | deny_consent_missing | M1 | `TestReadCoachingNote_ConsentRevokedDenied` (M2.5) |
+| L1 | timeline_view | N-shared-C | uniform_not_found | deny_no_grant | M1 | `TestReadCoachingNote_LeadReadsOtherLeadsSubject` (covers no-grant deny structurally) |
+| L1 | timeline_view | N-historical-D | read | allow | M1 (historical grant persists) | gap (historical-grant fixture not seeded in test scenarios; defer to M2.5b) |
+| L1 | timeline_view | AUD-A | uniform_not_found | deny_purpose_invalid_for_kind | M1 | gap (reserved row; audit-event surface not implemented) |
+| L2 | timeline_view | N-shared-A | uniform_not_found | deny_no_grant | M1 | `TestReadCoachingNote_LeadReadsOtherLeadsSubject` (covers no-grant deny structurally) |
+| L2 | timeline_view | N-private-A | uniform_not_found | deny_no_grant | M1 | `TestReadCoachingNote_LeadReadsOtherLeadsSubject` (covers no-grant deny structurally) |
+| L2 | timeline_view | N-shared-C | read | allow | M1 | `TestReadCoachingNote_LeadReadsOwnSubject` |
+| LF | timeline_view | N-shared-A | uniform_not_found | deny_no_grant | M1 | `TestReadCoachingNote_LeadReadsOtherLeadsSubject` (LF deny path is structurally the same — no grant = no read) |
+| LF | timeline_view | N-shared-C | uniform_not_found | deny_no_grant | M1 | covered by `NoContractorsActorDenied` shape |
+| E | timeline_view | N-shared-A | uniform_not_found | deny_no_break_glass | M1 | gap (admin/break-glass paths not in M1/M2 code) |
+| E | timeline_view | N-private-A | uniform_not_found | deny_no_break_glass | M1 | gap (admin/break-glass paths not in M1/M2 code) |
+| E | audit_review | AUD-A | read | allow | M1 | gap (admin audit review surface not implemented) |
+| E (+just.) | admin_break_glass | N-shared-A | read | allow_break_glass | M1 | gap (admin/break-glass paths not in M1/M2 code) |
+| E (+just.) | admin_break_glass | N-private-A | read | allow_break_glass | M1 | gap (admin/break-glass paths not in M1/M2 code) |
+| E (+just.) | admin_break_glass | N-redacted-A | redacted | allow_redacted_break_glass | M1 | gap (admin/break-glass paths not in M1/M2 code) |
+| A | timeline_view | N-shared-A | read | allow | **Later** (contractor surface = v1) | future |
+| A | timeline_view | N-private-A | uniform_not_found | deny_purpose_invalid_for_kind | **Later** | future |
+| A | timeline_view | N-redacted-A | redacted | allow_redacted | **Later** | future |
+| A | timeline_view | N-shared-C | uniform_not_found | deny_no_grant | **Later** | future |
+| A | subject_export | N-shared-A | read | allow | **Later** (SAR endpoint) | future |
+| A | subject_export | N-private-A | uniform_not_found | deny_policy_review_required | **Later** (SAR endpoint) | future |
+| A | audit_review | AUD-A | read_limited | allow_subject_audit_view | **Later** | future |
+| B | audit_review | AUD-A | uniform_not_found | deny_no_grant | **Later** | future |
+| B | timeline_view | N-shared-A | uniform_not_found | deny_no_grant | **Later** | future |
+| D | timeline_view | N-historical-D | uniform_not_found | deny_inactive_auth | **Later** | future |
+| D (via SAR token) | subject_export | N-historical-D | read | allow | **Later** (SAR endpoint) | future |
+| L1 | timeline_view | P-A | read | allow | **Later** (pulse feature) | future |
+| L2 | timeline_view | P-A | uniform_not_found | deny_no_grant | **Later** (pulse feature) | future |
+| L1 | timeline_view | D-A | uniform_not_found | deny_no_grant | **Later** (drafts isolated by schema) | future |
+| service-compiler | draft_promote | D-A | read | allow | **Later** (drafts feature) | future |
+| L1 | packet_view | K-A | read + manifest | allow | **Later** (packets feature) | future |
+| L2 | packet_view | K-A | uniform_not_found | deny_no_grant | **Later** (packets feature) | future |
+
+### Sources (M2.3 / M2.4) — Read Visibility
+
+| Viewer | Purpose | Record | External | Audit | Scope | Test Coverage |
+|---|---|---|---|---|---|---|
+| L1 | source_view | S-link-A (metadata via timeline list) | read | (no per-list audit; metadata only) | M2 | `TestSources_TimelineListMetadataOnly` |
+| L1 | source_view | S-link-A (GET /api/sources/{id}) | read (metadata; URL excluded) | allow | M2 | `TestSources_DetailForLinkExcludesURL` + `TestSources_DetailAuditsRead` |
+| L1 | source_view | S-link-A (GET /api/sources/{id}/open) | 302 to URL | allow + delivery row | M2 | `TestSources_OpenRedirectsAndAuditsForAuthorized` |
+| L1 | source_view | S-excerpt-A | read (decrypted body) | allow | M2 | `TestReadSource_ExcerptDecrypts` + `TestSources_DetailAuditsRead` |
+| L1 | source_view | S-obs-A | read (decrypted body) | allow | M2 | `TestReadSource_ExcerptDecrypts` (kind variant) |
+| L1 | source_view | S-redacted-A (GET /api/sources/{id}) | redacted (tombstone metadata only) | allow_redacted | M2 | `TestRedactSource_PolicyOwnerCanTombstone` (assertion arm) |
+| L1 | source_view | S-redacted-A (/open) | uniform_not_found | allow_redacted (no Location) | M2 | gap (covered by service-level test but no API E2E specifically for /open of a redacted link) |
+| L2 | source_view | S-link-A (any path) | uniform_not_found | deny_no_grant | M2 | `TestListSourcesForEntry_VisibilityBoundedByParent` + `TestSources_OpenDoesNotLeakURLOnUnauthorized` |
+| L2 | source_view | S-excerpt-A | uniform_not_found | deny_no_grant | M2 | `TestReadSource_NonGrantDenied` |
+| P | source_view | S-link-A (queue detail chip; via M2.4 policy widening) | read (detail metadata; URL excluded from /api/sources/{id}) | allow | M2 | `TestQueueDetail_IncludesSourcesMetadata` (chip metadata visible) + `TestSourceRedact_PolicyOwnerSucceeds` (audited content read precedes redact) |
+| L1 | timeline_view | timeline includes S-redacted-A as `redacted=true` chip | read (metadata; URL/body absent) | (no per-list audit) | M2 | `TestSourceRedact_PolicyOwnerSucceeds` (timeline arm) |
+
+### Redaction Queue (M2.1) — Read Visibility
+
+| Viewer | Purpose | Record | External | Audit | Scope | Test Coverage |
+|---|---|---|---|---|---|---|
+| P | note_redact | RR-pending-A (queue list) | read (metadata; body / justification absent) | (no per-list audit; metadata only) | M2 | `TestQueue_PolicyOwnerCanList` |
+| P | note_redact | RR-pending-A (queue detail) | read (decrypted note body + decrypted justification) | allow (record_type=coaching_note, audited via M2.2b) | M2 | `TestQueue_PolicyOwnerCanReadDetail` + `TestReadForRedactionReview_AuditTargetsTimelineEntry` |
+| P | note_redact | resolved history list | read (metadata; body / decrypted notes absent) | (no per-list audit) | M2 | `TestQueue_ResolvedAfterApprove_ExcludesBody` |
+| L1 | note_redact | queue list / detail / resolved | uniform_not_found | deny_policy_review_required (service); 404 (HTTP) | M2 | `TestQueue_LeadCannotList` + `TestQueue_LeadCannotReadDetail` + `TestQueue_LeadCannotListResolved` |
+
+## Write / Mutation Authorization Matrix
+
+| Viewer | Purpose | Operation | External | Audit | Scope | Test Coverage |
+|---|---|---|---|---|---|---|
+| L1 | manual_coaching_note | create note about A | created | allow | M1 | `TestWriteManualCoachingNote_LeadOnAssignedContractor` |
+| L1 | manual_coaching_note | create correction of N-shared-A | created | allow | M1 | `TestCorrectionEntry` |
+| L1 | manual_coaching_note | create note about B | uniform_not_found | deny_consent_missing | M1 | `TestWriteManualCoachingNote_ConsentRevoked` |
+| L2 | manual_coaching_note | create note about A | uniform_not_found | deny_no_grant | M1 | `TestWriteManualCoachingNote_LeadOnNonAssigned` |
+| LF | manual_coaching_note | create note about A | uniform_not_found | deny_no_grant | M1 | `TestWriteManualCoachingNote_LeadOnNonAssigned` (LF deny path is structurally the same — no relationship) |
+| E | manual_coaching_note | create note about A | uniform_not_found | deny_no_grant | M1 | gap (admin write paths not in M1/M2 code) |
+| E (+just.) | admin_break_glass | create note about A | denied | deny_break_glass_read_only | M1 | gap (break-glass paths not implemented) |
+| L1 | note_redact | redact N-shared-A directly | denied | deny_policy_review_required | M1 | `TestRedact_LeadDenied` |
+| E (+just.) | note_redact | redact N-shared-A | denied | deny_policy_review_required | M1 | `TestRedact_AdminDenied` |
+| P | note_redact | redact N-shared-A directly (no request id) | redacted | allow | M1 | `TestRedact_PolicyOwnerSucceeds` |
+
+### Redaction Request Flow (M2.1 / M2.2 / M2.2c)
+
+| Viewer | Purpose | Operation | External | Audit | Scope | Test Coverage |
+|---|---|---|---|---|---|---|
+| L1 | request_redaction | submit RR on N-shared-A | created_request | allow + outcome=created on `redaction_requests` | M2 | `TestRequestRedaction_LeadSucceeds` |
+| L1 | request_redaction | submit RR on N-shared-A when one already pending | denied | deny_already_pending | M2 | `TestRequestRedaction_DuplicatePendingDenied` |
+| L1 | request_redaction | submit RR on N-redacted-A | denied | deny_already_redacted | M2 | `TestRequestRedaction_AlreadyRedactedDenied` |
+| L2 | request_redaction | submit RR on N-shared-A (no grant) | uniform_not_found | deny_no_grant | M2 | `TestRequestRedaction_LeadWithoutGrantDenied` |
+| P | note_redact | approve RR-pending-A (with category) | resolved_redacted | allow + outcome=redacted (note tombstoned + resolution row in same tx) | M2 | `TestQueue_Approve_TombstonesNote` + `TestQueue_ApproveStoresCategory` |
+| P | note_redact | reject RR-pending-A (with category) | resolved_rejected | allow + outcome=rejected_request | M2 | `TestQueue_Reject_DropsFromQueue` + `TestQueue_RejectStoresCategory` |
+| P | note_redact | approve OR reject without `resolutionCategory` | 400 (invalid_input) | (no audit row; rejected at API boundary) | M2 | `TestQueue_ApproveRequiresCategory` + `TestQueue_RejectRequiresCategory` |
+| P | note_redact | resolve RR a second time | uniform_not_found | (none; pre-decider guard) | M2 | `TestQueue_DoubleResolveFails` |
+| P | note_redact | resolve RR-selfsub-P (own submission) | uniform_not_found | deny_policy_review_required (service); DB-level `WITH CHECK` is the wall | M2 | `TestQueue_SelfApproveDenied` + `TestQueue_SelfRejectDenied` |
+
+### Source Lifecycle (M2.3 / M2.4)
+
+| Viewer | Purpose | Operation | External | Audit | Scope | Test Coverage |
+|---|---|---|---|---|---|---|
+| L1 | manual_coaching_note | attach link source to N-shared-A | created | allow + outcome=created on `sources` | M2 | `TestAttachSource_LinkByAuthor` |
+| L1 | manual_coaching_note | attach excerpt source to N-shared-A | created | allow (body encrypted at rest) | M2 | `TestAttachSource_ExcerptByAuthor_EncryptedAtRest` |
+| L2 | manual_coaching_note | attach source to N-shared-A (not author) | uniform_not_found | deny_no_grant | M2 | `TestAttachSource_NonAuthorDenied` |
+| L1 | manual_coaching_note | attach source with kind/columns mismatch | 400 (invalid_input) | (no audit; service-level validate) | M2 | `TestAttachSource_InvalidKindShape` (5 sub-cases) |
+| P | note_redact | redact S-link-A | resolved_redacted | allow + outcome=redacted on `sources` (record_type=source) | M2 | `TestSourceRedact_PolicyOwnerSucceeds` |
+| L1 | note_redact | redact S-link-A (lead, not policy_owner) | uniform_not_found | deny_policy_review_required | M2 | `TestSourceRedact_LeadCannot` + `TestRedactSource_LeadDenied` |
+| P | note_redact | redact S-redacted-A (already redacted) | uniform_not_found | deny_policy_review_required | M2 | `TestSourceRedact_AlreadyRedactedIs404` |
+| P | note_redact | redact non-existent source id | uniform_not_found | deny_no_grant | M2 | `TestSourceRedact_NonexistentSourceIs404` |
+| P | note_redact | redact S-link-A — parent note unaffected | (parent timeline_entry.redacted_at remains NULL) | n/a | M2 | `TestRedactSource_IndependentOfParentNote` |
+
+## Edge Cases Called Out
+
+- **Historical grants persist (L1 ↔ N-historical-D):** visibility_grants record the assignment at the time the record was created; reassignment doesn't retroactively revoke prior leads' read access to their own coaching history. Test: L1 still reads D's notes after D departs.
+- **`uniform_not_found` is byte-identical across deny reasons:** L2 reading N-private-A and E without break-glass reading N-private-A return the same external shape. Audit decision differs. Test: response bodies are byte-identical.
+- **Break-glass is a purpose, not a role:** E without `admin_break_glass` + justification gets `uniform_not_found` on content. Same E with `admin_break_glass` + justification gets `read` with `allow_break_glass` audit and review-required flag.
+- **Break-glass does not imply write access:** E with break-glass attempting to create or redact returns `denied` with `deny_break_glass_read_only`. Reads only.
+- **Lead cannot redact directly:** L1 attempting `note_redact` returns `denied` with `deny_policy_review_required`. Redaction is policy_owner only.
+- **Consent revocation invalidates new reads of pre-revocation data:** B's note N-shared-B exists from before consent revocation. New reads return `uniform_not_found` with `deny_consent_missing`. Record itself is not deleted; redaction is a separate policy decision.
+- **Departed contractor self-read via app fails closed:** D directly hitting the API gets `deny_inactive_auth`. SAR token path is separate and Later.
+- **Redacted records remain visible-as-redacted to authorized viewers:** preserves timeline continuity. Unauthorized viewers get `uniform_not_found`, indistinguishable from a record that never existed.
+- **Audit rows are not timeline records:** `timeline_view` on AUD-A returns `deny_purpose_invalid_for_kind`. Admin audit access requires `audit_review` purpose. Subject audit-view (Later) returns `read_limited` filtered per multi-axis transparency policy.
+- **(M2.2a) Reviewer cannot resolve own request:** policy_owner who submitted a request can't approve or reject it. Enforced in the service-layer decider AND a DB-level `WITH CHECK` on `redaction_request_resolutions`. Surfaces externally as uniform 404 — no "you submitted this" leak.
+- **(M2.2c) Resolution category required:** approve/reject without `resolutionCategory` is rejected at the API boundary with 400. The DB enum is the final guard for invalid values.
+- **(M2.3) Source visibility bounded by parent:** RLS on `sources` re-enters `timeline_entries` via `EXISTS`. No new visibility surface — sources are exactly as visible as their parent note.
+- **(M2.3) Link URLs never leak to the DOM:** `GET /api/sources/{id}` deliberately omits the URL for `kind=link`. `GET /api/sources/{id}/open` is the only path; it audits first, then 302s with `Cache-Control: no-store` + `Referrer-Policy: no-referrer`. Unauthorized actors get a uniform 404 with NO `Location` header.
+- **(M2.3) Encryption is consistent across content surfaces:** coaching note bodies, redaction justifications, resolution notes, and source excerpt/observation bodies all use the same `HR_COACHING_NOTE_KEY` via pgcrypto. Per-purpose subkeys are on the post-M2 hardening list.
+- **(M2.4) policy_owner timeline_entries SELECT under `source_view`:** migration 016 broadens the policy_owner SELECT policy on `timeline_entries` to match `purpose=source_view` (in addition to `note_redact`) so the source-detail endpoint works for policy_owners through the same `ReadSource` code path leads use. The role check (auth_active + role='policy_owner') is unchanged — the purpose set is just broader. Audit rows still record `purpose=source_view` for the read, which keeps the audit trail honest about what was actually being done.
+- **(M2.4) Source redaction is independent of parent note redaction:** redacting a source via `POST /api/sources/{id}/redact` does NOT redact the parent timeline_entry, and vice-versa. The two columns are separate; the redacted source becomes a tombstone chip on the lead's timeline while the parent note continues to render normally.
+
+## Test Contract
+
+**Three layers of tests assert this matrix:**
+
+1. **Service-layer tests (`read_record`, `coaching` write paths, `RedactCoachingNote`, `ReadForRedactionReview`, `AttachSource`, `ReadSource`, `RedactSource`).** Apply migrations, connect via app code with `SET LOCAL app.actor_id`, `app.purpose`, `app.request_id`. For each M1/M2 row, assert: (a) external response shape matches expected code, (b) `read_authorization_decision` or `write_attempts` audit row contains the expected decision code + outcome, (c) for allowed reads, the matching `read_delivery_result` audit row appears within timeout. Response bodies for any `uniform_not_found` row must be byte-identical.
+
+2. **RLS containment tests (direct SQL under app role).** Apply migrations, connect as `hr_dashboard_app` Postgres role, `SET LOCAL` the actor context, run direct `SELECT` against tables. Assert that no rows outside the actor's grants are returned, regardless of query shape. Service tests prove audit; RLS tests prove containment — no row escapes via any query path. M1/M2 RLS tests cover lead and policy_owner contexts. Contractor-context RLS tests are **Later**, since no contractor surface exists in M1/M2.
+
+3. **API E2E tests (`internal/api/server_test.go`).** HTTP-level assertions: dev-auth header, CSRF on writes, uniform 404 envelope, response shape, structured request logs, redirect headers (Cache-Control / Referrer-Policy / Location-presence) for `/api/sources/{id}/open`. These tests confirm the HTTP surface honours the same contract the service tests assert.
+
+**Decision codes, outcome codes, and external response codes are canonical.** Implementation may add codes only by written amendment to this document. Tests assert exact strings; drift is a test failure.
+
+**Later rows are not optional documentation.** When a feature ships, its reserved rows become passing tests before the feature merges.
+
+**Gap rows are not optional debt.** A row marked `gap` is an asserted requirement that has no test today. Closing gaps is part of the work backlog, not a separate "if we have time" pile. Current gaps (audit-event / admin / break-glass surfaces, /open of a redacted link) are scheduled for the same future slice that brings those surfaces online — they don't block the M1/M2 work that exists, but they do block claiming "M1 admin paths complete" or "break-glass complete."

@@ -76,6 +76,25 @@ _Hardening since M1 acceptance:_
   modal, which gains a "Redact source" affordance for
   policy_owner with confirm copy clarifying that the parent note
   is untouched. Closes M2.3 follow-up #1.
+* **M2.5 — access-control matrix refresh:** the HR repo now
+  owns its trust contract. Three founding docs (design
+  principles, threat model, access-control fixture matrix)
+  copied into `docs/` with provenance headers pointing back at
+  the Phase 0 originals. Fixture matrix bumped from v1.0 to
+  v2.0: added `policy_owner` rows, the M2.1 redaction-request
+  lifecycle, the M2.3/M2.4 source lifecycle, new purposes
+  (`request_redaction`, `source_view`), new decision codes
+  (`deny_already_pending`, `deny_already_redacted`), new
+  outcome code (`rejected_request`), the `source` record type,
+  the M2.4 policy widening, and a `Test Coverage` column on
+  every row mapping to the asserting test (or `gap` / `future`).
+  All 54 cited test names verified against the codebase. One
+  real gap closed in the same slice:
+  `TestReadCoachingNote_ConsentRevokedDenied` (read-side
+  `deny_consent_missing`). Remaining gaps (admin / break-glass /
+  audit-event surfaces, historical-grant fixture, /open of a
+  redacted link) are documented and deferred. Closes M2.4
+  follow-up #1.
 * **M2.1 — redaction review queue:** first policy_owner surface.
   `GET /api/redaction-queue` lists pending requests (metadata only,
   no body, no justification). `GET /api/redaction-queue/{id}` is an
@@ -95,15 +114,11 @@ declaring a slice "done for real."
 ### From M2.4 acceptance (2026-05-11)
 
 1. **Reflect M2.4 policy widening in the access-control fixture
-   matrix.** Migration 016 intentionally lets `policy_owner` SELECT
-   on `timeline_entries` under `purpose=source_view` (in addition
-   to `note_redact`) so the source detail endpoint works through
-   the same `ReadSource` code path leads use. The rationale lives
-   in the migration's header comment today; it should also live
-   in the fixture matrix at
-   `offsite-cs-wiki-mvp/docs/hr-dashboard-access-control-fixture-matrix.md`
-   so the matrix stays the source of truth. Fold into the next
-   matrix refresh (M2.5).
+   matrix.** _(M2.5 addressed: matrix v2.0 includes the
+   `policy_owner timeline_entries SELECT under source_view`
+   edge-case note + an explicit row in the source lifecycle
+   table mapping it to `TestQueueDetail_IncludesSourcesMetadata`
+   + `TestSourceRedact_PolicyOwnerSucceeds`.)_
 
 ### From M2.3 acceptance (2026-05-11)
 
