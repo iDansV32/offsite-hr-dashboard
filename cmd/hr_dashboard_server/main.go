@@ -1,11 +1,10 @@
 // hr_dashboard_server runs the HTTP API for the HR dashboard.
 //
-// Step 7.2: stdlib net/http, dev-auth only, five endpoints.
-// See internal/api/server.go for the startup invariants — the server
-// refuses to start without DEV_AUTH_ENABLED=true and with
-// HR_ENV=production. Production auth (Google Workspace SSO) replaces
-// devAuthMiddleware in a future step; the rest of the server already
-// receives the authenticated actor from request context only.
+// Step 8 (SSO): stdlib net/http, Google-Workspace OAuth + session
+// cookies for production, dev-auth header for local. See
+// internal/api/server.go for the startup invariants — the server
+// refuses to start with DEV_AUTH_ENABLED=true while HR_ENV=production,
+// and with neither dev-auth nor OAuth configured.
 package main
 
 import (

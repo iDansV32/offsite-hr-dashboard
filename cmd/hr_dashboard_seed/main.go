@@ -182,21 +182,27 @@ func run() error {
 // ---- inserts ----
 
 func insertPersonnel(ctx context.Context, pool *pgxpool.Pool) error {
+	// Email is populated so the SSO link-by-email flow (Step 8) has
+	// something to match against in local dev. Domains are unowned
+	// (example.com / example.org) — these never resolve to a real
+	// Google Workspace; they exist purely so the lookup paths can
+	// exercise both branches (sub match vs first-time link).
 	stmts := []struct {
-		id   uuid.UUID
-		role string
-		name string
+		id    uuid.UUID
+		role  string
+		name  string
+		email string
 	}{
-		{leadUUID, "lead", "Lola Reyes"},
-		{contractorAUUID, "contractor", "Aurora Sato"},
-		{contractorBUUID, "contractor", "Tomás Albright"},
-		{contractorCUUID, "contractor", "Renata Pell"},
-		{policyOwnerUUID, "policy_owner", "Policy Review"},
+		{leadUUID, "lead", "Lola Reyes", "lola.reyes@example.com"},
+		{contractorAUUID, "contractor", "Aurora Sato", "aurora.sato@example.com"},
+		{contractorBUUID, "contractor", "Tomás Albright", "tomas.albright@example.com"},
+		{contractorCUUID, "contractor", "Renata Pell", "renata.pell@example.com"},
+		{policyOwnerUUID, "policy_owner", "Policy Review", "policy@example.org"},
 	}
 	for _, p := range stmts {
 		if _, err := pool.Exec(ctx, `
-			INSERT INTO people (id, role, display_name, identity_source)
-			VALUES ($1, $2, $3, 'magic_link')`, p.id, p.role, p.name); err != nil {
+			INSERT INTO people (id, role, display_name, identity_source, email)
+			VALUES ($1, $2, $3, 'magic_link', $4)`, p.id, p.role, p.name, p.email); err != nil {
 			return fmt.Errorf("insert person %s: %w", p.name, err)
 		}
 	}

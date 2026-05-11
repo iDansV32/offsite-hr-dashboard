@@ -9,9 +9,10 @@ database, separate deployment.
 Milestone 1, v0.5 prototype. The lead-only surface works end-to-end: a
 lead views their assigned contractors, reads the audited timeline, writes
 notes (and corrections), and submits redaction requests. Redactions are
-resolved by a policy_owner role. The HTTP server runs behind a dev-auth
-shim (described below) that refuses to start in production-tagged envs.
-Real auth (Google Workspace SSO) is the next milestone.
+resolved by a policy_owner role. The HTTP server supports both real
+Google Workspace SSO (see below) and a local-only dev-auth header so
+the prototype is exercisable without a Google client. The server
+refuses to start with dev auth in a production-tagged env.
 
 ## Local development
 
@@ -72,22 +73,54 @@ make migrate && make seed
 
 `db-reset` drops the Docker volume; `seed` never deletes anything.
 
-## Dev auth (prototype only)
+## Authentication
 
-The server **refuses to start** unless `DEV_AUTH_ENABLED=true`. It also
-**refuses to start** if `HR_ENV` is `production` or `prod`, even with
-`DEV_AUTH_ENABLED` set. Both safeguards live in `api.NewServer`'s
-startup validation.
+The server supports two auth paths:
 
-The dev-auth shim reads the actor UUID from the `X-Dev-Actor-Id` request
-header. The UI persists the UUID in `localStorage`; the fetch wrapper
-attaches it on every API call. **No API endpoint ever accepts `actor_id`
-in a request body** — the actor comes from request context only, which
-is the same contract real auth will plug into.
+**Google Workspace SSO** — production-shaped, server-side OAuth 2.0.
+The browser only ever holds an opaque session cookie carrying a
+256-bit random token; only `sha256(token)` lives in the database. State
+and nonce for the OAuth flow live in their own short-TTL table
+(`oauth_states`) and are single-use. Identity linking never
+auto-creates people: a successful Google login resolves via `(provider,
+sub)` against `person_identities`, falling back exactly once to
+link-by-verified-email against an existing `people` row that has no
+existing Google identity. Otherwise the login is denied with a neutral
+message. Sessions slide on 12h of inactivity and absolutely expire at
+30 days.
 
-Real auth (Google Workspace SSO + ID-token verification) replaces
-`devAuthMiddleware` in a later step; the rest of the server doesn't
-change.
+| Env var | Purpose |
+|---|---|
+| `GOOGLE_OAUTH_CLIENT_ID` | OAuth client ID (also used as the ID-token audience). |
+| `GOOGLE_OAUTH_CLIENT_SECRET` | OAuth client secret. |
+| `GOOGLE_OAUTH_REDIRECT_URL` | Must match the redirect URI registered with the Google client. |
+| `GOOGLE_OAUTH_HOSTED_DOMAIN` | Optional. When set, the ID token's `hd` claim must match. |
+| `HR_SESSION_IDLE_TTL` | Optional override (Go duration). Default `12h`. |
+| `HR_SESSION_ABSOLUTE_TTL` | Optional override (Go duration). Default `720h` (30d). |
+
+**Dev auth (local only)** — the server reads the actor UUID from the
+`X-Dev-Actor-Id` request header. The header path is **only honoured
+when `DEV_AUTH_ENABLED=true`**, and the server **refuses to start** if
+`HR_ENV` is `production`/`prod` while dev auth is on. The UI persists
+the actor UUID in `localStorage`; the fetch wrapper attaches it on
+every API call.
+
+In local development with dev auth enabled, the header takes
+precedence over any session cookie — so a developer can switch actors
+without re-OAuthing. In production-tagged envs that branch is
+unreachable.
+
+**No API endpoint ever accepts `actor_id` in a request body.** The
+authenticated actor is always read from request context (set by
+`auth.RequireSession`), which is the same contract for both paths.
+
+Startup invariants enforced by `api.NewServer`:
+1. `HR_COACHING_NOTE_KEY` must be set.
+2. If `DEV_AUTH_ENABLED=true`, `HR_ENV` must not be production-tagged.
+3. At least one auth path must be available — dev auth enabled, or
+   Google OAuth fully configured. The server refuses to start with
+   neither.
+4. `HR_ENV=production` requires Google OAuth to be configured.
 
 ## Encryption key
 

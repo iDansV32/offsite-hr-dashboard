@@ -1,0 +1,308 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/google"
+)
+
+// Handlers carries the dependencies the auth HTTP endpoints need.
+// Wired up in api.NewServer; the constructor returns nil oauth fields
+// when the Google OAuth credentials aren't configured, in which case
+// /auth/login returns 503 rather than crashing.
+type Handlers struct {
+	Cfg         *Config
+	Pool        *pgxpool.Pool
+	Sessions    *SessionStore
+	Identities  *PersonIdentityStore
+	OAuthStates *OAuthStateStore
+	Verifier    TokenVerifier
+	OAuthConfig *oauth2.Config // nil when Google OAuth isn't configured
+	NowFunc     func() time.Time
+
+	// ExchangeFunc swaps an authorization code for an id_token. The
+	// default impl calls OAuthConfig.Exchange and extracts the
+	// id_token extra. Tests override this to skip the live Google
+	// round-trip — the rest of the callback (state check, identity
+	// resolution, session creation) is exercised against the real DB.
+	ExchangeFunc func(ctx context.Context, code string) (idToken string, err error)
+}
+
+func NewHandlers(pool *pgxpool.Pool, cfg *Config, verifier TokenVerifier) *Handlers {
+	cfg.Defaults()
+	h := &Handlers{
+		Cfg:         cfg,
+		Pool:        pool,
+		Sessions:    &SessionStore{Pool: pool},
+		Identities:  &PersonIdentityStore{Pool: pool},
+		OAuthStates: &OAuthStateStore{Pool: pool},
+		Verifier:    verifier,
+		NowFunc:     func() time.Time { return time.Now().UTC() },
+	}
+	if cfg.GoogleClientID != "" && cfg.GoogleClientSecret != "" && cfg.GoogleRedirectURL != "" {
+		h.OAuthConfig = &oauth2.Config{
+			ClientID:     cfg.GoogleClientID,
+			ClientSecret: cfg.GoogleClientSecret,
+			RedirectURL:  cfg.GoogleRedirectURL,
+			Scopes:       []string{"openid", "email", "profile"},
+			Endpoint:     google.Endpoint,
+		}
+	}
+	h.ExchangeFunc = h.defaultExchange
+	return h
+}
+
+// defaultExchange is the production implementation of ExchangeFunc.
+// It performs the Google token-endpoint round-trip and pulls the
+// id_token claim from the extra fields.
+func (h *Handlers) defaultExchange(ctx context.Context, code string) (string, error) {
+	tok, err := h.OAuthConfig.Exchange(ctx, code)
+	if err != nil {
+		return "", err
+	}
+	idToken, _ := tok.Extra("id_token").(string)
+	if idToken == "" {
+		return "", errors.New("no id_token in exchange response")
+	}
+	return idToken, nil
+}
+
+// ServeMux registers the auth routes on a mux. Caller is responsible
+// for placing them outside the API auth middleware — /auth/* should
+// never require a session.
+func (h *Handlers) Register(mux *http.ServeMux) {
+	mux.HandleFunc("GET /auth/login", h.HandleLogin)
+	mux.HandleFunc("GET /auth/callback", h.HandleCallback)
+	mux.HandleFunc("POST /auth/logout", h.HandleLogout)
+}
+
+// ----------------------------------------------------------------------------
+// /auth/login
+// ----------------------------------------------------------------------------
+
+// HandleLogin starts the OAuth flow. Generates state + nonce, stores
+// hashes in oauth_states, sets the state cookie, redirects to Google.
+func (h *Handlers) HandleLogin(w http.ResponseWriter, r *http.Request) {
+	if h.OAuthConfig == nil {
+		http.Error(w, "Google OAuth is not configured on this server.", http.StatusServiceUnavailable)
+		return
+	}
+
+	returnTo := r.URL.Query().Get("return_to")
+	if returnTo == "" || !strings.HasPrefix(returnTo, "/") {
+		returnTo = "/"
+	}
+
+	rawState, rawNonce, err := h.OAuthStates.Issue(r.Context(), returnTo, h.Cfg.OAuthStateTTL)
+	if err != nil {
+		slog.Error("auth: issue oauth state", "err", err)
+		http.Error(w, "Could not start sign-in.", http.StatusInternalServerError)
+		return
+	}
+
+	setOAuthStateCookie(w, h.Cfg, rawState)
+
+	authURL := h.OAuthConfig.AuthCodeURL(rawState,
+		oauth2.AccessTypeOnline,
+		oauth2.SetAuthURLParam("nonce", rawNonce),
+		oauth2.SetAuthURLParam("prompt", "select_account"),
+	)
+	if h.Cfg.GoogleHostedDomain != "" {
+		authURL += "&hd=" + url.QueryEscape(h.Cfg.GoogleHostedDomain)
+	}
+	http.Redirect(w, r, authURL, http.StatusFound)
+}
+
+// ----------------------------------------------------------------------------
+// /auth/callback
+// ----------------------------------------------------------------------------
+
+// HandleCallback completes the OAuth flow. Verifies state from cookie
+// matches URL state, consumes the stored state/nonce, exchanges the
+// code, verifies the ID token, performs identity lookup or one-time
+// link-by-email, creates the session, sets the cookie, redirects.
+func (h *Handlers) HandleCallback(w http.ResponseWriter, r *http.Request) {
+	if h.OAuthConfig == nil {
+		http.Error(w, "Google OAuth is not configured on this server.", http.StatusServiceUnavailable)
+		return
+	}
+
+	urlState := r.URL.Query().Get("state")
+	cookieState, err := r.Cookie(h.Cfg.OAuthStateCookie)
+	if err != nil || cookieState.Value == "" {
+		h.denyCallback(w, r, "missing oauth state cookie")
+		return
+	}
+	clearOAuthStateCookie(w, h.Cfg)
+	if !bytesEqual([]byte(urlState), []byte(cookieState.Value)) {
+		h.denyCallback(w, r, "state mismatch")
+		return
+	}
+
+	code := r.URL.Query().Get("code")
+	if code == "" {
+		if errParam := r.URL.Query().Get("error"); errParam != "" {
+			h.denyCallback(w, r, "google error: "+errParam)
+			return
+		}
+		h.denyCallback(w, r, "missing code")
+		return
+	}
+
+	idToken, err := h.ExchangeFunc(r.Context(), code)
+	if err != nil {
+		h.denyCallback(w, r, "code exchange failed: "+err.Error())
+		return
+	}
+
+	claims, err := h.Verifier.Verify(r.Context(), idToken)
+	if err != nil {
+		h.denyCallback(w, r, "id token verification failed: "+err.Error())
+		return
+	}
+
+	// Consume the oauth_states row, using the nonce from the ID token.
+	returnTo, err := h.OAuthStates.Consume(r.Context(), urlState, claims.Nonce)
+	if err != nil {
+		h.denyCallback(w, r, "consume state: "+err.Error())
+		return
+	}
+
+	if err := h.enforceIdentityPolicy(claims); err != nil {
+		h.denyCallback(w, r, err.Error())
+		return
+	}
+
+	identity, err := h.resolveIdentity(r.Context(), claims)
+	if err != nil {
+		h.denyCallback(w, r, err.Error())
+		return
+	}
+
+	// Create the session, set the cookie, redirect home.
+	sess, rawToken, err := h.Sessions.Create(r.Context(),
+		identity.PersonID, identity.ID,
+		r.Header.Get("User-Agent"),
+		h.Cfg.SessionIdleTTL, h.Cfg.SessionAbsoluteTTL,
+	)
+	if err != nil {
+		slog.Error("auth: create session", "err", err)
+		http.Error(w, "Could not start session.", http.StatusInternalServerError)
+		return
+	}
+	setSessionCookie(w, h.Cfg, rawToken, sess.AbsoluteExpiresAt)
+
+	if returnTo == "" || !strings.HasPrefix(returnTo, "/") {
+		returnTo = "/"
+	}
+	http.Redirect(w, r, returnTo, http.StatusFound)
+}
+
+// enforceIdentityPolicy applies the configured restrictions to the
+// ID-token claims: email_verified must be true; hosted-domain check
+// when configured.
+func (h *Handlers) enforceIdentityPolicy(claims *TokenClaims) error {
+	if !claims.EmailVerified {
+		return ErrUnverifiedEmail
+	}
+	if h.Cfg.GoogleHostedDomain != "" && !strings.EqualFold(claims.HostedDomain, h.Cfg.GoogleHostedDomain) {
+		return ErrHostedDomainMismatch
+	}
+	return nil
+}
+
+// resolveIdentity implements the link policy:
+//   1. Lookup by (provider, sub). If found, refresh email snapshot
+//      and last_seen_at, return.
+//   2. Otherwise, attempt one-time link-by-email to an existing
+//      people row that has no existing google identity.
+//   3. Otherwise: ErrIdentityNotLinked. People are never auto-created.
+func (h *Handlers) resolveIdentity(ctx context.Context, claims *TokenClaims) (PersonIdentity, error) {
+	existing, err := h.Identities.LookupBySubject(ctx, "google", claims.Subject)
+	if err == nil {
+		_ = h.Identities.MarkSeen(ctx, existing.ID, claims.Email, claims.EmailVerified)
+		existing.Email = claims.Email
+		existing.EmailVerified = claims.EmailVerified
+		return existing, nil
+	}
+	if !errors.Is(err, ErrIdentityNotLinked) {
+		return PersonIdentity{}, err
+	}
+
+	personID, err := h.Identities.LinkByEmail(ctx, "google", claims.Email)
+	if err != nil {
+		// No matching unlinked person — deny with the same neutral error.
+		return PersonIdentity{}, ErrIdentityNotLinked
+	}
+	identity, err := h.Identities.Create(ctx, "google", claims.Subject, personID, claims.Email, claims.EmailVerified)
+	if err != nil {
+		return PersonIdentity{}, err
+	}
+	return identity, nil
+}
+
+func (h *Handlers) denyCallback(w http.ResponseWriter, r *http.Request, reason string) {
+	slog.Warn("auth: callback denied", "reason", reason)
+	// Generic message to the caller — specifics live in server logs.
+	http.Error(w,
+		"Sign-in could not be completed. Try again, or contact an administrator if the problem persists.",
+		http.StatusUnauthorized,
+	)
+}
+
+// ----------------------------------------------------------------------------
+// /auth/logout
+// ----------------------------------------------------------------------------
+
+// HandleLogout revokes the current session (if any) and clears the
+// cookie. Always returns 204 — the act of "I want to be logged out"
+// shouldn't depend on whether there was a session to revoke.
+func (h *Handlers) HandleLogout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(h.Cfg.SessionCookieName); err == nil && c.Value != "" {
+		if sess, lookupErr := h.Sessions.Lookup(r.Context(), c.Value, h.Cfg.SessionIdleTTL); lookupErr == nil {
+			_ = h.Sessions.Revoke(r.Context(), sess.ID)
+		}
+	}
+	clearSessionCookie(w, h.Cfg)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ----------------------------------------------------------------------------
+// Helpers
+// ----------------------------------------------------------------------------
+
+// LookupSessionActor resolves a request to a SessionActor by reading
+// the session cookie, looking up the session row, and joining to the
+// person + identity for the display fields. Used by the auth
+// middleware. Returns ErrNoSession when no cookie or no active row.
+func (h *Handlers) LookupSessionActor(ctx context.Context, sessionCookieValue string) (SessionActor, error) {
+	sess, err := h.Sessions.Lookup(ctx, sessionCookieValue, h.Cfg.SessionIdleTTL)
+	if err != nil {
+		return SessionActor{}, err
+	}
+	var actor SessionActor
+	actor.SessionID = sess.ID
+	actor.PersonID = sess.PersonID
+	actor.IdentityID = sess.IdentityID
+	err = h.Pool.QueryRow(ctx, `
+		SELECT p.display_name, p.role::text, COALESCE(pi.email, '')
+		FROM people p
+		LEFT JOIN person_identities pi ON pi.id = $2
+		WHERE p.id = $1 AND p.auth_active = true`,
+		sess.PersonID, sess.IdentityID,
+	).Scan(&actor.DisplayName, &actor.Role, &actor.Email)
+	if err != nil {
+		return SessionActor{}, fmt.Errorf("lookup actor profile: %w", err)
+	}
+	return actor, nil
+}
+

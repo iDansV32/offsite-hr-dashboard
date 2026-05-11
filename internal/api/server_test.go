@@ -22,16 +22,21 @@ const testEncryptionKey = "api-test-key"
 
 // ---- startup invariant tests ----
 
-func TestStartup_RequiresDevAuthEnabled(t *testing.T) {
+// TestStartup_RequiresSomeAuthPath: with neither DEV_AUTH_ENABLED nor
+// Google OAuth credentials configured, the server has no way to
+// authenticate anyone and refuses to start. Either path on its own is
+// sufficient.
+func TestStartup_RequiresSomeAuthPath(t *testing.T) {
 	pool := openPool(t)
 	defer pool.Close()
 	_, err := api.NewServer(pool, api.Config{
 		Addr:          "127.0.0.1:0",
-		DevAuthEnv:    "", // missing
+		DevAuthEnv:    "", // no dev auth
 		EncryptionKey: testEncryptionKey,
+		// no AuthConfig — OAuth unconfigured
 	})
-	if err == nil || !strings.Contains(err.Error(), "DEV_AUTH_ENABLED") {
-		t.Errorf("expected DEV_AUTH_ENABLED error, got: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "no auth path available") {
+		t.Errorf("expected 'no auth path available' error, got: %v", err)
 	}
 }
 

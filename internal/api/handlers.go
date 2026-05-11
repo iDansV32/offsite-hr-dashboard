@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"offsite.com/hr-dashboard/internal/auth"
 	"offsite.com/hr-dashboard/internal/coaching"
 )
 
@@ -23,7 +24,11 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, meResponse{
 		DisplayName: actor.DisplayName,
 		Role:        actor.Role,
-		DevAuth:     true,
+		Email:       actor.Email,
+		// DevAuth is true when the actor was resolved from the
+		// X-Dev-Actor-Id header instead of a real session row. The
+		// dev-auth path leaves SessionID at zero.
+		DevAuth: actor.SessionID == uuid.Nil,
 	})
 }
 
@@ -47,7 +52,7 @@ func (s *Server) handleListContractors(w http.ResponseWriter, r *http.Request) {
 		FROM relationships r
 		JOIN people p ON p.id = r.contractor_id
 		WHERE r.lead_id = $1 AND r.redacted_at IS NULL
-		ORDER BY r.started_at ASC`, actor.ID)
+		ORDER BY r.started_at ASC`, actor.PersonID)
 	if err != nil {
 		writeServerError(w, err)
 		return
@@ -106,7 +111,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 
 	// Verify the actor leads this contractor (active or past). If not,
 	// uniform 404 — same shape as if the contractor didn't exist.
-	contractor, ok, err := s.loadContractorForLead(r.Context(), actor.ID, contractorID)
+	contractor, ok, err := s.loadContractorForLead(r.Context(), actor.PersonID, contractorID)
 	if err != nil {
 		writeServerError(w, err)
 		return
@@ -144,7 +149,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	// Batch pending redaction state. Bypasses per-record audit for
 	// pending status; see internal/coaching/pending.go for the
 	// rationale.
-	pending, err := coaching.ListPendingRedactionRequests(r.Context(), s.pool, actor.ID, entryIDs)
+	pending, err := coaching.ListPendingRedactionRequests(r.Context(), s.pool, actor.PersonID, entryIDs)
 	if err != nil {
 		writeServerError(w, err)
 		return
@@ -170,7 +175,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	canWrite, err := s.contractorCanWrite(r.Context(), actor.ID, contractorID)
+	canWrite, err := s.contractorCanWrite(r.Context(), actor.PersonID, contractorID)
 	if err != nil {
 		writeServerError(w, err)
 		return
@@ -236,7 +241,7 @@ func (s *Server) handleCreateNote(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeReq := coaching.WriteRequest{
-		ActorID:       actor.ID,
+		ActorID:       actor.PersonID,
 		SubjectID:     subjectID,
 		RequestID:     uuid.New(),
 		Body:          req.Body,
@@ -291,7 +296,7 @@ func (s *Server) handleRequestRedaction(w http.ResponseWriter, r *http.Request) 
 	}
 
 	res, err := coaching.RequestRedaction(r.Context(), s.pool, coaching.RequestRedactionRequest{
-		ActorID:        actor.ID,
+		ActorID:        actor.PersonID,
 		RecordID:       recordID,
 		RequestID:      uuid.New(),
 		ReasonCategory: req.ReasonCategory,
@@ -362,7 +367,7 @@ func (s *Server) loadContractorForLead(
 // indexes effectively.
 func (s *Server) listVisibleEntryIDs(
 	ctx context.Context,
-	actor Actor,
+	actor auth.SessionActor,
 	contractorID uuid.UUID,
 ) ([]uuid.UUID, error) {
 	// Bind actor context so RLS sees the right actor for the grants
@@ -378,7 +383,7 @@ func (s *Server) listVisibleEntryIDs(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	for _, kv := range []struct{ name, value string }{
-		{"app.actor_id", actor.ID.String()},
+		{"app.actor_id", actor.PersonID.String()},
 		{"app.purpose", "timeline_view"},
 		{"app.request_id", uuid.New().String()},
 	} {
@@ -413,11 +418,11 @@ func (s *Server) listVisibleEntryIDs(
 // here — one audited read produces everything the UI renders.
 func (s *Server) fetchNote(
 	ctx context.Context,
-	actor Actor,
+	actor auth.SessionActor,
 	entryID uuid.UUID,
 ) (timelineNote, error) {
 	res, err := coaching.ReadCoachingNote(ctx, s.pool, coaching.ReadRequest{
-		ActorID:       actor.ID,
+		ActorID:       actor.PersonID,
 		RecordID:      entryID,
 		RequestID:     uuid.New(),
 		EncryptionKey: s.encryptionKey,

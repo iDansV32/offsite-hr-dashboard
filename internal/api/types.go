@@ -9,7 +9,13 @@ import "time"
 type meResponse struct {
 	DisplayName string `json:"displayName"`
 	Role        string `json:"role"`
-	DevAuth     bool   `json:"devAuth"`
+	// Email is empty for dev-auth sessions (those have no underlying
+	// person_identity row). The session ribbon shows it when present.
+	Email string `json:"email,omitempty"`
+	// DevAuth is true when the actor was resolved from the
+	// X-Dev-Actor-Id header. The lead UI uses this to render a small
+	// "DEV AUTH" badge so it's never ambiguous which path is in play.
+	DevAuth bool `json:"devAuth"`
 }
 
 // contractorSummary represents one contractor in the sidebar list.
