@@ -1,8 +1,14 @@
 # M3 roadmap — Contractor Intelligence Dashboard
 
-_v1.0 — 2026-05-11. Supersedes the "M3.0 AI shadow mode" direction
+_v1.1 — 2026-05-11. Supersedes the "M3.0 AI shadow mode" direction
 that was active through M3.0a (CI gate). The CI gate itself
 remains valid — see "Cross-references" at the bottom._
+
+_**v1.1 changes:** the seven open questions are now locked. Answers
+live in the M3.0 design doc — see [Locked decisions](#locked-decisions)
+below. M3.1 is split into M3.1a (metadata-only ingest, does NOT
+need the AI posture gate) and M3.1b (AI summaries + action items,
+gated on `providers/fireflies/posture.md`)._
 
 ## The pivot
 
@@ -74,7 +80,20 @@ detour.
 | RLS / audit reuse | Reuse everything. Same purpose-binding helpers (`runTx`), same `audit.ReadRecord` pattern, same `FORCE ROW LEVEL SECURITY` posture, same uniform 404 shape. |
 | Schema bloat risk | Three slices add five-ish tables. Worth doing slowly, one slice at a time, with the fixture matrix updated each slice. |
 
-## The four slices
+## The slices (v1.1: M3.1 split into a + b)
+
+| Slice | Description | Gate |
+|---|---|---|
+| **M3.0** | Fireflies integration design doc. **Done.** [Link.](M3.0-fireflies-design.md) | n/a (this slice is the gate). |
+| **M3.1a** | **Metadata-only** ingest: `meeting_records`, `meeting_participants`, sync service, lead "Meeting intelligence" list view (metadata + link out to Fireflies). No summaries, no action items, no transcript body. | M3.0 signoff. **Does NOT** depend on the AI posture gate. |
+| **M3.1b** | Add summary + action-item columns + ingest. UI shows summaries on the meeting detail surface. Client calls remain metadata-only. | M3.1a + M3.0a CI gate passing against `providers/fireflies/posture.md`. |
+| **M3.2** | Pulse MVP (templates, token-gated submit, per-contractor metrics). | Email provider posture file signoff. |
+| **M3.3** | Lead workspace: combine meeting intelligence + pulse + manual notes + sources + explicit "promote to note" action. | M3.1b + M3.2. |
+
+The original v1.0 slices are kept below for context, but the canonical
+ordering is the table above.
+
+## The four slices (original v1.0 description)
 
 Slices are framed as discrete commits-of-work; each one ends with the
 fixture matrix updated and tests asserting the new rows.
@@ -329,33 +348,35 @@ These are the M1/M2 invariants the new product must not break:
 | **Audit boundary on AI output** | Fireflies summary content carries an AI-source flag (a column or a deterministic property of the meeting record), surfaced in the UI as "AI-summarized by Fireflies." Display copy never claims a human wrote it. |
 | **Single-process rate-limiter caveat carries** | Pulse public endpoint inherits the in-memory rate-limit. Multi-replica deployment of pulse needs the same shared backing store everything else does. |
 
-## Open questions (need answers before M3.1 starts)
+## Locked decisions
 
-1. **Pulse pseudonymity policy.** Today's design keys responses to
-   the contractor. Is that the right call, or should responses be
-   aggregated-only with no per-contractor view? The principles
-   doc says "subjects can self-serve their pulse submissions" —
-   implies identified, but worth confirming.
-2. **Fireflies retention parity.** If Fireflies deletes a meeting,
-   does our copy auto-delete? Or is our copy independently
-   retained per `retention_class`? Locked answer needed.
-3. **External-participant meetings.** Client-call meeting summaries
-   may contain sensitive client info. Do we ingest these AT ALL,
-   or only the metadata? MVP-safe answer: ingest metadata only for
-   `client_call`; defer full ingestion until client-disclosure
-   policy exists.
-4. **Pulse email provider posture.** Same posture-file requirement
-   as Fireflies. `providers/<email-provider>/posture.md` gated by
-   the M3.0a CI gate? Or are email vendors a separate gate?
-5. **Calendar integration for "upcoming 1:1 prep"** — pulls in
-   another vendor. Deferrable to a follow-up slice.
-6. **Action item promotion to coaching note** — when a lead clicks
-   "promote this action item into a coaching note," what's the
-   exact authorship attribution? Lead is author; meeting is
-   source; AI-summarized flag is preserved on the source.
-7. **Per-purpose encryption subkeys.** Already on the post-M2
-   hardening list. M3 adds three new content surfaces; the
-   single-key model is straining. Worth bringing forward.
+The seven open questions from v1.0 are now answered. Full details
+in [`M3.0-fireflies-design.md`](M3.0-fireflies-design.md); summary:
+
+1. **Pulse pseudonymity:** per-contractor pulse is **attributed**,
+   not anonymous. Aggregate / anonymous views with cohort floors
+   are a later layer.
+2. **Fireflies retention parity:** **mirror-on-deletion**. If
+   Fireflies loses a meeting, we flip `availability_status =
+   unavailable` and hide copied content; the metadata tombstone
+   stays for provenance.
+3. **External-participant meetings:** **metadata + Fireflies link
+   only** for `client_call`. Summaries / action items not copied
+   until a client-disclosure policy is written.
+4. **Pulse email provider posture:** **required when M3.2 ships**.
+   Same `providers/<vendor>/posture.md` file format the M3.0a CI
+   gate validates. Tokens single-use, hashed at rest, server-side
+   expiry.
+5. **Calendar integration:** **deferred**. Fireflies meeting data
+   is sufficient for MVP.
+6. **Action-item promotion:** **action items are source material,
+   not coaching notes.** A lead may copy / reference an action
+   item into a manual coaching note; the resulting note's
+   `author_id` is the lead, with a source row linking back to the
+   meeting. Rule Zero preserved.
+7. **Per-purpose encryption subkeys:** **keep the current single
+   key for MVP.** Schema designs ahead are shaped to support a
+   later swap without a rewrite. Reconsider during M3.3 hardening.
 
 ## Cross-references
 

@@ -76,6 +76,31 @@ _Hardening since M1 acceptance:_
   modal, which gains a "Redact source" affordance for
   policy_owner with confirm copy clarifying that the parent note
   is untouched. Closes M2.3 follow-up #1.
+* **M3.0 — Fireflies integration design doc:** locked-decisions
+  document at [`docs/M3.0-fireflies-design.md`](M3.0-fireflies-design.md).
+  The seven open questions from the M3 roadmap are answered.
+  Key structural decision: **metadata ingest vs AI-content ingest
+  are gated separately.** Fireflies metadata (meeting id, title,
+  participants, organizer, date, Fireflies link, our local
+  classification) can be designed and built without the M3.0a
+  AI posture gate — the gate only fires when we copy AI-derived
+  content into our DB. M3.1 split into **M3.1a** (metadata-only,
+  unblocked) and **M3.1b** (summary + action items, gated on
+  `providers/fireflies/posture.md` signoff). Locked answers:
+  attributed (not anonymous) pulse responses; mirror-on-deletion
+  Fireflies retention; metadata-only ingest for client calls;
+  email provider posture file required for M3.2; calendar
+  integration deferred; action items are source material not
+  coaching notes; single encryption key for MVP with schema
+  shaped for a later swap. Eight first-principles constraints
+  locked in for all M3.x slices: no Fireflies meeting stored as
+  a coaching note; manual notes stay human-authored; AI summaries
+  are source material not HR conclusions; no sentiment / scoring
+  / risk labels; verified-email-only contractor mapping;
+  idempotent / paginated / observable sync; server-side-only API
+  keys; meeting intelligence in its own UI section. Schema sketches
+  for `meeting_records` and `meeting_participants` included.
+  Updated roadmap to v1.1.
 * **M3 reframe — Contractor Intelligence Dashboard:** the product
   thesis shifted from "AI shadow mode" to "aggregate Fireflies +
   pulse + lead notes into a contractor-centric workspace." The
