@@ -794,6 +794,230 @@ func TestRateLimit_LoginPerIP(t *testing.T) {
 	}
 }
 
+// ---- Redaction review queue (M2.1) ----
+
+// seedPendingRedactionRequest creates a coaching note (as the lead),
+// then submits a redaction request on it (also as the lead). Returns
+// the underlying note ID and the redaction-request ID so tests can
+// drive the queue end-to-end.
+func seedPendingRedactionRequest(t *testing.T, srv *httptest.Server, fx *fixture, justification string) (noteID, redReqID string) {
+	t.Helper()
+	createBody, _ := json.Marshal(map[string]any{
+		"subjectId": fx.contractorA.String(),
+		"body":      "queue-test note body — please review",
+		"kind":      "shared",
+	})
+	raw := doRequest(t, srv, "POST", "/api/coaching-notes", fx.lead1, createBody)
+	var note struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &note)
+	noteID = note.ID
+
+	rrBody, _ := json.Marshal(map[string]any{
+		"reasonCategory": "inaccurate",
+		"justification":  justification,
+	})
+	rrRaw := doRequest(t, srv, "POST", "/api/coaching-notes/"+noteID+"/redaction-requests", fx.lead1, rrBody)
+	var rr struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(rrRaw, &rr)
+	redReqID = rr.ID
+	return
+}
+
+func TestQueue_LeadCannotList(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	seedPendingRedactionRequest(t, srv, fx, "x")
+
+	resp := rawRequest(t, srv, "GET", "/api/redaction-queue", fx.lead1, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("lead /api/redaction-queue: got %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestQueue_PolicyOwnerCanList(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	_, redReqID := seedPendingRedactionRequest(t, srv, fx, "x")
+
+	body := doRequest(t, srv, "GET", "/api/redaction-queue", fx.policyOwner, nil)
+	var resp struct {
+		Pending []struct {
+			ID             string `json:"id"`
+			NoteID         string `json:"noteId"`
+			SubjectName    string `json:"subjectName"`
+			AuthorName     string `json:"authorName"`
+			RequesterName  string `json:"requesterName"`
+			ReasonCategory string `json:"reasonCategory"`
+			NoteCreatedAt  string `json:"noteCreatedAt"`
+			RequestedAt    string `json:"requestedAt"`
+			Body           string `json:"body"` // must NOT be present
+			Justification  string `json:"justification"`
+		} `json:"pending"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.Pending) == 0 {
+		t.Fatalf("queue empty for policy_owner; expected the seeded request")
+	}
+	var hit bool
+	for _, p := range resp.Pending {
+		if p.ID == redReqID {
+			hit = true
+			if p.SubjectName == "" || p.AuthorName == "" || p.RequesterName == "" {
+				t.Errorf("queue item missing display fields: %+v", p)
+			}
+			if p.Body != "" || p.Justification != "" {
+				t.Errorf("queue list MUST NOT include body or justification: %+v", p)
+			}
+		}
+	}
+	if !hit {
+		t.Errorf("seeded redaction request id %q not in queue", redReqID)
+	}
+}
+
+func TestQueue_LeadCannotReadDetail(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	_, redReqID := seedPendingRedactionRequest(t, srv, fx, "x")
+
+	resp := rawRequest(t, srv, "GET", "/api/redaction-queue/"+redReqID, fx.lead1, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("lead detail: got %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestQueue_PolicyOwnerCanReadDetail(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	const just = "SENSITIVE-JUSTIFICATION-TEXT"
+	_, redReqID := seedPendingRedactionRequest(t, srv, fx, just)
+
+	body := doRequest(t, srv, "GET", "/api/redaction-queue/"+redReqID, fx.policyOwner, nil)
+	var detail struct {
+		Item struct {
+			ID string `json:"id"`
+		} `json:"item"`
+		Body          string `json:"body"`
+		Justification string `json:"justification"`
+	}
+	if err := json.Unmarshal(body, &detail); err != nil {
+		t.Fatalf("decode detail: %v", err)
+	}
+	if detail.Item.ID != redReqID {
+		t.Errorf("detail.item.id: got %q, want %q", detail.Item.ID, redReqID)
+	}
+	if detail.Body == "" {
+		t.Error("detail.body should be populated for policy_owner audited read")
+	}
+	if detail.Justification != just {
+		t.Errorf("detail.justification: got %q, want %q", detail.Justification, just)
+	}
+}
+
+func TestQueue_Approve_TombstonesNote(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	_, redReqID := seedPendingRedactionRequest(t, srv, fx, "x")
+
+	// Approve.
+	doRequest(t, srv, "POST", "/api/redaction-queue/"+redReqID+"/approve", fx.policyOwner, []byte("{}"))
+
+	// Lead refreshes their timeline; the note should now be a tombstone.
+	tlBody := doRequest(t, srv, "GET", "/api/contractors/"+fx.contractorA.String()+"/timeline", fx.lead1, nil)
+	if !strings.Contains(string(tlBody), `"redacted":true`) {
+		t.Errorf("timeline missing redacted=true after approve: %s", tlBody)
+	}
+
+	// Queue should no longer include this request.
+	qb := doRequest(t, srv, "GET", "/api/redaction-queue", fx.policyOwner, nil)
+	if strings.Contains(string(qb), redReqID) {
+		t.Errorf("queue still surfacing approved request %q: %s", redReqID, qb)
+	}
+}
+
+func TestQueue_Reject_DropsFromQueue(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	_, redReqID := seedPendingRedactionRequest(t, srv, fx, "x")
+
+	doRequest(t, srv, "POST", "/api/redaction-queue/"+redReqID+"/reject", fx.policyOwner, []byte(`{"detail":"insufficient cause"}`))
+
+	// Queue empty.
+	qb := doRequest(t, srv, "GET", "/api/redaction-queue", fx.policyOwner, nil)
+	if strings.Contains(string(qb), redReqID) {
+		t.Errorf("queue still surfacing rejected request %q: %s", redReqID, qb)
+	}
+
+	// Lead's timeline: the note is unchanged (not redacted) and the
+	// pending banner is gone.
+	tlBody := doRequest(t, srv, "GET", "/api/contractors/"+fx.contractorA.String()+"/timeline", fx.lead1, nil)
+	if strings.Contains(string(tlBody), `"pendingRedaction"`) {
+		t.Errorf("timeline still showing pendingRedaction after rejection: %s", tlBody)
+	}
+}
+
+func TestQueue_DoubleResolveFails(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	_, redReqID := seedPendingRedactionRequest(t, srv, fx, "x")
+
+	// First reject succeeds.
+	doRequest(t, srv, "POST", "/api/redaction-queue/"+redReqID+"/reject", fx.policyOwner, []byte("{}"))
+
+	// Second resolve attempt (approve or reject) must 404.
+	r1 := rawRequest(t, srv, "POST", "/api/redaction-queue/"+redReqID+"/reject", fx.policyOwner, []byte("{}"))
+	r1.Body.Close()
+	if r1.StatusCode != http.StatusNotFound {
+		t.Errorf("double reject: got %d, want 404", r1.StatusCode)
+	}
+	r2 := rawRequest(t, srv, "POST", "/api/redaction-queue/"+redReqID+"/approve", fx.policyOwner, []byte("{}"))
+	r2.Body.Close()
+	if r2.StatusCode != http.StatusNotFound {
+		t.Errorf("approve after reject: got %d, want 404", r2.StatusCode)
+	}
+}
+
+// TestQueue_CSRFRequired confirms that the queue's state-changing
+// endpoints sit behind the same CSRF guard as every other write —
+// real session POSTs without X-CSRF-Token are refused.
+func TestQueue_CSRFRequired(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	_, redReqID := seedPendingRedactionRequest(t, srv, fx, "x")
+
+	pool := openPool(t)
+	defer pool.Close()
+	identityID := seedIdentityForPerson(t, pool, fx.policyOwner)
+	store := &auth.SessionStore{Pool: pool}
+	sess, rawCookie, err := store.Create(context.Background(),
+		fx.policyOwner, identityID, "test-ua", 1*time.Minute, 1*time.Minute)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+
+	// No CSRF token: 403.
+	r1 := sessionRequest(t, srv, "POST", "/api/redaction-queue/"+redReqID+"/approve", rawCookie, "", []byte("{}"))
+	r1.Body.Close()
+	if r1.StatusCode != http.StatusForbidden {
+		t.Errorf("approve no CSRF: got %d, want 403", r1.StatusCode)
+	}
+
+	// With CSRF token: 200.
+	r2 := sessionRequest(t, srv, "POST", "/api/redaction-queue/"+redReqID+"/approve", rawCookie, sess.CSRFToken, []byte("{}"))
+	r2.Body.Close()
+	if r2.StatusCode != http.StatusOK {
+		t.Errorf("approve with CSRF: got %d, want 200", r2.StatusCode)
+	}
+}
+
 // ---- Health endpoints (M2.0c) ----
 
 func TestHealthz_Returns200WithoutAuth(t *testing.T) {
@@ -1174,6 +1398,7 @@ type fixture struct {
 	contractorA uuid.UUID
 	contractorB uuid.UUID
 	contractorC uuid.UUID
+	policyOwner uuid.UUID
 }
 
 func newTestServer(t *testing.T) (*httptest.Server, *fixture) {
@@ -1237,6 +1462,7 @@ func seedFixture(t *testing.T, pool *pgxpool.Pool) *fixture {
 		contractorA: insertPersonAPI(t, migPool, "contractor", "A (API test)"),
 		contractorB: insertPersonAPI(t, migPool, "contractor", "B (API test)"),
 		contractorC: insertPersonAPI(t, migPool, "contractor", "C (API test)"),
+		policyOwner: insertPersonAPI(t, migPool, "policy_owner", "PO (API test)"),
 	}
 
 	// Relationships: L1 leads A and B; L2 leads C.

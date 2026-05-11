@@ -25,6 +25,16 @@ _Hardening since M1 acceptance:_
   client gets generic 500. `GET /healthz` (process alive) and
   `GET /readyz` (DB `SELECT 1`) are public, outside auth / CSRF /
   rate-limit. Logs format as logfmt in dev, JSON in `staging`/`prod`.
+* **M2.1 — redaction review queue:** first policy_owner surface.
+  `GET /api/redaction-queue` lists pending requests (metadata only,
+  no body, no justification). `GET /api/redaction-queue/{id}` is an
+  audited body+justification read. `POST .../approve` routes through
+  `coaching.RedactCoachingNote` with the request id so the note
+  tombstones and the resolution row land in one transaction.
+  `POST .../reject` writes a `rejected` resolution; note is
+  unchanged. Lead/contractor actors get uniform 404 — the queue is
+  invisible to them. UI branches on `/api/me` role: policy_owners
+  land directly on the queue view.
 
 
 This is a working v0.5 prototype, not a production system. It is safe
@@ -87,7 +97,8 @@ Not bugs. Not omissions. Decided.
   no consent UI for the subject. The current dashboard is lead-only.
 - **Multiple reviewers / quorum on redactions.** A single
   `policy_owner` role resolves a request. No second-reviewer
-  requirement, no escalation path.
+  requirement, no escalation path. _(M2.1 wired the queue; the
+  single-reviewer policy is unchanged.)_
 - **AI-drafted notes.** The design has "rule zero" (humans promote AI
   drafts; AI never writes to the record without an explicit promote
   step), but no AI integration is wired up.

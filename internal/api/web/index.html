@@ -47,6 +47,45 @@
     </div>
   </section>
 
+  <!-- Policy-owner queue. Shown only when /api/me reports
+       role=policy_owner. Lead users never see this surface.
+       The queue list deliberately omits note bodies and
+       justification text — those are decrypted only on the
+       audited detail panel below. -->
+  <main class="queue" id="queue-view" hidden>
+    <header class="queue__header">
+      <h1 class="queue__title">Redaction review</h1>
+      <p class="queue__copy">
+        Pending requests submitted by leads. Approve to tombstone the note
+        on the lead's timeline; reject to dismiss the request. Both
+        actions are audited.
+      </p>
+    </header>
+    <section class="queue__list" id="queue-list" aria-live="polite"></section>
+    <p class="queue__empty" id="queue-empty" hidden>No pending requests.</p>
+
+    <aside class="queue__detail" id="queue-detail" hidden>
+      <header class="queue__detail-header">
+        <h2 id="queue-detail-title">Review request</h2>
+        <button type="button" class="queue__detail-close" id="queue-detail-close">Close</button>
+      </header>
+      <dl class="queue__detail-meta" id="queue-detail-meta"></dl>
+      <section class="queue__detail-body" aria-label="Note body">
+        <h3>Note body</h3>
+        <p class="queue__detail-note" id="queue-detail-note"></p>
+      </section>
+      <section class="queue__detail-just" aria-label="Justification">
+        <h3>Justification</h3>
+        <p class="queue__detail-justification" id="queue-detail-justification"></p>
+      </section>
+      <div class="queue__detail-actions">
+        <button type="button" class="queue__reject" id="queue-reject">Reject request</button>
+        <button type="button" class="queue__approve" id="queue-approve">Approve &amp; redact</button>
+      </div>
+      <p class="queue__detail-error" id="queue-detail-error" hidden></p>
+    </aside>
+  </main>
+
   <main class="layout" id="layout" hidden>
     <aside class="sidebar" id="sidebar">
       <section class="sidebar__section">

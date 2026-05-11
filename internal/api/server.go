@@ -297,6 +297,14 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("POST /api/coaching-notes", s.handleCreateNote)
 	apiMux.HandleFunc("POST /api/coaching-notes/{id}/redaction-requests", s.handleRequestRedaction)
 
+	// Redaction review queue (M2.1). Role check lives inside each
+	// handler — lead/contractor actors get a uniform 404 so the queue
+	// can't be discovered by probing.
+	apiMux.HandleFunc("GET /api/redaction-queue", s.handleListRedactionQueue)
+	apiMux.HandleFunc("GET /api/redaction-queue/{requestId}", s.handleRedactionQueueDetail)
+	apiMux.HandleFunc("POST /api/redaction-queue/{requestId}/approve", s.handleApproveRedaction)
+	apiMux.HandleFunc("POST /api/redaction-queue/{requestId}/reject", s.handleRejectRedaction)
+
 	apiChain := s.auth.RequireSession(s.devAuthOn)(
 		s.auth.RequireCSRFForWrites(
 			s.writeLimiter.RateLimitByActor(apiMux)))

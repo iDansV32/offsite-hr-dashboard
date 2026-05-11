@@ -115,3 +115,46 @@ type requestRedactionResponse struct {
 func formatTime(t time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }
+
+// ---- Redaction review queue (M2.1) ----
+
+// redactionQueueItem is one entry in the policy-owner queue list. The
+// list version does NOT include the note body or the justification —
+// the detail endpoint is the audited path to either.
+type redactionQueueItem struct {
+	ID             string `json:"id"`
+	NoteID         string `json:"noteId"`
+	NoteCreatedAt  string `json:"noteCreatedAt"`
+	NoteKind       string `json:"noteKind"`
+	AuthorName     string `json:"authorName"`
+	SubjectName    string `json:"subjectName"`
+	RequesterName  string `json:"requesterName"`
+	RequestedAt    string `json:"requestedAt"`
+	ReasonCategory string `json:"reasonCategory"`
+}
+
+type redactionQueueResponse struct {
+	Pending []redactionQueueItem `json:"pending"`
+}
+
+// redactionQueueDetailResponse adds the decrypted body and (optional)
+// decrypted justification on top of the list-level metadata. Only
+// served to policy_owner actors via the audited detail endpoint.
+type redactionQueueDetailResponse struct {
+	Item          redactionQueueItem `json:"item"`
+	Body          string             `json:"body"`
+	Justification string             `json:"justification,omitempty"`
+}
+
+// approveOrRejectRequest is the JSON body for both
+// /approve and /reject. detail is optional — when present it lands on
+// the audit row + the resolution row's detail column.
+type approveOrRejectRequest struct {
+	Detail string `json:"detail,omitempty"`
+}
+
+// approveOrRejectResponse confirms the outcome. The UI uses this to
+// refresh the queue (the resolved item should disappear).
+type approveOrRejectResponse struct {
+	Outcome string `json:"outcome"` // "approved" or "rejected"
+}

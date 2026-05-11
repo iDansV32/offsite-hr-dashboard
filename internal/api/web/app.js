@@ -547,16 +547,146 @@ async function submitActor() {
     return;
   }
   closeActorModal();
-  // The submit might have happened from the sign-in view OR from the
-  // topbar "Switch actor" affordance. In both cases the right next
-  // step is rendering the dashboard for the (possibly new) actor.
-  renderDashboardView();
+  // Reset any sticky state from a previous actor, then route by role.
   state.currentContractorId = null;
   state.currentContractor = null;
-  await loadContractors();
+  await routeByRole();
+}
+
+// routeByRole picks the right top-level view for the now-bound actor.
+// Called from both init() (first load) and submitActor() (actor swap).
+async function routeByRole() {
+  if (state.actor && state.actor.role === 'policy_owner') {
+    renderQueueView();
+    await loadQueue();
+  } else {
+    renderDashboardView();
+    await loadContractors();
+  }
 }
 
 // --- Init ------------------------------------------------------------
+
+// --- Redaction review queue (policy_owner) ----------------------
+
+const queueState = {
+  pending: [],
+  currentDetail: null, // the full detail response when a request is open
+};
+
+function renderQueueView() {
+  $('#signin-view').hidden = true;
+  $('#layout').hidden = true;
+  $('#queue-view').hidden = false;
+  $('#actor-selector').hidden = false;
+}
+
+async function loadQueue() {
+  try {
+    const resp = await api('GET', '/api/redaction-queue');
+    queueState.pending = resp.pending || [];
+  } catch (err) {
+    queueState.pending = [];
+    console.error('loadQueue failed:', err);
+  }
+  renderQueueList();
+}
+
+function renderQueueList() {
+  const list = $('#queue-list');
+  list.innerHTML = '';
+  if (queueState.pending.length === 0) {
+    $('#queue-empty').hidden = false;
+    return;
+  }
+  $('#queue-empty').hidden = true;
+  for (const item of queueState.pending) {
+    const node = el('article', {
+      className: 'queue-item',
+      onclick: () => openQueueDetail(item.id),
+    },
+      el('div', { className: 'queue-item__line1' },
+        el('span', { className: 'queue-item__subject' }, item.subjectName),
+        el('span', { className: 'queue-item__sep' }, '·'),
+        el('span', {}, `${item.noteKind} note by ${item.authorName}`),
+      ),
+      el('span', { className: 'queue-item__category' }, item.reasonCategory.replace(/_/g, ' ')),
+      el('div', { className: 'queue-item__line2' },
+        `Requested by ${item.requesterName} `,
+        el('span', { className: 'queue-item__time' }, formatDate(item.requestedAt)),
+      ),
+    );
+    list.appendChild(node);
+  }
+}
+
+async function openQueueDetail(requestId) {
+  $('#queue-detail-error').hidden = true;
+  try {
+    const resp = await api('GET', `/api/redaction-queue/${requestId}`);
+    queueState.currentDetail = resp;
+    renderQueueDetail();
+  } catch (err) {
+    console.error('openQueueDetail failed:', err);
+    showQueueDetailError(err.message || 'Could not load this request.');
+  }
+}
+
+function renderQueueDetail() {
+  const d = queueState.currentDetail;
+  if (!d) { $('#queue-detail').hidden = true; return; }
+  $('#queue-detail').hidden = false;
+  const meta = $('#queue-detail-meta');
+  meta.innerHTML = '';
+  const rows = [
+    ['Subject', d.item.subjectName],
+    ['Note', `${d.item.noteKind} · written by ${d.item.authorName} on ${formatDate(d.item.noteCreatedAt)}`],
+    ['Requested by', `${d.item.requesterName} on ${formatDate(d.item.requestedAt)}`],
+    ['Category', d.item.reasonCategory.replace(/_/g, ' ')],
+  ];
+  for (const [label, value] of rows) {
+    meta.appendChild(el('dt', {}, label));
+    meta.appendChild(el('dd', {}, value));
+  }
+  $('#queue-detail-note').textContent = d.body || '';
+  $('#queue-detail-justification').textContent = d.justification || '';
+}
+
+function closeQueueDetail() {
+  queueState.currentDetail = null;
+  $('#queue-detail').hidden = true;
+  $('#queue-detail-error').hidden = true;
+}
+
+function showQueueDetailError(msg) {
+  const errEl = $('#queue-detail-error');
+  errEl.hidden = false;
+  errEl.textContent = msg;
+}
+
+async function approveCurrent() {
+  if (!queueState.currentDetail) return;
+  const id = queueState.currentDetail.item.id;
+  try {
+    await api('POST', `/api/redaction-queue/${id}/approve`, {});
+    closeQueueDetail();
+    await loadQueue();
+  } catch (err) {
+    showQueueDetailError(err.message || 'Could not approve.');
+  }
+}
+
+async function rejectCurrent() {
+  if (!queueState.currentDetail) return;
+  const id = queueState.currentDetail.item.id;
+  try {
+    await api('POST', `/api/redaction-queue/${id}/reject`, {});
+    closeQueueDetail();
+    await loadQueue();
+  } catch (err) {
+    showQueueDetailError(err.message || 'Could not reject.');
+  }
+}
 
 async function init() {
   // Static handlers — these refer to elements that always exist in
@@ -580,6 +710,12 @@ async function init() {
     list.hidden = expanded;
   });
 
+  // Queue handlers (policy_owner). Wired unconditionally — the
+  // queue view itself stays hidden unless the actor has the role.
+  $('#queue-detail-close').addEventListener('click', closeQueueDetail);
+  $('#queue-approve').addEventListener('click', approveCurrent);
+  $('#queue-reject').addEventListener('click', rejectCurrent);
+
   // Auth info has to load before we hit /api/me — the latter may
   // attach the dev header, and the sign-in view's affordances depend
   // on the flags either way.
@@ -593,12 +729,11 @@ async function init() {
   }
 
   const ok = await loadActor();
-  if (ok) {
-    renderDashboardView();
-    await loadContractors();
-  } else {
+  if (!ok) {
     renderSignInView();
+    return;
   }
+  await routeByRole();
 }
 
 document.addEventListener('DOMContentLoaded', init);

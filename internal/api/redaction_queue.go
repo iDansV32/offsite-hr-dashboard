@@ -1,0 +1,237 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+
+	"github.com/google/uuid"
+
+	"offsite.com/hr-dashboard/internal/coaching"
+)
+
+// handleListRedactionQueue serves the policy-owner queue view.
+// Lead actors and any other role get a uniform 404 — same shape as
+// every other access denial, so the queue can't be discovered by
+// probing.
+//
+// No per-record audit on the list itself: each entry is metadata
+// (no body, no justification, no decryption). Per-record audit lives
+// on the detail and approve/reject paths.
+func (s *Server) handleListRedactionQueue(w http.ResponseWriter, r *http.Request) {
+	actor, _ := actorFromContext(r.Context())
+	if actor.Role != "policy_owner" {
+		writeNotFound(w)
+		return
+	}
+
+	pending, err := coaching.ListPendingForReview(r.Context(), s.pool, actor.PersonID)
+	if err != nil {
+		writeServerError(w, err)
+		return
+	}
+
+	items := make([]redactionQueueItem, 0, len(pending))
+	for _, p := range pending {
+		items = append(items, redactionQueueItem{
+			ID:              p.RequestID.String(),
+			NoteID:          p.TimelineEntryID.String(),
+			NoteCreatedAt:   formatTime(p.NoteCreatedAt),
+			NoteKind:        p.NoteKind,
+			AuthorName:      p.AuthorName,
+			SubjectName:     p.SubjectName,
+			RequesterName:   p.RequesterName,
+			RequestedAt:     formatTime(p.RequestedAt),
+			ReasonCategory:  p.ReasonCategory,
+		})
+	}
+	writeJSON(w, http.StatusOK, redactionQueueResponse{Pending: items})
+}
+
+// handleRedactionQueueDetail serves the audited read of one queue
+// item: decrypted note body + decrypted justification + envelope. A
+// single audit row lands per call (record_type=coaching_note,
+// purpose=note_redact).
+func (s *Server) handleRedactionQueueDetail(w http.ResponseWriter, r *http.Request) {
+	actor, _ := actorFromContext(r.Context())
+	if actor.Role != "policy_owner" {
+		writeNotFound(w)
+		return
+	}
+
+	requestID, err := uuid.Parse(r.PathValue("requestId"))
+	if err != nil {
+		writeNotFound(w)
+		return
+	}
+
+	res, err := coaching.ReadForRedactionReview(r.Context(), s.pool, coaching.ReadForReviewRequest{
+		ActorID:            actor.PersonID,
+		RequestID:          uuid.New(),
+		RedactionRequestID: requestID,
+		EncryptionKey:      s.encryptionKey,
+	})
+	if err != nil {
+		if errors.Is(err, coaching.ErrUniformNotFound) {
+			writeNotFound(w)
+			return
+		}
+		writeServerError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, redactionQueueDetailResponse{
+		Item: redactionQueueItem{
+			ID:             res.RequestID.String(),
+			NoteID:         res.TimelineEntryID.String(),
+			NoteCreatedAt:  formatTime(res.NoteCreatedAt),
+			NoteKind:       res.NoteKind,
+			AuthorName:     res.AuthorName,
+			SubjectName:    res.SubjectName,
+			RequesterName:  res.RequesterName,
+			RequestedAt:    formatTime(res.RequestedAt),
+			ReasonCategory: res.ReasonCategory,
+		},
+		Body:          res.Body,
+		Justification: res.Justification,
+	})
+}
+
+// handleApproveRedaction approves a queue item: routes through
+// coaching.RedactCoachingNote with the redaction_request_id set, so
+// the note tombstones AND the resolution row lands in the same
+// transaction. The note's subject is discovered server-side by the
+// decider.
+func (s *Server) handleApproveRedaction(w http.ResponseWriter, r *http.Request) {
+	actor, _ := actorFromContext(r.Context())
+	if actor.Role != "policy_owner" {
+		writeNotFound(w)
+		return
+	}
+
+	redReqID, err := uuid.Parse(r.PathValue("requestId"))
+	if err != nil {
+		writeNotFound(w)
+		return
+	}
+
+	// Body is optional; "detail" lands on both the audit row and the
+	// resolution row's detail column. Helpful for non-trivial reviews.
+	var req approveOrRejectRequest
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+
+	// We need the underlying timeline_entry_id to pass to
+	// RedactCoachingNote. Resolve it via a quick lookup using the
+	// policy_owner-purpose SELECT on redaction_requests.
+	entryID, err := s.resolvePendingNoteID(r.Context(), actor.PersonID, redReqID)
+	if err != nil {
+		// Either not pending or not visible — both shapes 404.
+		writeNotFound(w)
+		return
+	}
+
+	res, err := coaching.RedactCoachingNote(r.Context(), s.pool, coaching.RedactRequest{
+		ActorID:            actor.PersonID,
+		RecordID:           entryID,
+		RequestID:          uuid.New(),
+		Reason:             req.Detail,
+		RedactionRequestID: redReqID,
+	})
+	if err != nil {
+		if errors.Is(err, coaching.ErrUniformNotFound) {
+			writeNotFound(w)
+			return
+		}
+		writeServerError(w, err)
+		return
+	}
+	_ = res
+	writeJSON(w, http.StatusOK, approveOrRejectResponse{
+		Outcome: "approved",
+	})
+}
+
+// handleRejectRedaction rejects a queue item: writes a resolution row
+// with outcome='rejected'. The underlying note is unchanged; the
+// queue stops surfacing it because the request is no longer pending.
+func (s *Server) handleRejectRedaction(w http.ResponseWriter, r *http.Request) {
+	actor, _ := actorFromContext(r.Context())
+	if actor.Role != "policy_owner" {
+		writeNotFound(w)
+		return
+	}
+
+	redReqID, err := uuid.Parse(r.PathValue("requestId"))
+	if err != nil {
+		writeNotFound(w)
+		return
+	}
+
+	var req approveOrRejectRequest
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+
+	res, err := coaching.RejectRedactionRequest(r.Context(), s.pool, coaching.RejectRedactionRequestParams{
+		ActorID:            actor.PersonID,
+		RequestID:          uuid.New(),
+		RedactionRequestID: redReqID,
+		Detail:             req.Detail,
+	})
+	if err != nil {
+		if errors.Is(err, coaching.ErrUniformNotFound) {
+			writeNotFound(w)
+			return
+		}
+		writeServerError(w, err)
+		return
+	}
+	_ = res
+	writeJSON(w, http.StatusOK, approveOrRejectResponse{
+		Outcome: "rejected",
+	})
+}
+
+// resolvePendingNoteID fetches the timeline_entry_id behind a pending
+// redaction request, using the policy_owner SELECT policy with
+// purpose=note_redact. Returns ErrUniformNotFound semantically (via
+// pgx.ErrNoRows) when not pending or not visible.
+func (s *Server) resolvePendingNoteID(ctx context.Context, actorID, redReqID uuid.UUID) (uuid.UUID, error) {
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	defer conn.Release()
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, kv := range []struct{ name, value string }{
+		{"app.actor_id", actorID.String()},
+		{"app.purpose", "note_redact"},
+		{"app.request_id", uuid.New().String()},
+	} {
+		if _, err := tx.Exec(ctx, "SELECT set_config($1, $2, true)", kv.name, kv.value); err != nil {
+			return uuid.Nil, err
+		}
+	}
+	var entryID uuid.UUID
+	err = tx.QueryRow(ctx, `
+		SELECT rr.timeline_entry_id
+		FROM redaction_requests rr
+		LEFT JOIN redaction_request_resolutions rrr ON rrr.request_id = rr.id
+		JOIN timeline_entries te ON te.id = rr.timeline_entry_id
+		WHERE rr.id = $1
+		  AND rrr.id IS NULL
+		  AND rr.redacted_at IS NULL
+		  AND te.redacted_at IS NULL`, redReqID,
+	).Scan(&entryID)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return entryID, nil
+}

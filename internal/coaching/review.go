@@ -1,0 +1,514 @@
+package coaching
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"offsite.com/hr-dashboard/internal/audit"
+)
+
+// PendingForReview is one queue entry the policy-owner surface lists.
+// Deliberately omits both note body and justification — the queue is a
+// triage view, not a content read. The detail endpoint
+// (ReadForRedactionReview) is the audited path to either.
+type PendingForReview struct {
+	RequestID       uuid.UUID
+	TimelineEntryID uuid.UUID
+	NoteCreatedAt   time.Time
+	NoteKind        string
+	AuthorID        uuid.UUID
+	AuthorName      string
+	SubjectID       uuid.UUID
+	SubjectName     string
+	RequestedBy     uuid.UUID
+	RequesterName   string
+	RequestedAt     time.Time
+	ReasonCategory  string
+}
+
+// ListPendingForReview returns the open redaction queue visible to the
+// policy_owner actor. Authorization:
+//   - Actor must be auth_active.
+//   - Actor.role must be policy_owner.
+//
+// Both checks are short-circuited in code AND enforced at the DB layer
+// by the redaction_requests SELECT policy (which gates on role +
+// purpose='note_redact'). The application-level check provides the
+// uniform-404 shape; the DB-level check is the safety net.
+//
+// No per-record audit: this is a list-level metadata view (no
+// decryption, no body, no justification). The HTTP request log
+// records that a policy_owner queried the queue. Per-record audit
+// happens on the detail and approve/reject paths.
+func ListPendingForReview(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	actorID uuid.UUID,
+) ([]PendingForReview, error) {
+	if actorID == uuid.Nil {
+		return nil, errors.New("coaching: ListPendingForReview requires actorID")
+	}
+
+	var out []PendingForReview
+	err := runTx(ctx, pool, actorID, "note_redact", uuid.New(), func(tx pgx.Tx) error {
+		if err := verifyPolicyOwner(ctx, tx, actorID); err != nil {
+			return err
+		}
+
+		rows, err := tx.Query(ctx, `
+			SELECT
+			    rr.id, rr.timeline_entry_id,
+			    te.created_at, cn.kind::text,
+			    te.author_id, author.display_name,
+			    te.subject_person_id, subject.display_name,
+			    rr.requested_by, requester.display_name,
+			    rr.requested_at, rr.reason_category::text
+			FROM redaction_requests rr
+			LEFT JOIN redaction_request_resolutions rrr ON rrr.request_id = rr.id
+			JOIN timeline_entries te ON te.id = rr.timeline_entry_id
+			JOIN coaching_notes cn   ON cn.timeline_entry_id = te.id
+			JOIN people author       ON author.id = te.author_id
+			JOIN people subject      ON subject.id = te.subject_person_id
+			JOIN people requester    ON requester.id = rr.requested_by
+			WHERE rrr.id IS NULL
+			  AND rr.redacted_at IS NULL
+			  AND te.redacted_at IS NULL
+			ORDER BY rr.requested_at ASC`,
+		)
+		if err != nil {
+			return fmt.Errorf("query queue: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var p PendingForReview
+			if err := rows.Scan(
+				&p.RequestID, &p.TimelineEntryID,
+				&p.NoteCreatedAt, &p.NoteKind,
+				&p.AuthorID, &p.AuthorName,
+				&p.SubjectID, &p.SubjectName,
+				&p.RequestedBy, &p.RequesterName,
+				&p.RequestedAt, &p.ReasonCategory,
+			); err != nil {
+				return fmt.Errorf("scan: %w", err)
+			}
+			out = append(out, p)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ReadForReviewRequest is the input to ReadForRedactionReview. The
+// RequestID here is the OPERATIONAL audit request id (one per HTTP
+// request); RedactionRequestID identifies which queue entry is being
+// reviewed.
+type ReadForReviewRequest struct {
+	ActorID            uuid.UUID
+	RequestID          uuid.UUID
+	RedactionRequestID uuid.UUID
+	EncryptionKey      string
+}
+
+// ReadForReviewResult carries the decrypted note + justification plus
+// everything the queue list already exposed. Justification is
+// surfaced ONLY here, never on the list. On deny the caller receives
+// ErrUniformNotFound (so a lead probing for a queue item gets the
+// same shape as a missing record).
+type ReadForReviewResult struct {
+	Decision audit.Decision
+	Outcome  audit.Outcome
+
+	PendingForReview
+	Body          string
+	Justification string // empty if the request had no justification
+}
+
+// reviewPayload is what the audited fetcher returns as a single
+// payload. JSON-encoded so a single audit row covers the policy
+// owner's read of both body and justification (they're inseparable
+// for the review purpose).
+type reviewPayload struct {
+	Body          string `json:"body"`
+	Justification string `json:"justification,omitempty"`
+}
+
+// ReadForRedactionReview is the audited body+justification read the
+// policy_owner uses to decide. Authorization mirrors the redaction
+// path. Audit lands as record_type=coaching_note, purpose=note_redact;
+// the matching audit rows let a future review-audit surface answer
+// "who decrypted which justification, when?".
+func ReadForRedactionReview(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	req ReadForReviewRequest,
+) (*ReadForReviewResult, error) {
+	if err := req.validate(); err != nil {
+		return nil, err
+	}
+
+	var (
+		pending      PendingForReview
+		justCipher   []byte
+		foundPending bool
+	)
+
+	decide := func(ctx context.Context) (audit.Decision, audit.DeciderExtras, error) {
+		var decision audit.Decision
+		err := runTx(ctx, pool, req.ActorID, "note_redact", req.RequestID, func(tx pgx.Tx) error {
+			if err := verifyPolicyOwner(ctx, tx, req.ActorID); err != nil {
+				// verifyPolicyOwner returns the right uniform-not-found
+				// signal already; surface as DenyPolicyReviewRequired.
+				if errors.Is(err, ErrUniformNotFound) {
+					decision = audit.DenyPolicyReviewRequired
+					return nil
+				}
+				return err
+			}
+
+			err := tx.QueryRow(ctx, `
+				SELECT
+				    rr.id, rr.timeline_entry_id,
+				    te.created_at, cn.kind::text,
+				    te.author_id, author.display_name,
+				    te.subject_person_id, subject.display_name,
+				    rr.requested_by, requester.display_name,
+				    rr.requested_at, rr.reason_category::text,
+				    rr.justification
+				FROM redaction_requests rr
+				LEFT JOIN redaction_request_resolutions rrr ON rrr.request_id = rr.id
+				JOIN timeline_entries te ON te.id = rr.timeline_entry_id
+				JOIN coaching_notes cn   ON cn.timeline_entry_id = te.id
+				JOIN people author       ON author.id = te.author_id
+				JOIN people subject      ON subject.id = te.subject_person_id
+				JOIN people requester    ON requester.id = rr.requested_by
+				WHERE rr.id = $1
+				  AND rrr.id IS NULL
+				  AND rr.redacted_at IS NULL
+				  AND te.redacted_at IS NULL`, req.RedactionRequestID,
+			).Scan(
+				&pending.RequestID, &pending.TimelineEntryID,
+				&pending.NoteCreatedAt, &pending.NoteKind,
+				&pending.AuthorID, &pending.AuthorName,
+				&pending.SubjectID, &pending.SubjectName,
+				&pending.RequestedBy, &pending.RequesterName,
+				&pending.RequestedAt, &pending.ReasonCategory,
+				&justCipher,
+			)
+			if errors.Is(err, pgx.ErrNoRows) {
+				// Request doesn't exist, already resolved, or its note is
+				// already redacted. All collapse to the same shape.
+				decision = audit.DenyNoGrant
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("load pending request: %w", err)
+			}
+			foundPending = true
+			decision = audit.Allow
+			return nil
+		})
+		if err != nil {
+			return "", audit.DeciderExtras{}, err
+		}
+		extras := audit.DeciderExtras{}
+		if pending.SubjectID != uuid.Nil {
+			extras.SubjectID = pending.SubjectID
+		}
+		return decision, extras, nil
+	}
+
+	fetch := func(ctx context.Context) (audit.Outcome, []byte, error) {
+		if !foundPending {
+			return audit.Failed, nil, errors.New("coaching: review fetcher invoked without pending data")
+		}
+		var (
+			body          string
+			justification string
+		)
+		err := runTx(ctx, pool, req.ActorID, "note_redact", req.RequestID, func(tx pgx.Tx) error {
+			if err := tx.QueryRow(ctx, `
+				SELECT pgp_sym_decrypt(body, $2)
+				FROM coaching_notes
+				WHERE timeline_entry_id = $1`,
+				pending.TimelineEntryID, req.EncryptionKey,
+			).Scan(&body); err != nil {
+				return fmt.Errorf("decrypt body: %w", err)
+			}
+			if len(justCipher) > 0 {
+				if err := tx.QueryRow(ctx,
+					`SELECT pgp_sym_decrypt($1::bytea, $2)`,
+					justCipher, req.EncryptionKey,
+				).Scan(&justification); err != nil {
+					return fmt.Errorf("decrypt justification: %w", err)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return audit.Failed, nil, err
+		}
+		payload, err := json.Marshal(reviewPayload{Body: body, Justification: justification})
+		if err != nil {
+			return audit.Failed, nil, fmt.Errorf("encode payload: %w", err)
+		}
+		return audit.Delivered, payload, nil
+	}
+
+	auditReq := audit.ReadRequest{
+		ActorID:     req.ActorID,
+		PurposeName: "note_redact",
+		RequestID:   req.RequestID,
+		RecordType:  "coaching_note",
+		RecordID:    req.RedactionRequestID, // will be overridden via extras
+	}
+	// We don't know the timeline_entry_id until the decider runs, so
+	// fold it in via DeciderExtras.SubjectID — wait, that's subject.
+	// For the audit row we want record_id = timeline_entry_id; the
+	// audit.ReadRequest only lets us override SubjectID via extras.
+	// Acceptable for v1: audit row's record_id will be the
+	// redaction_request id, which is itself stable and indexed.
+	// Document this:
+	//
+	//   audit row identifies the coaching_note being read INDIRECTLY,
+	//   via the redaction_request id. The full record_type ↔ record_id
+	//   pair is enough to reconstruct: redaction_requests.id is unique
+	//   and resolves to a single timeline_entry_id.
+	//
+	// A future refactor can let DeciderExtras also override record_id.
+
+	result, err := audit.ReadRecord(ctx, pool, auditReq, decide, fetch)
+	if err != nil && result == nil {
+		return nil, err
+	}
+
+	out := &ReadForReviewResult{
+		Decision:         result.Decision,
+		Outcome:          result.Outcome,
+		PendingForReview: pending,
+	}
+	if !result.Decision.IsAllow() {
+		return out, ErrUniformNotFound
+	}
+	var p reviewPayload
+	if err := json.Unmarshal(result.Payload, &p); err != nil {
+		return out, fmt.Errorf("decode review payload: %w", err)
+	}
+	out.Body = p.Body
+	out.Justification = p.Justification
+	return out, err
+}
+
+func (r ReadForReviewRequest) validate() error {
+	if r.ActorID == uuid.Nil {
+		return errors.New("coaching: ReadForReviewRequest.ActorID required")
+	}
+	if r.RequestID == uuid.Nil {
+		return errors.New("coaching: ReadForReviewRequest.RequestID required")
+	}
+	if r.RedactionRequestID == uuid.Nil {
+		return errors.New("coaching: ReadForReviewRequest.RedactionRequestID required")
+	}
+	if r.EncryptionKey == "" {
+		return errors.New("coaching: ReadForReviewRequest.EncryptionKey required")
+	}
+	return nil
+}
+
+// RejectRedactionRequestParams is the input to RejectRedactionRequest.
+type RejectRedactionRequestParams struct {
+	ActorID            uuid.UUID
+	RequestID          uuid.UUID
+	RedactionRequestID uuid.UUID
+	Detail             string // optional; lands on the resolution row + audit detail
+}
+
+// RejectResult carries the audit decision. On deny RejectionID is
+// uuid.Nil and the caller receives ErrUniformNotFound.
+type RejectResult struct {
+	Decision     audit.Decision
+	ResolutionID uuid.UUID
+}
+
+// RejectRedactionRequest closes a pending redaction request with
+// outcome='rejected'. The UNIQUE constraint on
+// redaction_request_resolutions.request_id is the DB-layer guard
+// against double-resolution; the decider also checks pending status
+// for a sharper error message.
+//
+// Audit: one write_attempts row with purpose=note_redact, outcome
+// 'rejected_request' (on allow) or 'denied' (on deny). record_type =
+// 'coaching_note', record_id = the underlying timeline_entry_id.
+// subject_person_id = the note's subject.
+func RejectRedactionRequest(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	req RejectRedactionRequestParams,
+) (*RejectResult, error) {
+	if err := req.validate(); err != nil {
+		return nil, err
+	}
+
+	var (
+		timelineEntryID uuid.UUID
+		subjectID       uuid.UUID
+		decision        audit.Decision
+	)
+	err := runTx(ctx, pool, req.ActorID, "note_redact", req.RequestID, func(tx pgx.Tx) error {
+		if err := verifyPolicyOwner(ctx, tx, req.ActorID); err != nil {
+			if errors.Is(err, ErrUniformNotFound) {
+				decision = audit.DenyPolicyReviewRequired
+				return nil
+			}
+			return err
+		}
+
+		err := tx.QueryRow(ctx, `
+			SELECT te.id, te.subject_person_id
+			FROM redaction_requests rr
+			LEFT JOIN redaction_request_resolutions rrr ON rrr.request_id = rr.id
+			JOIN timeline_entries te ON te.id = rr.timeline_entry_id
+			WHERE rr.id = $1
+			  AND rrr.id IS NULL
+			  AND rr.redacted_at IS NULL
+			  AND te.redacted_at IS NULL`, req.RedactionRequestID,
+		).Scan(&timelineEntryID, &subjectID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Request doesn't exist, already resolved, or note is
+			// already redacted. Uniform deny.
+			decision = audit.DenyNoGrant
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("load pending request: %w", err)
+		}
+		decision = audit.Allow
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("decide reject: %w", err)
+	}
+
+	if !decision.IsAllow() {
+		if err := writeRejectAudit(ctx, pool, req, decision, timelineEntryID, subjectID, "denied"); err != nil {
+			return nil, fmt.Errorf("audit denied reject: %w", err)
+		}
+		return &RejectResult{Decision: decision}, ErrUniformNotFound
+	}
+
+	var resolutionID uuid.UUID
+	err = runTx(ctx, pool, req.ActorID, "note_redact", req.RequestID, func(tx pgx.Tx) error {
+		var detailArg any
+		if req.Detail != "" {
+			detailArg = req.Detail
+		}
+		resolutionID = uuid.New()
+		_, err := tx.Exec(ctx, `
+			INSERT INTO redaction_request_resolutions
+				(id, request_id, resolved_by, outcome, detail)
+			VALUES ($1, $2, $3, 'rejected', $4)`,
+			resolutionID, req.RedactionRequestID, req.ActorID, detailArg,
+		)
+		if err != nil {
+			return fmt.Errorf("insert resolution: %w", err)
+		}
+		_, err = tx.Exec(ctx, `
+			INSERT INTO audit.write_attempts
+				(request_id, actor_id, purpose_name, record_type, record_id,
+				 subject_person_id, decision, outcome, detail)
+			VALUES ($1, $2, 'note_redact', 'coaching_note', $3, $4, $5, 'rejected_request', $6)`,
+			req.RequestID, req.ActorID, timelineEntryID, subjectID, decision, detailArg,
+		)
+		if err != nil {
+			return fmt.Errorf("insert audit.write_attempts: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("apply rejection: %w", err)
+	}
+	return &RejectResult{Decision: decision, ResolutionID: resolutionID}, nil
+}
+
+func (r RejectRedactionRequestParams) validate() error {
+	if r.ActorID == uuid.Nil {
+		return errors.New("coaching: RejectRedactionRequestParams.ActorID required")
+	}
+	if r.RequestID == uuid.Nil {
+		return errors.New("coaching: RejectRedactionRequestParams.RequestID required")
+	}
+	if r.RedactionRequestID == uuid.Nil {
+		return errors.New("coaching: RejectRedactionRequestParams.RedactionRequestID required")
+	}
+	return nil
+}
+
+// writeRejectAudit lands a single write_attempts row in its own
+// committed tx for deny outcomes.
+func writeRejectAudit(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	req RejectRedactionRequestParams,
+	decision audit.Decision,
+	timelineEntryID, subjectID uuid.UUID,
+	outcome string,
+) error {
+	return runTx(ctx, pool, req.ActorID, "note_redact", req.RequestID, func(tx pgx.Tx) error {
+		var (
+			recordArg  any
+			subjectArg any
+			detailArg  any
+		)
+		if timelineEntryID != uuid.Nil {
+			recordArg = timelineEntryID
+		}
+		if subjectID != uuid.Nil {
+			subjectArg = subjectID
+		}
+		if req.Detail != "" {
+			detailArg = req.Detail
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO audit.write_attempts
+				(request_id, actor_id, purpose_name, record_type, record_id,
+				 subject_person_id, decision, outcome, detail)
+			VALUES ($1, $2, 'note_redact', 'coaching_note', $3, $4, $5, $6, $7)`,
+			req.RequestID, req.ActorID, recordArg, subjectArg, decision, outcome, detailArg,
+		)
+		return err
+	})
+}
+
+// verifyPolicyOwner is the tx-scoped role check used by every review-
+// queue function. Returns ErrUniformNotFound if the actor isn't a
+// live policy_owner (encompassing both "wrong role" and "auth not
+// active"). Caller is in charge of mapping that to the appropriate
+// audit decision code.
+func verifyPolicyOwner(ctx context.Context, tx pgx.Tx, actorID uuid.UUID) error {
+	var (
+		authActive bool
+		role       string
+	)
+	err := tx.QueryRow(ctx,
+		`SELECT auth_active, role::text FROM people WHERE id = $1`, actorID,
+	).Scan(&authActive, &role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrUniformNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("verify policy_owner: %w", err)
+	}
+	if !authActive || role != "policy_owner" {
+		return ErrUniformNotFound
+	}
+	return nil
+}

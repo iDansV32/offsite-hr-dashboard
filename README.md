@@ -185,6 +185,34 @@ Health probes:
 Both are public, outside auth / CSRF / rate-limit. Neither returns
 configuration in its body.
 
+### Redaction review queue (M2.1)
+
+The first `policy_owner`-facing surface. When a lead submits a
+redaction request, the request sits pending until a policy owner
+resolves it. Routes:
+
+| route | who | what |
+|---|---|---|
+| `GET /api/redaction-queue` | policy_owner | List pending requests. Metadata only — no note body, no justification. |
+| `GET /api/redaction-queue/{requestId}` | policy_owner | Audited detail read: decrypted note body + decrypted justification + envelope. One `audit.read_*` pair per call. |
+| `POST /api/redaction-queue/{requestId}/approve` | policy_owner | Routes through `coaching.RedactCoachingNote` with the request id; tombstones the note AND writes the resolution row atomically. |
+| `POST /api/redaction-queue/{requestId}/reject` | policy_owner | Inserts a `rejected` resolution. Note is unchanged. |
+
+Authorization is enforced in two layers: the application-level role
+check returns the **uniform 404** that lead/contractor probes get,
+and the DB-level RLS policies on `redaction_requests` /
+`timeline_entries` / `coaching_notes` gate everything by
+`role='policy_owner' AND purpose='note_redact'`. Either layer alone
+would block; both running together is defence-in-depth.
+
+The list view is deliberately body-blind. Decrypted note bodies and
+justifications surface only via the detail endpoint, which is an
+explicit audited read — not a free join in the queue query.
+
+UI: when `/api/me` reports `role='policy_owner'`, the lead dashboard
+is hidden and the queue view is shown instead. Lead users never see
+the queue chrome.
+
 Startup invariants enforced by `api.NewServer` (M2.0a):
 
 Universal:
