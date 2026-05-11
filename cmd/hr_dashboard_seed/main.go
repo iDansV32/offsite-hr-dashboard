@@ -153,16 +153,20 @@ func run() error {
 		return err
 	}
 
-	// One note about contractor B before we revoke their consent.
+	// Seed a single note for Tomás before revoking consent — this row
+	// stays in the DB but, after the next statement, the lead can't
+	// read it. Consent revocation invalidates reads of pre-revocation
+	// data (the deny_consent_missing rule from Doc 3 / step 5), so the
+	// v0.5 lead timeline for Tomás returns zero visible notes after
+	// this seed completes. The composer is paused via the canWrite
+	// flag too. The row exists for completeness (it's there if a
+	// future policy-review surface ever needs to see it) but the lead
+	// UI does not surface it.
 	if _, err := writeNote(ctx, appPool, encKey, contractorBUUID,
 		"Initial sync with Tomás. He's ramping on the new account playbook.",
 		"shared", uuid.Nil); err != nil {
 		return err
 	}
-	// Revoke B's manual_coaching_note consent so the composer for B
-	// shows the blocked state. Note already exists and stays visible;
-	// future writes are denied. (Per step 7.1 amendment, the read
-	// path treats revoked consent as deny_consent_missing too.)
 	if _, err := migPool.Exec(ctx, `
 		UPDATE consents SET revoked_at = NOW()
 		WHERE person_id = $1 AND purpose_name = 'manual_coaching_note'`,
@@ -304,8 +308,9 @@ func printSummary() {
 	fmt.Println("    · a redacted tombstone")
 	fmt.Println("    · a note with a pending redaction request")
 	fmt.Println()
-	fmt.Println("  Tomás has one note + revoked manual_coaching_note consent")
-	fmt.Println("  (composer should be blocked).")
+	fmt.Println("  Tomás has a seeded note in the DB, but revoked")
+	fmt.Println("  manual_coaching_note consent means the v0.5 lead timeline")
+	fmt.Println("  returns no visible notes and the composer is paused.")
 	fmt.Println()
 	fmt.Println("  Renata has no notes (past stewardship, demo only).")
 	fmt.Println("=========================================================")
