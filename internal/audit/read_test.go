@@ -133,11 +133,13 @@ func TestReadRecord_FetcherFailedOutcomeRecorded(t *testing.T) {
 	}
 }
 
-// TestTerminalDeliveryUniqueInvariant: the unique index on
-// read_delivery_results.request_id enforces "at most one terminal delivery
-// per authorized request" at the DB layer. Attempting a second delivery
-// for the same request_id must fail with a unique violation.
-func TestTerminalDeliveryUniqueInvariant(t *testing.T) {
+// TestAuthzRequestIDUniqueInvariant: each request has exactly one
+// authorization decision. Two ReadRecord calls with the same request_id
+// must fail at the second authz write, before the second delivery is
+// ever attempted. (This used to test delivery uniqueness; after migration
+// 004 added UNIQUE on authz.request_id, the violation fires here first.
+// Delivery uniqueness is covered by TestDeliveryUniquePerAuthz below.)
+func TestAuthzRequestIDUniqueInvariant(t *testing.T) {
 	h := testharness.New(t)
 	ctx := context.Background()
 
@@ -168,6 +170,98 @@ func TestTerminalDeliveryUniqueInvariant(t *testing.T) {
 	}
 	if !isUniqueViolation(err) {
 		t.Fatalf("expected unique violation, got: %v", err)
+	}
+}
+
+// TestDeliveryUniquePerAuthz: with a valid authorization row in place,
+// attempting to insert a second delivery for the same request_id must fail
+// with a unique violation. Tests the delivery-side invariant directly,
+// bypassing the audit package (which can't naturally produce this race).
+func TestDeliveryUniquePerAuthz(t *testing.T) {
+	h := testharness.New(t)
+	ctx := context.Background()
+
+	actor := insertActor(ctx, t, h.Migration)
+	req := audit.ReadRequest{
+		ActorID:     actor,
+		PurposeName: "timeline_view",
+		RequestID:   uuid.New(),
+		RecordType:  "coaching_note",
+		RecordID:    uuid.New(),
+	}
+
+	// One full pass through the audit package: authz + delivery committed.
+	if _, err := audit.ReadRecord(ctx, h.App, req,
+		func(ctx context.Context) (audit.Decision, error) { return audit.Allow, nil },
+		func(ctx context.Context) (audit.Outcome, []byte, error) { return audit.Delivered, nil, nil },
+	); err != nil {
+		t.Fatalf("seed read: %v", err)
+	}
+
+	// Manually attempt a second delivery insert against the same authz.
+	insertDeliveryDirect(ctx, t, h.App, req, audit.Delivered, isUniqueViolation,
+		"expected unique violation on second delivery")
+}
+
+// TestDeliveryRequiresAuthz: a delivery row whose request_id does not
+// reference an existing authorization row must fail the FK from migration
+// 004. Prevents delivery-before-authorization at write time.
+func TestDeliveryRequiresAuthz(t *testing.T) {
+	h := testharness.New(t)
+	ctx := context.Background()
+
+	actor := insertActor(ctx, t, h.Migration)
+	req := audit.ReadRequest{
+		ActorID:     actor,
+		PurposeName: "timeline_view",
+		RequestID:   uuid.New(), // no authz row will ever exist for this
+		RecordType:  "coaching_note",
+		RecordID:    uuid.New(),
+	}
+
+	insertDeliveryDirect(ctx, t, h.App, req, audit.Delivered, isFKViolation,
+		"expected FK violation on delivery without authz")
+}
+
+// TestEmptyOutcome_RecordsFailedAndReturnsError: when the fetcher returns
+// the zero Outcome with no error, the audit row must still land (recorded
+// as failed) AND the caller must receive ErrEmptyOutcome so they know the
+// fetcher contract was violated.
+func TestEmptyOutcome_RecordsFailedAndReturnsError(t *testing.T) {
+	h := testharness.New(t)
+	ctx := context.Background()
+
+	actor := insertActor(ctx, t, h.Migration)
+	req := audit.ReadRequest{
+		ActorID:     actor,
+		PurposeName: "timeline_view",
+		RequestID:   uuid.New(),
+		RecordType:  "coaching_note",
+		RecordID:    uuid.New(),
+	}
+
+	res, err := audit.ReadRecord(ctx, h.App, req,
+		func(ctx context.Context) (audit.Decision, error) { return audit.Allow, nil },
+		func(ctx context.Context) (audit.Outcome, []byte, error) {
+			return "", nil, nil // empty outcome, no error
+		},
+	)
+	if !errors.Is(err, audit.ErrEmptyOutcome) {
+		t.Errorf("err: got %v, want ErrEmptyOutcome", err)
+	}
+	if res == nil || res.Outcome != audit.Failed {
+		t.Errorf("outcome: got %v, want failed", res)
+	}
+
+	var outcome string
+	if qerr := h.Migration.QueryRow(ctx,
+		"SELECT outcome::text FROM audit.read_delivery_results WHERE request_id = $1",
+		req.RequestID,
+	).Scan(&outcome); qerr != nil {
+		t.Fatalf("query delivery outcome: %v", qerr)
+	}
+	if outcome != "failed" {
+		t.Errorf("recorded outcome: got %q, want failed", outcome)
 	}
 }
 
@@ -358,9 +452,60 @@ func assertAuthzAndDelivery(ctx context.Context, t *testing.T, pool *pgxpool.Poo
 	}
 }
 
-func isUniqueViolation(err error) bool   { return pgState(err) == "23505" }
-func isRLSViolation(err error) bool      { return pgState(err) == "42501" }
-func isPermissionError(err error) bool   { return pgState(err) == "42501" }
+func isUniqueViolation(err error) bool { return pgState(err) == "23505" }
+func isFKViolation(err error) bool     { return pgState(err) == "23503" }
+func isRLSViolation(err error) bool    { return pgState(err) == "42501" }
+func isPermissionError(err error) bool { return pgState(err) == "42501" }
+
+// insertDeliveryDirect bypasses the audit package to write a delivery row
+// directly via the app role, with the correct context vars bound. Used to
+// isolate delivery-side constraints (uniqueness, FK) that the audit package
+// would not naturally exercise.
+func insertDeliveryDirect(
+	ctx context.Context,
+	t *testing.T,
+	pool *pgxpool.Pool,
+	req audit.ReadRequest,
+	outcome audit.Outcome,
+	wantErrCheck func(error) bool,
+	wantMsg string,
+) {
+	t.Helper()
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	defer conn.Release()
+
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	for _, kv := range []struct{ name, value string }{
+		{"app.actor_id", req.ActorID.String()},
+		{"app.purpose", req.PurposeName},
+		{"app.request_id", req.RequestID.String()},
+	} {
+		if _, err := tx.Exec(ctx, "SELECT set_config($1, $2, true)", kv.name, kv.value); err != nil {
+			t.Fatalf("set %s: %v", kv.name, err)
+		}
+	}
+
+	_, err = tx.Exec(ctx, `
+		INSERT INTO audit.read_delivery_results
+			(request_id, actor_id, purpose_name, outcome)
+		VALUES ($1, $2, $3, $4)`,
+		req.RequestID, req.ActorID, req.PurposeName, outcome)
+
+	if err == nil {
+		t.Fatalf("%s, got nil", wantMsg)
+	}
+	if !wantErrCheck(err) {
+		t.Fatalf("%s, got: %v", wantMsg, err)
+	}
+}
 
 func pgState(err error) string {
 	var pgErr *pgconn.PgError

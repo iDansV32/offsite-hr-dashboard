@@ -27,6 +27,7 @@ package audit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -34,6 +35,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// ErrEmptyOutcome is returned (joined with any fetcher error) when a Fetcher
+// returns the zero Outcome value. The audit row is still written as Failed —
+// the invariant "every allow has exactly one delivery event" holds — but the
+// caller is told that the fetcher's contract was violated and the recorded
+// outcome may not reflect reality.
+var ErrEmptyOutcome = errors.New("audit: fetcher returned empty outcome; recorded as failed")
 
 // Decision is one of the canonical decision codes from
 // docs/hr-dashboard-access-control-fixture-matrix.md §"Audit Decision
@@ -147,8 +155,13 @@ func ReadRecord(
 	}
 
 	outcome, payload, fetchErr := fetch(ctx)
+	var emptyOutcomeErr error
 	if outcome == "" {
+		// Coerce to Failed so the invariant "every allow has exactly one
+		// delivery event" holds, AND surface the contract violation to the
+		// caller so they don't silently lose information about the read.
 		outcome = Failed
+		emptyOutcomeErr = ErrEmptyOutcome
 	}
 
 	if err := writeDelivery(ctx, pool, req, outcome); err != nil {
@@ -157,7 +170,7 @@ func ReadRecord(
 
 	res.Outcome = outcome
 	res.Payload = payload
-	return res, fetchErr
+	return res, errors.Join(fetchErr, emptyOutcomeErr)
 }
 
 func (r ReadRequest) validate() error {
