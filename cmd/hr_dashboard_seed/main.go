@@ -1,0 +1,312 @@
+// hr_dashboard_seed inserts deterministic local-dev fixture data so the
+// lead UI has something realistic to render without manual psql.
+//
+// Safety:
+//   * Refuses to run when HR_ENV is "production" or "prod".
+//   * Requires DATABASE_URL, APP_DATABASE_URL, HR_COACHING_NOTE_KEY.
+//   * Idempotent: detects an existing seeded lead by deterministic UUID
+//     and exits without changes if already applied.
+//
+// Service-layer paths are used wherever they exist (note writes,
+// corrections, redaction requests, redactions), so seed data respects
+// the same RLS, encryption, grant, and audit invariants as production
+// writes. Personnel rows (people, relationships, consents) are inserted
+// directly via the migration role because no service layer for those
+// exists yet.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"offsite.com/hr-dashboard/internal/coaching"
+)
+
+// Deterministic UUIDs. The "5eed" prefix makes seed data easy to spot
+// in the database — a real UUID is overwhelmingly unlikely to start
+// this way.
+var (
+	leadUUID         = uuid.MustParse("5eed1ead-0000-0000-0000-000000000001")
+	contractorAUUID  = uuid.MustParse("5eedc011-0000-0000-0000-00000000000a")
+	contractorBUUID  = uuid.MustParse("5eedc011-0000-0000-0000-00000000000b")
+	contractorCUUID  = uuid.MustParse("5eedc011-0000-0000-0000-00000000000c") // past stewardship
+	policyOwnerUUID  = uuid.MustParse("5eed0900-0000-0000-0000-000000000001")
+)
+
+func main() {
+	if err := run(); err != nil {
+		log.Fatalf("seed failed: %v", err)
+	}
+}
+
+func run() error {
+	switch os.Getenv("HR_ENV") {
+	case "production", "prod":
+		return errors.New("refusing to seed in HR_ENV=production/prod")
+	}
+
+	ctx := context.Background()
+
+	migURL := os.Getenv("DATABASE_URL")
+	appURL := os.Getenv("APP_DATABASE_URL")
+	encKey := os.Getenv("HR_COACHING_NOTE_KEY")
+	if migURL == "" || appURL == "" {
+		return errors.New("DATABASE_URL and APP_DATABASE_URL are required")
+	}
+	if encKey == "" {
+		return errors.New("HR_COACHING_NOTE_KEY is required")
+	}
+
+	migPool, err := pgxpool.New(ctx, migURL)
+	if err != nil {
+		return fmt.Errorf("connect migration pool: %w", err)
+	}
+	defer migPool.Close()
+
+	appPool, err := pgxpool.New(ctx, appURL)
+	if err != nil {
+		return fmt.Errorf("connect app pool: %w", err)
+	}
+	defer appPool.Close()
+
+	// Idempotency: if the lead row exists already, skip everything.
+	var leadExists bool
+	if err := migPool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM people WHERE id = $1)`, leadUUID,
+	).Scan(&leadExists); err != nil {
+		return fmt.Errorf("check existing seed: %w", err)
+	}
+	if leadExists {
+		fmt.Println("seed: already applied, skipping")
+		printSummary()
+		return nil
+	}
+
+	fmt.Println("seed: applying...")
+
+	if err := insertPersonnel(ctx, migPool); err != nil {
+		return err
+	}
+	if err := insertRelationships(ctx, migPool); err != nil {
+		return err
+	}
+	if err := insertConsents(ctx, migPool); err != nil {
+		return err
+	}
+
+	// Notes about contractor A — the main demo surface. Order matters
+	// because we'll create a correction referencing one of these.
+	if _, err := writeNote(ctx, appPool, encKey, contractorAUUID,
+		"Strong 1:1 this week — clear on the new accountability rubric. Following up on the dashboard concerns from Q2.",
+		"shared", uuid.Nil); err != nil {
+		return err
+	}
+	if _, err := writeNote(ctx, appPool, encKey, contractorAUUID,
+		"Heads-up only: I'm watching how she handles the partner escalation. Not a concern yet, just noting it.",
+		"private", uuid.Nil); err != nil {
+		return err
+	}
+	noteWithCorrection, err := writeNote(ctx, appPool, encKey, contractorAUUID,
+		"Pairing call today went well. She walked through the renewal pipeline confidently.",
+		"shared", uuid.Nil)
+	if err != nil {
+		return err
+	}
+	if _, err := writeNote(ctx, appPool, encKey, contractorAUUID,
+		"Correction: the pairing call was about churn analysis, not renewals — I mis-stated the topic.",
+		"shared", noteWithCorrection.RecordID); err != nil {
+		return err
+	}
+
+	// A note that will become a redacted tombstone.
+	noteToRedact, err := writeNote(ctx, appPool, encKey, contractorAUUID,
+		"This entry contains content that shouldn't be on the record. Will request redaction.",
+		"shared", uuid.Nil)
+	if err != nil {
+		return err
+	}
+	// Request + resolve via the policy owner.
+	requested, err := requestRedaction(ctx, appPool, encKey, noteToRedact.RecordID, "inaccurate", "demo: inaccurate content")
+	if err != nil {
+		return err
+	}
+	if err := resolveRedaction(ctx, appPool, noteToRedact.RecordID, requested.RedactionRequestID); err != nil {
+		return err
+	}
+
+	// A note with a still-pending redaction request — UI should show
+	// the "redaction requested · pending" banner.
+	notePending, err := writeNote(ctx, appPool, encKey, contractorAUUID,
+		"This one will sit with a pending redaction request so the UI shows the pending banner.",
+		"shared", uuid.Nil)
+	if err != nil {
+		return err
+	}
+	if _, err := requestRedaction(ctx, appPool, encKey, notePending.RecordID,
+		"subject_request", "demo: pending request for UI"); err != nil {
+		return err
+	}
+
+	// One note about contractor B before we revoke their consent.
+	if _, err := writeNote(ctx, appPool, encKey, contractorBUUID,
+		"Initial sync with Tomás. He's ramping on the new account playbook.",
+		"shared", uuid.Nil); err != nil {
+		return err
+	}
+	// Revoke B's manual_coaching_note consent so the composer for B
+	// shows the blocked state. Note already exists and stays visible;
+	// future writes are denied. (Per step 7.1 amendment, the read
+	// path treats revoked consent as deny_consent_missing too.)
+	if _, err := migPool.Exec(ctx, `
+		UPDATE consents SET revoked_at = NOW()
+		WHERE person_id = $1 AND purpose_name = 'manual_coaching_note'`,
+		contractorBUUID,
+	); err != nil {
+		return fmt.Errorf("revoke B consent: %w", err)
+	}
+
+	printSummary()
+	return nil
+}
+
+// ---- inserts ----
+
+func insertPersonnel(ctx context.Context, pool *pgxpool.Pool) error {
+	stmts := []struct {
+		id   uuid.UUID
+		role string
+		name string
+	}{
+		{leadUUID, "lead", "Lola Reyes"},
+		{contractorAUUID, "contractor", "Aurora Sato"},
+		{contractorBUUID, "contractor", "Tomás Albright"},
+		{contractorCUUID, "contractor", "Renata Pell"},
+		{policyOwnerUUID, "policy_owner", "Policy Review"},
+	}
+	for _, p := range stmts {
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO people (id, role, display_name, identity_source)
+			VALUES ($1, $2, $3, 'magic_link')`, p.id, p.role, p.name); err != nil {
+			return fmt.Errorf("insert person %s: %w", p.name, err)
+		}
+	}
+	return nil
+}
+
+func insertRelationships(ctx context.Context, pool *pgxpool.Pool) error {
+	// Active for A and B; past for C (ended 30 days ago, started 200
+	// days ago).
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO relationships (contractor_id, lead_id, started_at)
+		VALUES ($1, $2, NOW() - INTERVAL '60 days')`, contractorAUUID, leadUUID); err != nil {
+		return fmt.Errorf("rel A: %w", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO relationships (contractor_id, lead_id, started_at)
+		VALUES ($1, $2, NOW() - INTERVAL '14 days')`, contractorBUUID, leadUUID); err != nil {
+		return fmt.Errorf("rel B: %w", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO relationships (contractor_id, lead_id, started_at, ended_at)
+		VALUES ($1, $2, NOW() - INTERVAL '200 days', NOW() - INTERVAL '30 days')`,
+		contractorCUUID, leadUUID); err != nil {
+		return fmt.Errorf("rel C: %w", err)
+	}
+	return nil
+}
+
+func insertConsents(ctx context.Context, pool *pgxpool.Pool) error {
+	// Active manual_coaching_note consent for A, B, C.
+	for _, p := range []uuid.UUID{contractorAUUID, contractorBUUID, contractorCUUID} {
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO consents (person_id, source, purpose_name)
+			VALUES ($1, 'direct', 'manual_coaching_note')`, p); err != nil {
+			return fmt.Errorf("consent: %w", err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO consents (person_id, source, purpose_name)
+			VALUES ($1, 'direct', 'timeline_view')`, p); err != nil {
+			return fmt.Errorf("consent timeline_view: %w", err)
+		}
+	}
+	return nil
+}
+
+// ---- service-layer paths (notes + redaction requests + redactions) ----
+
+func writeNote(ctx context.Context, pool *pgxpool.Pool, key string, subjectID uuid.UUID, body, kind string, correctsID uuid.UUID) (*coaching.WriteResult, error) {
+	res, err := coaching.WriteManualCoachingNote(ctx, pool, coaching.WriteRequest{
+		ActorID:       leadUUID,
+		SubjectID:     subjectID,
+		RequestID:     uuid.New(),
+		Body:          body,
+		Kind:          kind,
+		CorrectsID:    correctsID,
+		EncryptionKey: key,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("write note: %w", err)
+	}
+	return res, nil
+}
+
+func requestRedaction(ctx context.Context, pool *pgxpool.Pool, key string, recordID uuid.UUID, category, justification string) (*coaching.RequestRedactionResult, error) {
+	res, err := coaching.RequestRedaction(ctx, pool, coaching.RequestRedactionRequest{
+		ActorID:        leadUUID,
+		RecordID:       recordID,
+		RequestID:      uuid.New(),
+		ReasonCategory: category,
+		Justification:  justification,
+		EncryptionKey:  key,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("request redaction: %w", err)
+	}
+	return res, nil
+}
+
+func resolveRedaction(ctx context.Context, pool *pgxpool.Pool, recordID, requestID uuid.UUID) error {
+	if _, err := coaching.RedactCoachingNote(ctx, pool, coaching.RedactRequest{
+		ActorID:            policyOwnerUUID,
+		RecordID:           recordID,
+		RequestID:          uuid.New(),
+		Reason:             "demo: resolution via seed",
+		RedactionRequestID: requestID,
+	}); err != nil {
+		return fmt.Errorf("redact: %w", err)
+	}
+	return nil
+}
+
+func printSummary() {
+	fmt.Println()
+	fmt.Println("=========================================================")
+	fmt.Println("  HR Coaching Dashboard — local-dev seed applied")
+	fmt.Println("=========================================================")
+	fmt.Println()
+	fmt.Printf("  Lead UUID:        %s\n", leadUUID)
+	fmt.Println("  (Paste this into the dev actor selector in the UI.)")
+	fmt.Println()
+	fmt.Println("  Lead name:        Lola Reyes")
+	fmt.Println("  Active crew:      Aurora Sato, Tomás Albright")
+	fmt.Println("  Past stewardship: Renata Pell")
+	fmt.Println()
+	fmt.Println("  Aurora's record contains:")
+	fmt.Println("    · shared notes")
+	fmt.Println("    · a restricted note")
+	fmt.Println("    · a correction entry")
+	fmt.Println("    · a redacted tombstone")
+	fmt.Println("    · a note with a pending redaction request")
+	fmt.Println()
+	fmt.Println("  Tomás has one note + revoked manual_coaching_note consent")
+	fmt.Println("  (composer should be blocked).")
+	fmt.Println()
+	fmt.Println("  Renata has no notes (past stewardship, demo only).")
+	fmt.Println("=========================================================")
+}
