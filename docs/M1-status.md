@@ -79,6 +79,22 @@ _Hardening since M1 acceptance:_
 Logged at acceptance time and held here so future-me sees them before
 declaring a slice "done for real."
 
+### From M2.3 acceptance (2026-05-11)
+
+1. **Source redaction UI for policy_owner.** `coaching.RedactSource`
+   exists and is fully audited (service-layer + DB-level UPDATE
+   policy), but no product surface exposes it. Needed before real
+   use — source content can be independently pulled from a note
+   today via SQL only, and the same "protected content without a
+   clean human removal path" gap that motivated the M2.1 redaction
+   queue applies here.
+2. **Link-open hardening.** `/api/sources/{id}/open` already sets
+   `Cache-Control: no-store` + `Referrer-Policy: no-referrer` on
+   the 302. Future hardening could insert an interstitial page so
+   external navigation is explicit (visible "you are about to
+   leave" surface) and the referrer cannot leak under quirky
+   browser implementations.
+
 ### From M2.1 acceptance (2026-05-11)
 
 1. **Audit target refinement.** _(M2.2b addressed: `audit.DeciderExtras`
