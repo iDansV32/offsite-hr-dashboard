@@ -93,12 +93,23 @@ type ReadRequest struct {
 	Justification string    // optional; populated for break-glass purposes
 }
 
+// DeciderExtras carries metadata a Decider discovers while computing the
+// decision and that should land on the audit row. Fields are optional;
+// non-zero values override the corresponding fields on the ReadRequest
+// before audit rows are written. Lets a decider that has to look the
+// record up to decide (e.g., to read its subject) propagate that into
+// audit without the caller having to know the subject up front.
+type DeciderExtras struct {
+	SubjectID uuid.UUID // overrides ReadRequest.SubjectID when non-nil
+}
+
 type (
-	// Decider returns the authorization outcome for a read request. Errors
-	// from Decider are propagated to the caller; no audit row is written
-	// when the decider itself fails (the request is treated as never having
-	// reached the audit boundary).
-	Decider func(ctx context.Context) (Decision, error)
+	// Decider returns the authorization outcome for a read request plus
+	// any extras to fold into the audit row. Errors from Decider are
+	// propagated to the caller; no audit row is written when the decider
+	// itself fails (the request is treated as never having reached the
+	// audit boundary).
+	Decider func(ctx context.Context) (Decision, DeciderExtras, error)
 
 	// Fetcher performs the actual retrieval and returns the terminal
 	// outcome plus the payload bytes. It is invoked only when the decider
@@ -139,9 +150,14 @@ func ReadRecord(
 		return nil, err
 	}
 
-	decision, err := decide(ctx)
+	decision, extras, err := decide(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("audit: decide: %w", err)
+	}
+
+	// Fold decider-discovered metadata into the request before audit lands.
+	if extras.SubjectID != uuid.Nil {
+		req.SubjectID = extras.SubjectID
 	}
 
 	if err := writeAuthorization(ctx, pool, req, decision); err != nil {

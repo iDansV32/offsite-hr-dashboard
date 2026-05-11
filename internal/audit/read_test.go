@@ -30,7 +30,7 @@ func TestReadRecord_AllowDelivered(t *testing.T) {
 	}
 
 	res, err := audit.ReadRecord(ctx, h.App, req,
-		func(ctx context.Context) (audit.Decision, error) { return audit.Allow, nil },
+		func(ctx context.Context) (audit.Decision, audit.DeciderExtras, error) { return audit.Allow, audit.DeciderExtras{}, nil },
 		func(ctx context.Context) (audit.Outcome, []byte, error) {
 			return audit.Delivered, []byte("payload"), nil
 		},
@@ -68,7 +68,7 @@ func TestReadRecord_DenyNoDelivery(t *testing.T) {
 
 	fetcherCalled := false
 	res, err := audit.ReadRecord(ctx, h.App, req,
-		func(ctx context.Context) (audit.Decision, error) { return audit.DenyNoGrant, nil },
+		func(ctx context.Context) (audit.Decision, audit.DeciderExtras, error) { return audit.DenyNoGrant, audit.DeciderExtras{}, nil },
 		func(ctx context.Context) (audit.Outcome, []byte, error) {
 			fetcherCalled = true
 			return audit.Delivered, nil, nil
@@ -109,7 +109,7 @@ func TestReadRecord_FetcherFailedOutcomeRecorded(t *testing.T) {
 
 	fetchErr := errors.New("fetcher exploded")
 	res, err := audit.ReadRecord(ctx, h.App, req,
-		func(ctx context.Context) (audit.Decision, error) { return audit.Allow, nil },
+		func(ctx context.Context) (audit.Decision, audit.DeciderExtras, error) { return audit.Allow, audit.DeciderExtras{}, nil },
 		func(ctx context.Context) (audit.Outcome, []byte, error) {
 			return audit.Failed, nil, fetchErr
 		},
@@ -153,7 +153,7 @@ func TestAuthzRequestIDUniqueInvariant(t *testing.T) {
 	}
 
 	_, err := audit.ReadRecord(ctx, h.App, req,
-		func(ctx context.Context) (audit.Decision, error) { return audit.Allow, nil },
+		func(ctx context.Context) (audit.Decision, audit.DeciderExtras, error) { return audit.Allow, audit.DeciderExtras{}, nil },
 		func(ctx context.Context) (audit.Outcome, []byte, error) { return audit.Delivered, nil, nil },
 	)
 	if err != nil {
@@ -162,7 +162,7 @@ func TestAuthzRequestIDUniqueInvariant(t *testing.T) {
 
 	// Second call with the same request_id must fail when writing delivery.
 	_, err = audit.ReadRecord(ctx, h.App, req,
-		func(ctx context.Context) (audit.Decision, error) { return audit.Allow, nil },
+		func(ctx context.Context) (audit.Decision, audit.DeciderExtras, error) { return audit.Allow, audit.DeciderExtras{}, nil },
 		func(ctx context.Context) (audit.Outcome, []byte, error) { return audit.Delivered, nil, nil },
 	)
 	if err == nil {
@@ -192,7 +192,7 @@ func TestDeliveryUniquePerAuthz(t *testing.T) {
 
 	// One full pass through the audit package: authz + delivery committed.
 	if _, err := audit.ReadRecord(ctx, h.App, req,
-		func(ctx context.Context) (audit.Decision, error) { return audit.Allow, nil },
+		func(ctx context.Context) (audit.Decision, audit.DeciderExtras, error) { return audit.Allow, audit.DeciderExtras{}, nil },
 		func(ctx context.Context) (audit.Outcome, []byte, error) { return audit.Delivered, nil, nil },
 	); err != nil {
 		t.Fatalf("seed read: %v", err)
@@ -241,7 +241,7 @@ func TestEmptyOutcome_RecordsFailedAndReturnsError(t *testing.T) {
 	}
 
 	res, err := audit.ReadRecord(ctx, h.App, req,
-		func(ctx context.Context) (audit.Decision, error) { return audit.Allow, nil },
+		func(ctx context.Context) (audit.Decision, audit.DeciderExtras, error) { return audit.Allow, audit.DeciderExtras{}, nil },
 		func(ctx context.Context) (audit.Outcome, []byte, error) {
 			return "", nil, nil // empty outcome, no error
 		},
@@ -366,7 +366,7 @@ func TestAuditAppendOnly_UpdateForbidden(t *testing.T) {
 		RecordID:    uuid.New(),
 	}
 	if _, err := audit.ReadRecord(ctx, h.App, req,
-		func(ctx context.Context) (audit.Decision, error) { return audit.Allow, nil },
+		func(ctx context.Context) (audit.Decision, audit.DeciderExtras, error) { return audit.Allow, audit.DeciderExtras{}, nil },
 		func(ctx context.Context) (audit.Outcome, []byte, error) { return audit.Delivered, nil, nil },
 	); err != nil {
 		t.Fatalf("seed read: %v", err)

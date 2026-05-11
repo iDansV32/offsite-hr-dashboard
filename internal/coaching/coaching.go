@@ -1,9 +1,15 @@
 // Package coaching implements the manual coaching note read and write
 // paths for M1. Every read flows through audit.ReadRecord; the write path
-// audits to audit.write_attempts and creates envelope + payload + grant
-// in a single transaction. Note bodies are encrypted at rest via pgcrypto;
-// the symmetric key is supplied at query time as a parameter so it never
-// appears in pg_stat_statements or OTel span attributes.
+// commits the data and the write-attempt audit row in a single transaction
+// so a coaching note cannot exist without its matching audit row. Note
+// bodies are encrypted at rest via pgcrypto; the symmetric key is supplied
+// at query time as a parameter so it never appears in pg_stat_statements
+// or OTel span attributes.
+//
+// All actor context (app.actor_id, app.purpose, app.request_id) is bound
+// via transaction-scoped set_config calls inside explicit transactions.
+// Session-scoped settings are deliberately avoided so pooled connections
+// cannot leak one operation's context into another.
 package coaching
 
 import (
@@ -21,20 +27,20 @@ import (
 // ErrUniformNotFound is returned by both Write and Read when the operation
 // is denied for any reason. The caller surfaces a uniform 404-style
 // response; the true reason is recorded in the audit log, not in the
-// caller-visible error. This is the response-shape rule from Doc 1 and
-// the fixture matrix: callers must not be able to distinguish "no grant"
-// from "subject doesn't exist."
+// caller-visible error. Response-shape rule from Doc 1 and the fixture
+// matrix: callers cannot distinguish "no grant" from "subject doesn't
+// exist."
 var ErrUniformNotFound = errors.New("coaching: uniform_not_found")
 
 // WriteRequest is the input to WriteManualCoachingNote.
 type WriteRequest struct {
-	ActorID        uuid.UUID
-	SubjectID      uuid.UUID
-	RequestID      uuid.UUID
-	Body           string
-	Kind           string    // "shared" or "private"
-	CorrectsID     uuid.UUID // optional; uuid.Nil for a fresh note
-	EncryptionKey  string    // pgcrypto symmetric key; required
+	ActorID       uuid.UUID
+	SubjectID     uuid.UUID
+	RequestID     uuid.UUID
+	Body          string
+	Kind          string    // "shared" or "private"
+	CorrectsID    uuid.UUID // optional; uuid.Nil for a fresh note
+	EncryptionKey string    // pgcrypto symmetric key; required
 }
 
 // WriteResult carries the created record's ID and the audit decision. On
@@ -44,18 +50,18 @@ type WriteResult struct {
 	Decision audit.Decision
 }
 
-// WriteManualCoachingNote creates a coaching note (or a correction) and
-// the matching visibility grant, with consent + relationship + grant
-// pre-checks gated through audit.write_attempts.
+// WriteManualCoachingNote creates a coaching note (or a correction) with
+// the matching visibility grant, gated by consent + relationship + auth
+// checks and audited to audit.write_attempts.
 //
-// On any deny decision, the write is skipped, an audit row is recorded
-// with decision + outcome='denied', and ErrUniformNotFound is returned so
-// the caller can produce a uniform external response.
-//
-// On allow, the envelope, payload, and the author's visibility grant are
-// inserted in a single transaction. If that transaction fails, an audit
-// row is recorded with outcome='create_failed' and the failure is
-// returned to the caller.
+// Behavior summary:
+//   - decideWrite opens a tx, sets tx-scoped context, runs the pre-checks.
+//   - On deny: a single audit row commits in its own tx; the caller
+//     receives ErrUniformNotFound and a Decision describing why.
+//   - On allow: a single tx commits the timeline_entry, coaching_note,
+//     visibility_grant, AND the audit row with outcome='created'. If
+//     any of those inserts fails (RLS, constraint, etc.), the whole tx
+//     rolls back — no orphaned data without audit.
 func WriteManualCoachingNote(
 	ctx context.Context,
 	pool *pgxpool.Pool,
@@ -71,24 +77,16 @@ func WriteManualCoachingNote(
 	}
 
 	if !decision.IsAllow() {
-		if auditErr := recordWriteAttempt(ctx, pool, req, decision, "denied", uuid.Nil); auditErr != nil {
+		if auditErr := recordDeniedWrite(ctx, pool, req, decision); auditErr != nil {
 			return nil, fmt.Errorf("coaching: audit denied write: %w", auditErr)
 		}
 		return &WriteResult{Decision: decision}, ErrUniformNotFound
 	}
 
-	recordID, applyErr := applyWrite(ctx, pool, req)
-	if applyErr != nil {
-		if auditErr := recordWriteAttempt(ctx, pool, req, decision, "create_failed", uuid.Nil); auditErr != nil {
-			return nil, fmt.Errorf("coaching: audit failed write (apply: %v): %w", applyErr, auditErr)
-		}
-		return &WriteResult{Decision: decision}, fmt.Errorf("coaching: apply write: %w", applyErr)
+	recordID, err := applyAuditedWrite(ctx, pool, req, decision)
+	if err != nil {
+		return nil, fmt.Errorf("coaching: apply audited write: %w", err)
 	}
-
-	if auditErr := recordWriteAttempt(ctx, pool, req, decision, "created", recordID); auditErr != nil {
-		return &WriteResult{Decision: decision, RecordID: recordID}, fmt.Errorf("coaching: audit created write: %w", auditErr)
-	}
-
 	return &WriteResult{Decision: decision, RecordID: recordID}, nil
 }
 
@@ -114,149 +112,204 @@ func (r WriteRequest) validate() error {
 	return nil
 }
 
-// decideWrite implements the manual_coaching_note decision logic. Checks
-// in order: actor auth_active, current lead relationship to subject,
-// subject's consent for manual_coaching_note. Each check that fails maps
-// to a specific deny code from Doc 3.
+// decideWrite implements the manual_coaching_note decision logic inside
+// a read-only transaction with tx-scoped actor context. Checks in order:
+//   1. Actor.auth_active = true                  else DenyInactiveAuth
+//   2. Actor is the subject's current lead       else DenyNoGrant
+//   3. Subject has active manual_coaching_note   else DenyConsentMissing
+//      consent
 func decideWrite(ctx context.Context, pool *pgxpool.Pool, req WriteRequest) (audit.Decision, error) {
-	conn, err := pool.Acquire(ctx)
+	var decision audit.Decision
+	err := runReadOnlyTx(ctx, pool, req.ActorID, "manual_coaching_note", req.RequestID, func(tx pgx.Tx) error {
+		var authActive bool
+		err := tx.QueryRow(ctx,
+			`SELECT auth_active FROM people WHERE id = $1`, req.ActorID,
+		).Scan(&authActive)
+		if errors.Is(err, pgx.ErrNoRows) {
+			decision = audit.DenyInactiveAuth
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("check actor: %w", err)
+		}
+		if !authActive {
+			decision = audit.DenyInactiveAuth
+			return nil
+		}
+
+		var hasRelationship bool
+		err = tx.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM relationships
+				WHERE lead_id = $1 AND contractor_id = $2
+				  AND ended_at IS NULL AND redacted_at IS NULL
+			)`, req.ActorID, req.SubjectID,
+		).Scan(&hasRelationship)
+		if err != nil {
+			return fmt.Errorf("check relationship: %w", err)
+		}
+		if !hasRelationship {
+			decision = audit.DenyNoGrant
+			return nil
+		}
+
+		var hasConsent bool
+		err = tx.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM consents
+				WHERE person_id = $1 AND purpose_name = 'manual_coaching_note'
+				  AND revoked_at IS NULL AND redacted_at IS NULL
+			)`, req.SubjectID,
+		).Scan(&hasConsent)
+		if err != nil {
+			return fmt.Errorf("check consent: %w", err)
+		}
+		if !hasConsent {
+			decision = audit.DenyConsentMissing
+			return nil
+		}
+
+		decision = audit.Allow
+		return nil
+	})
 	if err != nil {
 		return "", err
 	}
-	defer conn.Release()
-
-	if err := setActorContext(ctx, conn.Conn(), req.ActorID, "manual_coaching_note", req.RequestID); err != nil {
-		return "", err
-	}
-
-	// 1. Actor must have auth_active=true.
-	var authActive bool
-	err = conn.QueryRow(ctx,
-		`SELECT auth_active FROM people WHERE id = $1`, req.ActorID,
-	).Scan(&authActive)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return audit.DenyInactiveAuth, nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("check actor: %w", err)
-	}
-	if !authActive {
-		return audit.DenyInactiveAuth, nil
-	}
-
-	// 2. Actor must be the subject's current lead. If the actor has no
-	//    active relationship as lead of the subject, deny_no_grant.
-	var hasRelationship bool
-	err = conn.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM relationships
-			WHERE lead_id = $1 AND contractor_id = $2
-			  AND ended_at IS NULL AND redacted_at IS NULL
-		)`, req.ActorID, req.SubjectID,
-	).Scan(&hasRelationship)
-	if err != nil {
-		return "", fmt.Errorf("check relationship: %w", err)
-	}
-	if !hasRelationship {
-		return audit.DenyNoGrant, nil
-	}
-
-	// 3. Subject must have active consent for manual_coaching_note.
-	var hasConsent bool
-	err = conn.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM consents
-			WHERE person_id = $1 AND purpose_name = 'manual_coaching_note'
-			  AND revoked_at IS NULL AND redacted_at IS NULL
-		)`, req.SubjectID,
-	).Scan(&hasConsent)
-	if err != nil {
-		return "", fmt.Errorf("check consent: %w", err)
-	}
-	if !hasConsent {
-		return audit.DenyConsentMissing, nil
-	}
-
-	return audit.Allow, nil
+	return decision, nil
 }
 
-// applyWrite inserts envelope + payload + grant in a single transaction.
-// All three INSERTs run under the actor's transaction context so the RLS
-// INSERT policies see consistent app.actor_id/app.purpose/app.request_id.
-func applyWrite(ctx context.Context, pool *pgxpool.Pool, req WriteRequest) (uuid.UUID, error) {
-	conn, err := pool.Acquire(ctx)
-	if err != nil {
-		return uuid.Nil, err
-	}
-	defer conn.Release()
-
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		return uuid.Nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if err := setActorContextTx(ctx, tx, req.ActorID, "manual_coaching_note", req.RequestID); err != nil {
-		return uuid.Nil, err
-	}
-
-	var correctsArg any
-	if req.CorrectsID != uuid.Nil {
-		correctsArg = req.CorrectsID
-	}
-
-	// Generate the UUID client-side so we can INSERT without RETURNING.
-	// RETURNING triggers the SELECT policy on the new row, which requires
-	// an active visibility_grant — but no grant has been created yet
-	// (the grant INSERT comes after this one). Client-side ID avoids the
-	// chicken-and-egg.
-	entryID := uuid.New()
-	_, err = tx.Exec(ctx, `
-		INSERT INTO timeline_entries
-			(id, kind, subject_person_id, author_id, corrects_id)
-		VALUES ($1, 'coaching_note', $2, $3, $4)`,
-		entryID, req.SubjectID, req.ActorID, correctsArg,
-	)
-	if err != nil {
-		return uuid.Nil, fmt.Errorf("insert timeline_entry: %w", err)
-	}
-
-	_, err = tx.Exec(ctx, `
-		INSERT INTO coaching_notes (timeline_entry_id, kind, body)
-		VALUES ($1, $2, pgp_sym_encrypt($3, $4))`,
-		entryID, req.Kind, req.Body, req.EncryptionKey,
-	)
-	if err != nil {
-		return uuid.Nil, fmt.Errorf("insert coaching_note: %w", err)
-	}
-
-	_, err = tx.Exec(ctx, `
-		INSERT INTO visibility_grants
-			(record_type, record_id, grantee_person_id, granted_by)
-		VALUES ('coaching_note', $1, $2, $2)`,
-		entryID, req.ActorID,
-	)
-	if err != nil {
-		return uuid.Nil, fmt.Errorf("insert visibility_grant: %w", err)
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return uuid.Nil, fmt.Errorf("commit: %w", err)
-	}
-
-	return entryID, nil
-}
-
-// recordWriteAttempt writes a single audit row to audit.write_attempts.
-// Commits in its own short transaction so the audit trail survives any
-// later failure in the request lifecycle.
-func recordWriteAttempt(
+// applyAuditedWrite inserts envelope + payload + grant + audit row in a
+// single transaction. If any insert fails, the whole transaction rolls
+// back — no data exists without its matching audit row, and no audit row
+// claims a write that didn't happen.
+//
+// Order of inserts:
+//   1. timeline_entries  (author check on row)
+//   2. visibility_grants (policy invokes policy_helpers.is_authored_by_current_actor;
+//      that SECURITY DEFINER function bypasses RLS to verify authorship,
+//      which is how we eliminate the chicken-and-egg without an author
+//      SELECT bypass)
+//   3. coaching_notes    (RLS-checked via timeline_entries, which is now
+//      visible via the grant just inserted)
+//   4. audit.write_attempts (outcome=created)
+func applyAuditedWrite(
 	ctx context.Context,
 	pool *pgxpool.Pool,
 	req WriteRequest,
 	decision audit.Decision,
-	outcome string,
-	recordID uuid.UUID,
+) (uuid.UUID, error) {
+	var recordID uuid.UUID
+	err := runReadWriteTx(ctx, pool, req.ActorID, "manual_coaching_note", req.RequestID, func(tx pgx.Tx) error {
+		var correctsArg any
+		if req.CorrectsID != uuid.Nil {
+			correctsArg = req.CorrectsID
+		}
+
+		entryID := uuid.New()
+		_, err := tx.Exec(ctx, `
+			INSERT INTO timeline_entries
+				(id, kind, subject_person_id, author_id, corrects_id)
+			VALUES ($1, 'coaching_note', $2, $3, $4)`,
+			entryID, req.SubjectID, req.ActorID, correctsArg,
+		)
+		if err != nil {
+			return fmt.Errorf("insert timeline_entry: %w", err)
+		}
+
+		_, err = tx.Exec(ctx, `
+			INSERT INTO visibility_grants
+				(record_type, record_id, grantee_person_id, granted_by)
+			VALUES ('coaching_note', $1, $2, $2)`,
+			entryID, req.ActorID,
+		)
+		if err != nil {
+			return fmt.Errorf("insert visibility_grant: %w", err)
+		}
+
+		_, err = tx.Exec(ctx, `
+			INSERT INTO coaching_notes (timeline_entry_id, kind, body)
+			VALUES ($1, $2, pgp_sym_encrypt($3, $4))`,
+			entryID, req.Kind, req.Body, req.EncryptionKey,
+		)
+		if err != nil {
+			return fmt.Errorf("insert coaching_note: %w", err)
+		}
+
+		_, err = tx.Exec(ctx, `
+			INSERT INTO audit.write_attempts
+				(request_id, actor_id, purpose_name, record_type, record_id,
+				 subject_person_id, decision, outcome)
+			VALUES ($1, $2, 'manual_coaching_note', 'coaching_note', $3, $4, $5, 'created')`,
+			req.RequestID, req.ActorID, entryID, req.SubjectID, decision,
+		)
+		if err != nil {
+			return fmt.Errorf("insert audit.write_attempts: %w", err)
+		}
+
+		recordID = entryID
+		return nil
+	})
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return recordID, nil
+}
+
+// recordDeniedWrite writes a single audit row in its own committed
+// transaction for the deny case. Tx-scoped context only.
+func recordDeniedWrite(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	req WriteRequest,
+	decision audit.Decision,
+) error {
+	return runReadWriteTx(ctx, pool, req.ActorID, "manual_coaching_note", req.RequestID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO audit.write_attempts
+				(request_id, actor_id, purpose_name, record_type, record_id,
+				 subject_person_id, decision, outcome)
+			VALUES ($1, $2, 'manual_coaching_note', 'coaching_note', NULL, $3, $4, 'denied')`,
+			req.RequestID, req.ActorID, req.SubjectID, decision,
+		)
+		return err
+	})
+}
+
+// runReadOnlyTx and runReadWriteTx both open a transaction, bind the
+// actor context with set_config(..., true) (transaction-scoped), invoke
+// fn, and commit (or rollback on error). The only difference is intent —
+// the read-only variant exists to make call sites self-documenting and
+// to give us a hook if we later want to mark the tx READ ONLY.
+
+func runReadOnlyTx(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	actor uuid.UUID,
+	purpose string,
+	request uuid.UUID,
+	fn func(tx pgx.Tx) error,
+) error {
+	return runTx(ctx, pool, actor, purpose, request, fn)
+}
+
+func runReadWriteTx(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	actor uuid.UUID,
+	purpose string,
+	request uuid.UUID,
+	fn func(tx pgx.Tx) error,
+) error {
+	return runTx(ctx, pool, actor, purpose, request, fn)
+}
+
+func runTx(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	actor uuid.UUID,
+	purpose string,
+	request uuid.UUID,
+	fn func(tx pgx.Tx) error,
 ) error {
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
@@ -270,52 +323,22 @@ func recordWriteAttempt(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if err := setActorContextTx(ctx, tx, req.ActorID, "manual_coaching_note", req.RequestID); err != nil {
+	if err := bindActorContext(ctx, tx, actor, purpose, request); err != nil {
 		return err
 	}
 
-	var recordArg any
-	if recordID != uuid.Nil {
-		recordArg = recordID
+	if err := fn(tx); err != nil {
+		return err
 	}
-
-	_, err = tx.Exec(ctx, `
-		INSERT INTO audit.write_attempts
-			(request_id, actor_id, purpose_name, record_type, record_id,
-			 subject_person_id, decision, outcome)
-		VALUES ($1, $2, 'manual_coaching_note', 'coaching_note', $3, $4, $5, $6)`,
-		req.RequestID, req.ActorID, recordArg, req.SubjectID, decision, outcome,
-	)
-	if err != nil {
-		return fmt.Errorf("insert write_attempt: %w", err)
-	}
-
 	return tx.Commit(ctx)
 }
 
-// setActorContext binds app.actor_id, app.purpose, app.request_id on the
-// connection's *current* transaction. Used inside Acquire/QueryRow paths
-// that don't open a Tx — pgx pool connections have an implicit per-query
-// tx for set_config(..., true) to bind to, but we need a real Tx for the
-// pre-check queries to share context. Use setActorContextTx for explicit
-// transactions.
-func setActorContext(ctx context.Context, conn *pgx.Conn, actor uuid.UUID, purpose string, request uuid.UUID) error {
-	for _, kv := range []struct{ name, value string }{
-		{"app.actor_id", actor.String()},
-		{"app.purpose", purpose},
-		{"app.request_id", request.String()},
-	} {
-		// set_config without is_local=true (third arg false) makes the
-		// setting session-scoped, which is what we want for pre-check
-		// reads that span multiple queries on the same connection.
-		if _, err := conn.Exec(ctx, "SELECT set_config($1, $2, false)", kv.name, kv.value); err != nil {
-			return fmt.Errorf("set %s: %w", kv.name, err)
-		}
-	}
-	return nil
-}
-
-func setActorContextTx(ctx context.Context, tx pgx.Tx, actor uuid.UUID, purpose string, request uuid.UUID) error {
+// bindActorContext sets app.actor_id, app.purpose, app.request_id as
+// transaction-scoped settings. Uses set_config(..., true), the
+// parameterized equivalent of SET LOCAL. Settings die when the
+// transaction commits or rolls back, so pooled connections cannot leak
+// context to subsequent operations.
+func bindActorContext(ctx context.Context, tx pgx.Tx, actor uuid.UUID, purpose string, request uuid.UUID) error {
 	for _, kv := range []struct{ name, value string }{
 		{"app.actor_id", actor.String()},
 		{"app.purpose", purpose},

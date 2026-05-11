@@ -51,9 +51,9 @@ type ReadResult struct {
 //   4. Record is redacted                         → AllowRedacted
 //   5. otherwise                                  → Allow
 //
-// Fetcher decrypts the body via pgp_sym_decrypt with the key passed in
-// req.EncryptionKey. The key is bound as a query parameter so it never
-// appears in pg_stat_statements or trace attributes.
+// Decider runs inside a tx with tx-scoped actor context; same for the
+// fetcher. The fetcher's decryption call binds the encryption key as a
+// query parameter so it stays out of pg_stat_statements.
 func ReadCoachingNote(
 	ctx context.Context,
 	pool *pgxpool.Pool,
@@ -79,74 +79,76 @@ func ReadCoachingNote(
 		RecordID:    req.RecordID,
 	}
 
-	decide := func(ctx context.Context) (audit.Decision, error) {
-		conn, err := pool.Acquire(ctx)
+	decide := func(ctx context.Context) (audit.Decision, audit.DeciderExtras, error) {
+		var decision audit.Decision
+		err := runTx(ctx, pool, req.ActorID, "timeline_view", req.RequestID, func(tx pgx.Tx) error {
+			var authActive bool
+			err := tx.QueryRow(ctx,
+				`SELECT auth_active FROM people WHERE id = $1`, req.ActorID,
+			).Scan(&authActive)
+			if errors.Is(err, pgx.ErrNoRows) {
+				decision = audit.DenyInactiveAuth
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("check actor: %w", err)
+			}
+			if !authActive {
+				decision = audit.DenyInactiveAuth
+				return nil
+			}
+
+			// SELECT on timeline_entries; RLS limits to rows the actor has
+			// an active grant for. Zero rows = no grant (or record doesn't
+			// exist; indistinguishable by design — both produce DenyNoGrant).
+			var redactedAt *string
+			err = tx.QueryRow(ctx, `
+				SELECT subject_person_id, (redacted_at IS NOT NULL)::text
+				FROM timeline_entries
+				WHERE id = $1`, req.RecordID,
+			).Scan(&subjectID, &redactedAt)
+			if errors.Is(err, pgx.ErrNoRows) {
+				decision = audit.DenyNoGrant
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("check timeline_entry: %w", err)
+			}
+			found = true
+			redacted = (redactedAt != nil && *redactedAt == "true")
+
+			var hasConsent bool
+			err = tx.QueryRow(ctx, `
+				SELECT EXISTS (
+					SELECT 1 FROM consents
+					WHERE person_id = $1 AND purpose_name = 'manual_coaching_note'
+					  AND revoked_at IS NULL AND redacted_at IS NULL
+				)`, subjectID,
+			).Scan(&hasConsent)
+			if err != nil {
+				return fmt.Errorf("check consent: %w", err)
+			}
+			if !hasConsent {
+				decision = audit.DenyConsentMissing
+				return nil
+			}
+
+			if redacted {
+				decision = audit.AllowRedacted
+				return nil
+			}
+			decision = audit.Allow
+			return nil
+		})
 		if err != nil {
-			return "", err
-		}
-		defer conn.Release()
-
-		if err := setActorContext(ctx, conn.Conn(), req.ActorID, "timeline_view", req.RequestID); err != nil {
-			return "", err
+			return "", audit.DeciderExtras{}, err
 		}
 
-		// 1. Actor auth_active.
-		var authActive bool
-		err = conn.QueryRow(ctx,
-			`SELECT auth_active FROM people WHERE id = $1`, req.ActorID,
-		).Scan(&authActive)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return audit.DenyInactiveAuth, nil
+		extras := audit.DeciderExtras{}
+		if subjectID != uuid.Nil {
+			extras.SubjectID = subjectID
 		}
-		if err != nil {
-			return "", fmt.Errorf("check actor: %w", err)
-		}
-		if !authActive {
-			return audit.DenyInactiveAuth, nil
-		}
-
-		// 2. Visibility check via timeline_entries SELECT. RLS limits to
-		//    rows the actor has an active grant for. Zero rows = no grant
-		//    (or record doesn't exist, indistinguishable by design).
-		var redactedAt *string
-		err = conn.QueryRow(ctx, `
-			SELECT subject_person_id, (redacted_at IS NOT NULL)::text
-			FROM timeline_entries
-			WHERE id = $1`, req.RecordID,
-		).Scan(&subjectID, &redactedAt)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return audit.DenyNoGrant, nil
-		}
-		if err != nil {
-			return "", fmt.Errorf("check timeline_entry: %w", err)
-		}
-		found = true
-		redacted = (redactedAt != nil && *redactedAt == "true")
-		auditReq.SubjectID = subjectID
-
-		// 3. Subject's consent for the data's creation purpose.
-		//    manual_coaching_note revoked → reads of pre-revocation data
-		//    are denied (the N-shared-B fixture row).
-		var hasConsent bool
-		err = conn.QueryRow(ctx, `
-			SELECT EXISTS (
-				SELECT 1 FROM consents
-				WHERE person_id = $1 AND purpose_name = 'manual_coaching_note'
-				  AND revoked_at IS NULL AND redacted_at IS NULL
-			)`, subjectID,
-		).Scan(&hasConsent)
-		if err != nil {
-			return "", fmt.Errorf("check consent: %w", err)
-		}
-		if !hasConsent {
-			return audit.DenyConsentMissing, nil
-		}
-
-		// 4 & 5.
-		if redacted {
-			return audit.AllowRedacted, nil
-		}
-		return audit.Allow, nil
+		return decision, extras, nil
 	}
 
 	fetch := func(ctx context.Context) (audit.Outcome, []byte, error) {
@@ -154,27 +156,18 @@ func ReadCoachingNote(
 			return audit.Failed, nil, errors.New("coaching: fetcher invoked without record info")
 		}
 		if redacted {
-			// Authorized viewer sees a redaction marker, not the original.
 			return audit.Delivered, []byte("[redacted]"), nil
 		}
 
-		conn, err := pool.Acquire(ctx)
-		if err != nil {
-			return audit.Failed, nil, err
-		}
-		defer conn.Release()
-
-		if err := setActorContext(ctx, conn.Conn(), req.ActorID, "timeline_view", req.RequestID); err != nil {
-			return audit.Failed, nil, err
-		}
-
 		var body string
-		err = conn.QueryRow(ctx, `
-			SELECT pgp_sym_decrypt(body, $2)
-			FROM coaching_notes
-			WHERE timeline_entry_id = $1`,
-			req.RecordID, req.EncryptionKey,
-		).Scan(&body)
+		err := runTx(ctx, pool, req.ActorID, "timeline_view", req.RequestID, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `
+				SELECT pgp_sym_decrypt(body, $2)
+				FROM coaching_notes
+				WHERE timeline_entry_id = $1`,
+				req.RecordID, req.EncryptionKey,
+			).Scan(&body)
+		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return audit.Failed, nil, errors.New("coaching: payload missing for visible envelope")
 		}
@@ -183,20 +176,6 @@ func ReadCoachingNote(
 		}
 		return audit.Delivered, []byte(body), nil
 	}
-
-	// We need to set auditReq.SubjectID after the decider runs; since
-	// audit.ReadRecord captures auditReq by value at the call site, this
-	// works because Go closures capture by reference and we mutate the
-	// closure-shared variable that the audit package re-reads via the
-	// pointer-equivalent ReadRequest carried into writeAuthorization.
-	// Actually that's not quite right: audit.ReadRecord takes
-	// ReadRequest by value. To carry subject_person_id into the audit
-	// row, we'd need the decider to be able to update it before
-	// writeAuthorization runs. The current audit package doesn't expose
-	// that hook, so for M1 we accept that subject_person_id may be null
-	// on the authz row when the decider runs after audit construction.
-	// Future improvement: have the decider return both Decision and
-	// optional SubjectID.
 
 	result, err := audit.ReadRecord(ctx, pool, auditReq, decide, fetch)
 	if err != nil && result == nil {
@@ -210,9 +189,6 @@ func ReadCoachingNote(
 	}
 	if result.Decision.IsAllow() && !redacted {
 		out.Body = string(result.Payload)
-	}
-	if result.Decision == audit.AllowRedacted {
-		out.Body = "" // payload was the redaction marker; surface as empty body + Redacted=true
 	}
 
 	if !result.Decision.IsAllow() {
