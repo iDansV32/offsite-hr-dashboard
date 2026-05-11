@@ -260,12 +260,19 @@ readable. The DB-level SELECT policy defers to `timeline_entries`'
 RLS via an `EXISTS` subquery, so adding sources didn't introduce a
 new visibility surface — it inherits the coaching note's.
 
-Independent redaction: `coaching.RedactSource` is available at the
-service layer (policy_owner only; same defence-in-depth as note
-redaction). A redacted source becomes a tombstone chip on the
-lead's timeline; the parent note is unchanged. No UI surface for
-source redaction in M2.3 — deferred until a clear product flow
-exists.
+Independent redaction (M2.4): `POST /api/sources/{id}/redact` is
+the unilateral policy_owner surface. Same defence-in-depth as note
+redaction — role check + auth-active + already-redacted guard in
+the service decider, plus the DB-level UPDATE policy. A redacted
+source renders as a dashed tombstone chip on the lead timeline;
+the parent note is unchanged.
+
+UI: the policy_owner's queue-detail panel now lists the source
+chips attached to the note under review (metadata only). Clicking
+any chip opens the source detail modal, which adds a "Redact
+source" button for policy_owner actors. Confirm copy: "This
+redacts only this source. The parent coaching note remains visible
+unless separately redacted."
 
 UI: each non-redacted note shows attached source chips + an
 "Add source" affordance. Clicking a link chip opens the audited

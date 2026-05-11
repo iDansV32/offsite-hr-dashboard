@@ -546,7 +546,13 @@ function renderSourceChip(src) {
 }
 
 function activateSource(src) {
-  if (src.kind === 'link') {
+  // Policy_owner always lands in the detail modal — that's the
+  // surface where the Redact action lives, and skipping straight
+  // to the link would hide the redaction affordance behind a
+  // browser nav. Leads keep the original direct-open behaviour
+  // for link kinds.
+  const isPolicyOwner = state.actor && state.actor.role === 'policy_owner';
+  if (src.kind === 'link' && !isPolicyOwner) {
     // Open in a new tab via the audited endpoint. Browser issues a
     // GET, server audits, server 302s to the URL. Never a direct
     // href to the external site.
@@ -633,6 +639,8 @@ function showSourceError(msg) {
 // --- Source detail modal (excerpt / observation) ---
 
 async function openSourceDetail(sourceId) {
+  $('#source-detail-error').hidden = true;
+  $('#source-detail-error').textContent = '';
   try {
     const resp = await api('GET', `/api/sources/${encodeURIComponent(sourceId)}`);
     const meta = $('#source-detail-meta');
@@ -655,6 +663,17 @@ async function openSourceDetail(sourceId) {
     $('#source-detail-body').textContent = resp.redacted
       ? ''
       : (resp.body || '');
+
+    // Redact affordance: policy_owner only, and only when the
+    // source isn't already redacted.
+    const canRedact = state.actor && state.actor.role === 'policy_owner' && !resp.redacted;
+    $('#source-detail-redact').hidden = !canRedact;
+    const btn = $('#source-detail-redact-btn');
+    btn.hidden = !canRedact;
+    btn.disabled = false;
+    btn.dataset.sourceId = sourceId;
+    $('#source-detail-redact-reason').value = '';
+
     $('#source-detail-modal').hidden = false;
   } catch (err) {
     console.error('openSourceDetail failed:', err);
@@ -664,6 +683,33 @@ async function openSourceDetail(sourceId) {
 }
 
 function closeSourceDetail() { $('#source-detail-modal').hidden = true; }
+
+async function submitSourceRedact() {
+  const btn = $('#source-detail-redact-btn');
+  const sourceId = btn.dataset.sourceId;
+  if (!sourceId) return;
+  const reason = $('#source-detail-redact-reason').value.trim();
+  const errEl = $('#source-detail-error');
+  errEl.hidden = true; errEl.textContent = '';
+  btn.disabled = true;
+  try {
+    const payload = {};
+    if (reason) payload.reason = reason;
+    await api('POST', `/api/sources/${encodeURIComponent(sourceId)}/redact`, payload);
+    closeSourceDetail();
+    // Refresh whichever surface we're on so the chip becomes a
+    // tombstone immediately.
+    if (queueState.currentDetail) {
+      await openQueueDetail(queueState.currentDetail.item.id);
+    } else if (state.currentContractorId) {
+      await refreshTimeline();
+    }
+  } catch (err) {
+    errEl.hidden = false;
+    errEl.textContent = err.message || 'Could not redact source.';
+    btn.disabled = false;
+  }
+}
 
 // --- Redaction modal ---
 
@@ -905,6 +951,23 @@ function renderQueueDetail() {
   }
   $('#queue-detail-note').textContent = d.body || '';
   $('#queue-detail-justification').textContent = d.justification || '';
+
+  // Source chips, when present. Each chip routes through the
+  // existing source detail modal (which adds a Redact action for
+  // policy_owner). Link chips behave the same as on the lead
+  // timeline — window.open('/api/sources/{id}/open').
+  const srcSection = $('#queue-detail-sources');
+  const srcList = $('#queue-detail-sources-list');
+  srcList.innerHTML = '';
+  const sources = d.sources || [];
+  if (sources.length === 0) {
+    srcSection.hidden = true;
+  } else {
+    srcSection.hidden = false;
+    for (const src of sources) {
+      srcList.appendChild(renderSourceChip(src));
+    }
+  }
 }
 
 function closeQueueDetail() {
@@ -982,6 +1045,7 @@ async function init() {
   $$('[data-close-source-modal]').forEach(b => b.addEventListener('click', closeSourceModal));
   $$('[data-close-source-detail]').forEach(b => b.addEventListener('click', closeSourceDetail));
   $('#source-submit').addEventListener('click', submitSource);
+  $('#source-detail-redact-btn').addEventListener('click', submitSourceRedact);
   document.querySelectorAll('input[name=source-kind]').forEach(r =>
     r.addEventListener('change', updateSourceModalKind));
   $('#redaction-submit').addEventListener('click', submitRedaction);

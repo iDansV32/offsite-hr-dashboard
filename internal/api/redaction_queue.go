@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -121,7 +122,31 @@ func (s *Server) handleRedactionQueueDetail(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// Sources attached to the note under review. Metadata only.
+	// Listed under purpose=note_redact since this read is part of
+	// the policy_owner's review of the note.
+	sources, srcErr := coaching.ListSourcesForEntry(r.Context(), s.pool,
+		actor.PersonID, res.TimelineEntryID, "note_redact")
+	if srcErr != nil {
+		// Non-fatal: the queue detail still renders without source
+		// chips. Log + continue rather than fail the review surface.
+		slog.Warn("api: ListSourcesForEntry failed for queue detail",
+			"entry_id", res.TimelineEntryID, "err", srcErr)
+	}
+	srcItems := make([]sourceListItem, 0, len(sources))
+	for _, src := range sources {
+		srcItems = append(srcItems, sourceListItem{
+			ID:         src.ID.String(),
+			Kind:       string(src.Kind),
+			Label:      src.Label,
+			AuthorName: src.AuthorName,
+			CreatedAt:  formatTime(src.CreatedAt),
+			Redacted:   src.Redacted,
+		})
+	}
+
 	writeJSON(w, http.StatusOK, redactionQueueDetailResponse{
+		Sources: srcItems,
 		Item: redactionQueueItem{
 			ID:             res.RequestID.String(),
 			NoteID:         res.TimelineEntryID.String(),

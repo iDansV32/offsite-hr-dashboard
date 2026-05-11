@@ -63,6 +63,19 @@ _Hardening since M1 acceptance:_
   the three kinds. Clicking a link chip routes through `/open`;
   clicking an excerpt / observation chip opens an audited detail
   modal. M2.3a was schema + service; M2.3b is API + UI.
+* **M2.4 — source redaction UI (unilateral path):** closes the
+  loop M2.3 opened. New `POST /api/sources/{id}/redact` exposes
+  the existing `coaching.RedactSource` service — policy_owner
+  only; lead / contractor / already-redacted all return uniform
+  `404`. Audit row lands as `record_type=source`,
+  `outcome=redacted`. Migration 016 widens the policy_owner
+  timeline_entries SELECT to also match `purpose=source_view`
+  so the existing detail endpoint works for policy_owner without
+  introducing a parallel read path. UI: the queue-detail panel
+  now lists attached source chips; clicking opens the detail
+  modal, which gains a "Redact source" affordance for
+  policy_owner with confirm copy clarifying that the parent note
+  is untouched. Closes M2.3 follow-up #1.
 * **M2.1 — redaction review queue:** first policy_owner surface.
   `GET /api/redaction-queue` lists pending requests (metadata only,
   no body, no justification). `GET /api/redaction-queue/{id}` is an
@@ -81,13 +94,9 @@ declaring a slice "done for real."
 
 ### From M2.3 acceptance (2026-05-11)
 
-1. **Source redaction UI for policy_owner.** `coaching.RedactSource`
-   exists and is fully audited (service-layer + DB-level UPDATE
-   policy), but no product surface exposes it. Needed before real
-   use — source content can be independently pulled from a note
-   today via SQL only, and the same "protected content without a
-   clean human removal path" gap that motivated the M2.1 redaction
-   queue applies here.
+1. **Source redaction UI for policy_owner.** _(M2.4 addressed:
+   `POST /api/sources/{id}/redact` + queue-detail source chips +
+   detail-modal Redact action.)_
 2. **Link-open hardening.** `/api/sources/{id}/open` already sets
    `Cache-Control: no-store` + `Referrer-Policy: no-referrer` on
    the 302. Future hardening could insert an interstitial page so

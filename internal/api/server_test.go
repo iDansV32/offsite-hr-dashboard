@@ -1313,6 +1313,251 @@ func TestSources_AppJSRoutesLinkClicksThroughOpen(t *testing.T) {
 	}
 }
 
+// ---- M2.4: source redaction UI (unilateral) ----
+
+// seedNoteAndLinkSource creates a note as fx.lead1 and attaches one
+// link source. Returns (noteID, linkSourceID). Used by the M2.4
+// tests that don't need an excerpt.
+func seedNoteAndLinkSource(t *testing.T, srv *httptest.Server, fx *fixture) (string, string) {
+	t.Helper()
+	createBody, _ := json.Marshal(map[string]any{
+		"subjectId": fx.contractorA.String(),
+		"body":      "parent note for source-redact tests",
+		"kind":      "shared",
+	})
+	raw := doRequest(t, srv, "POST", "/api/coaching-notes", fx.lead1, createBody)
+	var note struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &note)
+
+	srcBody, _ := json.Marshal(map[string]any{
+		"kind":  "link",
+		"label": "source under test",
+		"url":   "https://example.com/redact-target",
+	})
+	srcRaw := doRequest(t, srv, "POST", "/api/coaching-notes/"+note.ID+"/sources", fx.lead1, srcBody)
+	var src struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(srcRaw, &src)
+	return note.ID, src.ID
+}
+
+func TestSourceRedact_PolicyOwnerSucceeds(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	noteID, srcID := seedNoteAndLinkSource(t, srv, fx)
+
+	// Policy_owner redacts.
+	body := doRequest(t, srv, "POST", "/api/sources/"+srcID+"/redact", fx.policyOwner,
+		[]byte(`{"reason":"test redaction"}`))
+	var resp struct {
+		Outcome string `json:"outcome"`
+	}
+	_ = json.Unmarshal(body, &resp)
+	if resp.Outcome != "redacted" {
+		t.Errorf("outcome: got %q, want redacted", resp.Outcome)
+	}
+
+	// Source row is now tombstoned in the DB.
+	migURL := os.Getenv("DATABASE_URL")
+	mig, err := pgxpool.New(context.Background(), migURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer mig.Close()
+	var redactedAt *string
+	if err := mig.QueryRow(context.Background(),
+		`SELECT redacted_at::text FROM sources WHERE id = $1`, srcID,
+	).Scan(&redactedAt); err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	if redactedAt == nil || *redactedAt == "" {
+		t.Error("source not redacted")
+	}
+
+	// audit.write_attempts row exists with record_type=source +
+	// outcome=redacted + actor=policyOwner.
+	var auditCount int
+	if err := mig.QueryRow(context.Background(), `
+		SELECT count(*) FROM audit.write_attempts
+		WHERE record_type = 'source' AND record_id = $1
+		  AND outcome = 'redacted' AND actor_id = $2`,
+		srcID, fx.policyOwner,
+	).Scan(&auditCount); err != nil {
+		t.Fatalf("audit count: %v", err)
+	}
+	if auditCount != 1 {
+		t.Errorf("audit row count: got %d, want 1", auditCount)
+	}
+
+	// Parent note is NOT redacted.
+	var noteRedactedAt *string
+	if err := mig.QueryRow(context.Background(),
+		`SELECT redacted_at::text FROM timeline_entries WHERE id = $1`, noteID,
+	).Scan(&noteRedactedAt); err != nil {
+		t.Fatalf("parent note query: %v", err)
+	}
+	if noteRedactedAt != nil && *noteRedactedAt != "" {
+		t.Error("parent note got redacted; should be unchanged")
+	}
+
+	// Lead refreshes timeline → source chip in metadata shows
+	// redacted=true (tombstone). Body/url MUST still not appear.
+	tlBody := doRequest(t, srv, "GET",
+		"/api/contractors/"+fx.contractorA.String()+"/timeline", fx.lead1, nil)
+	if !strings.Contains(string(tlBody), `"redacted":true`) {
+		t.Errorf("timeline missing redacted source state: %s", tlBody)
+	}
+	if strings.Contains(string(tlBody), "https://example.com/redact-target") {
+		t.Errorf("timeline leaked URL of redacted source: %s", tlBody)
+	}
+}
+
+func TestSourceRedact_LeadCannot(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	_, srcID := seedNoteAndLinkSource(t, srv, fx)
+
+	resp := rawRequest(t, srv, "POST", "/api/sources/"+srcID+"/redact", fx.lead1,
+		[]byte(`{"reason":"shouldn't work"}`))
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("lead redact source: got %d, want 404 (uniform deny)", resp.StatusCode)
+	}
+
+	// Source row is unchanged.
+	migURL := os.Getenv("DATABASE_URL")
+	mig, _ := pgxpool.New(context.Background(), migURL)
+	defer mig.Close()
+	var redactedAt *string
+	_ = mig.QueryRow(context.Background(),
+		`SELECT redacted_at::text FROM sources WHERE id = $1`, srcID).Scan(&redactedAt)
+	if redactedAt != nil && *redactedAt != "" {
+		t.Error("source got redacted despite lead deny")
+	}
+}
+
+func TestSourceRedact_AlreadyRedactedIs404(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	_, srcID := seedNoteAndLinkSource(t, srv, fx)
+
+	// First redact succeeds.
+	doRequest(t, srv, "POST", "/api/sources/"+srcID+"/redact", fx.policyOwner,
+		[]byte(`{"reason":"first"}`))
+
+	// Second redact: uniform 404 (no reveal of "already redacted").
+	resp := rawRequest(t, srv, "POST", "/api/sources/"+srcID+"/redact", fx.policyOwner,
+		[]byte(`{"reason":"second"}`))
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("second redact: got %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestSourceRedact_NonexistentSourceIs404(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	bogus := uuid.NewString()
+	resp := rawRequest(t, srv, "POST", "/api/sources/"+bogus+"/redact", fx.policyOwner,
+		[]byte(`{}`))
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("nonexistent: got %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestSourceRedact_CSRFRequiredOnRealSession(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	_, srcID := seedNoteAndLinkSource(t, srv, fx)
+
+	pool := openPool(t)
+	defer pool.Close()
+	identityID := seedIdentityForPerson(t, pool, fx.policyOwner)
+	store := &auth.SessionStore{Pool: pool}
+	sess, rawCookie, err := store.Create(context.Background(),
+		fx.policyOwner, identityID, "test-ua", 1*time.Minute, 1*time.Minute)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+
+	noCSRF := sessionRequest(t, srv, "POST", "/api/sources/"+srcID+"/redact", rawCookie, "", []byte(`{}`))
+	noCSRF.Body.Close()
+	if noCSRF.StatusCode != http.StatusForbidden {
+		t.Errorf("no CSRF: got %d, want 403", noCSRF.StatusCode)
+	}
+
+	withCSRF := sessionRequest(t, srv, "POST", "/api/sources/"+srcID+"/redact", rawCookie, sess.CSRFToken, []byte(`{}`))
+	withCSRF.Body.Close()
+	if withCSRF.StatusCode != http.StatusOK {
+		t.Errorf("with CSRF: got %d, want 200", withCSRF.StatusCode)
+	}
+}
+
+func TestQueueDetail_IncludesSourcesMetadata(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	_, srcID := seedNoteAndLinkSource(t, srv, fx)
+
+	// Lead files a redaction request on the note so the policy_owner
+	// can hit the queue detail endpoint.
+	// First find the noteID from the source's parent.
+	migURL := os.Getenv("DATABASE_URL")
+	mig, err := pgxpool.New(context.Background(), migURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer mig.Close()
+	var noteID uuid.UUID
+	if err := mig.QueryRow(context.Background(),
+		`SELECT timeline_entry_id FROM sources WHERE id = $1`, srcID,
+	).Scan(&noteID); err != nil {
+		t.Fatalf("lookup note: %v", err)
+	}
+	rrBody, _ := json.Marshal(map[string]any{"reasonCategory": "inaccurate"})
+	rrRaw := doRequest(t, srv, "POST",
+		"/api/coaching-notes/"+noteID.String()+"/redaction-requests", fx.lead1, rrBody)
+	var rr struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(rrRaw, &rr)
+
+	body := doRequest(t, srv, "GET", "/api/redaction-queue/"+rr.ID, fx.policyOwner, nil)
+	var detail struct {
+		Sources []struct {
+			ID       string `json:"id"`
+			Kind     string `json:"kind"`
+			Redacted bool   `json:"redacted"`
+			URL      string `json:"url"`  // must be absent
+			Body     string `json:"body"` // must be absent
+		} `json:"sources"`
+	}
+	if err := json.Unmarshal(body, &detail); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	var found bool
+	for _, s := range detail.Sources {
+		if s.ID == srcID {
+			found = true
+			if s.Kind != "link" {
+				t.Errorf("source kind: got %q, want link", s.Kind)
+			}
+			if s.URL != "" || s.Body != "" {
+				t.Errorf("queue detail leaked source body/url: %+v", s)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("queue detail missing source chip for %s", srcID)
+	}
+	if strings.Contains(string(body), "https://example.com/redact-target") {
+		t.Errorf("queue detail response bytes leaked source URL: %s", body)
+	}
+}
+
 // ---- M2.2c: resolution categories + notes ----
 
 func TestQueue_ApproveRequiresCategory(t *testing.T) {

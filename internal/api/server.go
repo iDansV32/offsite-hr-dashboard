@@ -310,6 +310,7 @@ func (s *Server) Handler() http.Handler {
 	// /open is registered before /{id} so the literal segment wins.
 	apiMux.HandleFunc("POST /api/coaching-notes/{id}/sources", s.handleAttachSource)
 	apiMux.HandleFunc("GET /api/sources/{id}/open", s.handleOpenSource)
+	apiMux.HandleFunc("POST /api/sources/{id}/redact", s.handleRedactSource)
 	apiMux.HandleFunc("GET /api/sources/{id}", s.handleReadSource)
 
 	apiMux.HandleFunc("GET /api/redaction-queue", s.handleListRedactionQueue)

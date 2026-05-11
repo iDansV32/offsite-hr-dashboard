@@ -86,6 +86,10 @@
         <h3>Justification</h3>
         <p class="queue__detail-justification" id="queue-detail-justification"></p>
       </section>
+      <section class="queue__detail-sources" id="queue-detail-sources" aria-label="Sources" hidden>
+        <h3>Sources attached</h3>
+        <div class="note__sources" id="queue-detail-sources-list"></div>
+      </section>
       <fieldset class="queue__resolution">
         <legend class="queue__resolution-legend">Resolution</legend>
         <label class="queue__resolution-field">
@@ -272,9 +276,23 @@
         <h3 class="source-detail__body-heading">Content</h3>
         <p class="source-detail__body-text" id="source-detail-body"></p>
       </section>
+      <!-- Redact-source affordance. JS toggles visibility based on
+           actor role (policy_owner only) AND non-redacted state. -->
+      <div class="source-detail__redact" id="source-detail-redact" hidden>
+        <p class="source-detail__redact-copy">
+          This redacts only this source. The parent coaching note remains
+          visible unless separately redacted.
+        </p>
+        <label class="modal__field">
+          <span class="modal__field-label">Reason (optional)</span>
+          <input type="text" id="source-detail-redact-reason" placeholder="Short rationale" autocomplete="off">
+        </label>
+      </div>
       <div class="modal__actions">
         <button type="button" class="modal__cancel" data-close-source-detail>Close</button>
+        <button type="button" class="modal__danger" id="source-detail-redact-btn" hidden>Redact source</button>
       </div>
+      <p class="modal__error" id="source-detail-error" hidden></p>
     </div>
   </div>
 

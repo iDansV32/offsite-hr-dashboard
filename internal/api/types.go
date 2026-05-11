@@ -192,6 +192,17 @@ type sourceListItem struct {
 	Redacted   bool   `json:"redacted"`
 }
 
+// redactSourceRequest is the optional body for
+// POST /api/sources/{id}/redact. reason lands on the audit detail
+// + the source's redacted_reason column. UI may leave it blank.
+type redactSourceRequest struct {
+	Reason string `json:"reason,omitempty"`
+}
+
+type redactSourceResponse struct {
+	Outcome string `json:"outcome"` // "redacted"
+}
+
 // sourceDetailResponse is what GET /api/sources/{id} returns. body
 // is populated only for excerpt/observation when not redacted;
 // url is NEVER populated on this endpoint (the /open route is the
@@ -212,10 +223,18 @@ type sourceDetailResponse struct {
 // redactionQueueDetailResponse adds the decrypted body and (optional)
 // decrypted justification on top of the list-level metadata. Only
 // served to policy_owner actors via the audited detail endpoint.
+//
+// Sources is the metadata-only list of evidence attached to the
+// parent note. Same body-blind contract as the timeline list: the
+// policy_owner sees chips and can click into each via the audited
+// /api/sources/{id} path. Lets them spot a source that needs an
+// independent redaction without making sources discoverable via
+// any non-audited path.
 type redactionQueueDetailResponse struct {
 	Item          redactionQueueItem `json:"item"`
 	Body          string             `json:"body"`
 	Justification string             `json:"justification,omitempty"`
+	Sources       []sourceListItem   `json:"sources,omitempty"`
 }
 
 // approveOrRejectRequest is the JSON body for both /approve and

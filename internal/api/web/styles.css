@@ -153,6 +153,36 @@ body { min-height: 100vh; display: flex; flex-direction: column; font-size: 15px
   content: "(no content to display)";
   color: var(--ink-muted); font-style: italic;
 }
+.source-detail__redact {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border: 1px dashed var(--warn-line);
+  border-radius: 6px;
+  background: var(--warn-bg);
+}
+.source-detail__redact-copy {
+  margin: 0 0 10px;
+  color: var(--ink-soft); font-size: 13px; line-height: 1.45;
+}
+.modal__danger {
+  font-family: var(--sans); font-size: 14px; padding: 8px 16px;
+  border-radius: 4px; cursor: pointer;
+  color: #fff; background: var(--coral); border: 1px solid var(--coral);
+}
+.modal__danger:hover { background: #b94f3a; }
+.modal__danger:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.queue__detail-sources {
+  margin-bottom: 18px;
+  padding: 14px;
+  border-radius: 6px;
+  border: 1px solid var(--clay-line);
+  background: var(--cream);
+}
+.queue__detail-sources h3 {
+  margin: 0 0 10px; font-size: 12px; text-transform: uppercase;
+  letter-spacing: 0.06em; color: var(--ink-muted); font-weight: 600;
+}
 
 /* ---- Redaction review queue (policy-owner only) ---- */
 .queue {

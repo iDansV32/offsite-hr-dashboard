@@ -128,6 +128,49 @@ func (s *Server) handleReadSource(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// handleRedactSource is the unilateral policy_owner redaction
+// surface. CSRF + rate-limit inherit from the /api/* chain;
+// role check + auth-active + already-redacted guard live inside
+// coaching.RedactSource. Audit row lands as record_type='source'
+// with outcome='redacted'.
+//
+// Lead, contractor, and "source already redacted" all collapse to
+// a uniform 404 from the service layer — no oracle for the deny
+// reason.
+func (s *Server) handleRedactSource(w http.ResponseWriter, r *http.Request) {
+	actor, _ := actorFromContext(r.Context())
+
+	sourceID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeNotFound(w)
+		return
+	}
+
+	var req redactSourceRequest
+	// Body is optional. Decode best-effort; an empty/invalid body
+	// just means no reason was supplied.
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+
+	res, err := coaching.RedactSource(r.Context(), s.pool, coaching.RedactSourceParams{
+		ActorID:   actor.PersonID,
+		SourceID:  sourceID,
+		RequestID: uuid.New(),
+		Reason:    req.Reason,
+	})
+	if err != nil {
+		if errors.Is(err, coaching.ErrUniformNotFound) {
+			writeNotFound(w)
+			return
+		}
+		writeServerError(w, err)
+		return
+	}
+	_ = res
+	writeJSON(w, http.StatusOK, redactSourceResponse{Outcome: "redacted"})
+}
+
 // handleOpenSource is the audited redirect for kind=link. Auth +
 // audit fire BEFORE the 302 so unauthorized actors see a uniform 404
 // and never learn the URL.
