@@ -1,0 +1,91 @@
+package api
+
+import "time"
+
+// meResponse is returned by GET /api/me. Echo of identity that the UI
+// uses to render the session ribbon. Deliberately excludes actor ID
+// (the ID lives in the dev-auth header the client already supplied;
+// surfacing it back is needless).
+type meResponse struct {
+	DisplayName string `json:"displayName"`
+	Role        string `json:"role"`
+	DevAuth     bool   `json:"devAuth"`
+}
+
+// contractorSummary represents one contractor in the sidebar list.
+type contractorSummary struct {
+	ID                string  `json:"id"`
+	DisplayName       string  `json:"displayName"`
+	RelationshipSince string  `json:"relationshipSince"`
+	RelationshipEnded *string `json:"relationshipEnded,omitempty"`
+}
+
+type contractorsResponse struct {
+	Active []contractorSummary `json:"active"`
+	Past   []contractorSummary `json:"past"`
+}
+
+// timelineNote is one note in the timeline render. Body is empty for
+// redacted notes; the client renders the tombstone state from the
+// Redacted flag + RedactedReasonCategory (only present when a
+// resolved redaction request supplied one).
+type timelineNote struct {
+	ID         string  `json:"id"`
+	Kind       string  `json:"kind"`
+	AuthorName string  `json:"authorName"`
+	CreatedAt  string  `json:"createdAt"`
+	Body       string  `json:"body,omitempty"`
+	Redacted   bool    `json:"redacted"`
+	CorrectsID *string `json:"correctsId,omitempty"`
+
+	// Pending redaction request metadata, when one exists. Never
+	// includes decrypted justification — only the canonical category.
+	PendingRedaction *pendingRedactionInfo `json:"pendingRedaction,omitempty"`
+}
+
+type pendingRedactionInfo struct {
+	ReasonCategory  string `json:"reasonCategory"`
+	RequestedAt     string `json:"requestedAt"`
+	RequestedByName string `json:"requestedByName"`
+}
+
+type timelineResponse struct {
+	Contractor contractorSummary `json:"contractor"`
+	Notes      []timelineNote    `json:"notes"`
+}
+
+// createNoteRequest is the JSON body for POST /api/coaching-notes.
+// Crucially: no actor_id, no request_id, no purpose, no encryption key.
+// The server supplies all of those.
+type createNoteRequest struct {
+	SubjectID  string `json:"subjectId"`
+	Body       string `json:"body"`
+	Kind       string `json:"kind"`
+	CorrectsID string `json:"correctsId,omitempty"`
+}
+
+type createNoteResponse struct {
+	ID         string `json:"id"`
+	CreatedAt  string `json:"createdAt"`
+	Kind       string `json:"kind"`
+	AuthorName string `json:"authorName"`
+}
+
+// requestRedactionRequest is the JSON body for
+// POST /api/coaching-notes/{id}/redaction-requests.
+type requestRedactionRequest struct {
+	ReasonCategory string `json:"reasonCategory"`
+	Justification  string `json:"justification,omitempty"`
+}
+
+type requestRedactionResponse struct {
+	ID             string `json:"id"`
+	ReasonCategory string `json:"reasonCategory"`
+	RequestedAt    string `json:"requestedAt"`
+}
+
+// formatTime renders a TIMESTAMPTZ as RFC3339 for client consumption.
+// Centralised so every endpoint uses the same wire format.
+func formatTime(t time.Time) string {
+	return t.UTC().Format(time.RFC3339)
+}
