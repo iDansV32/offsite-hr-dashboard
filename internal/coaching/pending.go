@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -17,6 +18,7 @@ type PendingRedactionRequest struct {
 	RequestID       uuid.UUID
 	TimelineEntryID uuid.UUID
 	RequestedBy     uuid.UUID
+	RequestedAt     time.Time
 	ReasonCategory  string
 }
 
@@ -56,7 +58,7 @@ func ListPendingRedactionRequests(
 	// choice is purely semantic.
 	err := runTx(ctx, pool, actorID, "timeline_view", uuid.New(), func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			SELECT rr.id, rr.timeline_entry_id, rr.requested_by, rr.reason_category::text
+			SELECT rr.id, rr.timeline_entry_id, rr.requested_by, rr.requested_at, rr.reason_category::text
 			FROM redaction_requests rr
 			LEFT JOIN redaction_request_resolutions rrr ON rrr.request_id = rr.id
 			WHERE rr.timeline_entry_id = ANY($1)
@@ -70,7 +72,7 @@ func ListPendingRedactionRequests(
 		defer rows.Close()
 		for rows.Next() {
 			var p PendingRedactionRequest
-			if err := rows.Scan(&p.RequestID, &p.TimelineEntryID, &p.RequestedBy, &p.ReasonCategory); err != nil {
+			if err := rows.Scan(&p.RequestID, &p.TimelineEntryID, &p.RequestedBy, &p.RequestedAt, &p.ReasonCategory); err != nil {
 				return fmt.Errorf("scan: %w", err)
 			}
 			out[p.TimelineEntryID] = p

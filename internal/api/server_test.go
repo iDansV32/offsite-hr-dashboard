@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -289,7 +290,8 @@ func TestRequestRedaction_LeadOnOwnNote(t *testing.T) {
 		t.Errorf("category: %q", rr.ReasonCategory)
 	}
 
-	// Timeline should now show pending state without the justification.
+	// Timeline should now show pending state without the justification,
+	// and with a real requestedAt timestamp + requester name.
 	tlBody := doRequest(t, srv, "GET",
 		"/api/contractors/"+fx.contractorA.String()+"/timeline", fx.lead1, nil)
 	if !strings.Contains(string(tlBody), "pendingRedaction") {
@@ -300,6 +302,41 @@ func TestRequestRedaction_LeadOnOwnNote(t *testing.T) {
 	}
 	if strings.Contains(string(tlBody), "redact this content") || strings.Contains(string(tlBody), "do not echo") {
 		t.Errorf("timeline leaked justification text: %s", tlBody)
+	}
+
+	// Pending block must carry real requestedAt + requestedByName so
+	// the UI doesn't have to fake or omit them.
+	var tlResp struct {
+		Notes []struct {
+			PendingRedaction *struct {
+				RequestedAt     string `json:"requestedAt"`
+				RequestedByName string `json:"requestedByName"`
+				ReasonCategory  string `json:"reasonCategory"`
+			} `json:"pendingRedaction"`
+		} `json:"notes"`
+	}
+	if err := json.Unmarshal(tlBody, &tlResp); err != nil {
+		t.Fatalf("decode timeline: %v", err)
+	}
+	var foundPending bool
+	for _, n := range tlResp.Notes {
+		if n.PendingRedaction == nil {
+			continue
+		}
+		foundPending = true
+		if n.PendingRedaction.RequestedAt == "" {
+			t.Error("pendingRedaction.requestedAt is empty; backend contract says return the real timestamp")
+		}
+		// Parseable RFC3339?
+		if _, err := time.Parse(time.RFC3339, n.PendingRedaction.RequestedAt); err != nil {
+			t.Errorf("pendingRedaction.requestedAt %q is not RFC3339: %v", n.PendingRedaction.RequestedAt, err)
+		}
+		if n.PendingRedaction.RequestedByName == "" {
+			t.Error("pendingRedaction.requestedByName is empty")
+		}
+	}
+	if !foundPending {
+		t.Error("no note in timeline had a pendingRedaction block")
 	}
 }
 

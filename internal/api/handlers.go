@@ -160,7 +160,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 			}
 			notes[i].PendingRedaction = &pendingRedactionInfo{
 				ReasonCategory:  p.ReasonCategory,
-				RequestedAt:     "", // requested_at not exposed in v0.5 (UI says "pending" only)
+				RequestedAt:     formatTime(p.RequestedAt),
 				RequestedByName: requesterName,
 			}
 		}
