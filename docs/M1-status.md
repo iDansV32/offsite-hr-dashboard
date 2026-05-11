@@ -502,3 +502,29 @@ Reset-from-empty validated by the M1 acceptance review:
 | 7 | A newly-requested redaction is present in the timeline after a re-fetch, with `pendingRedaction` populated and `justification` text never present in the response | ok |
 | 8 | `/auth/logout` always returns 204 + a cookie-clearing `Set-Cookie`; UI logout drops localStorage and returns to sign-in | ok |
 | 9 | `go vet ./...` and `go test ./...` are clean | ok |
+
+## Acceptance check, 2026-05-11 (M3.1a)
+
+Ten-step reset-from-empty validation for the metadata-only Fireflies
+ingest. Executed against a fresh `db-reset → migrate → seed → serve`
+on 2026-05-11.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Fresh `db-reset → migrate → seed → serve`; 18 migrations apply cleanly; seed lands 3 meeting records via `meetings.Sync` (production write path); server `/readyz` returns 200 | ok |
+| 2 | `GET /` serves the lead UI with the "Meeting intelligence" section ordered above the timeline (markers `meetings__heading`, `meetings-list`, `meetings-empty` present in served HTML; render hooks `refreshMeetings` / `renderMeetingCard` present in served JS) | ok |
+| 3 | `GET /api/contractors/{Aurora}/meetings` returns the 2 matched meetings only (`1:1 — performance review`, `Renewal pipeline walkthrough`); both `mapping_status=matched`, both with `subject_person_id=Aurora` | ok |
+| 4 | The seeded ambiguous "Q2 team sync" (A + B both attending → `mapping_status=ambiguous`, `subject_person_id=NULL`) does NOT appear in Aurora's list and does NOT appear in Tomás's list (which returns `{"meetings":[]}`) | ok |
+| 5 | `GET /api/meetings/{id}/open` returns HTTP 200 with `Content-Type: text/html` (not a 302); headers `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`; Continue anchor carries `rel="noreferrer noopener"`; `app.js` contains zero direct `fireflies.ai` href constructions — every open routes through `/api/meetings/{id}/open` | ok |
+| 6 | Two endpoint calls (`GET /api/meetings/{id}` + `/open`) advance the `audit.read_authorization_decisions` count from 2 → 4 with `decision='allow'`, `purpose_name='meeting_view'`, `record_type='meeting'`; matching `audit.read_delivery_results` rows with `outcome='delivered'`; `subject_person_id` correctly folded onto the authorization row via `DeciderExtras` | ok |
+| 7 | Cross-lead access (a fresh `Stranger Lead` with no relationship to Aurora) returns uniform `{"code":"not_found","message":"Resource not found or access denied."}` on both detail and /open; no `fireflies.ai` URL appears in the 404 body; list endpoint returns `{"meetings":[]}` rather than 404 (same uniform "no signal" shape); the assigned lead hitting the ambiguous meeting's id also gets 404; deny audit rows land with `decision='deny_no_grant'`; zero delivery rows for the denied reads | ok |
+| 8 | `\d meeting_records` and `\d meeting_participants` carry no `summary`/`action_items`/`sentiment`/`keyword`/`outline`/`overview`/`transcript`/`topics`/`speakers` columns; list + detail JSON responses contain none of those fields; `app.js` contains no AI-content references; the live `transcripts` GraphQL query in `client.go` projects only the M3.1a metadata fields; the only "summaries / action items" strings in `index.html` are the deliberate negating copy on the section's pill ("Fireflies metadata — no summaries or action items in this view") | ok |
+| 9 | Re-running the seed (which re-drives `meetings.Sync`) keeps the row count at exactly 3 in `meeting_records` and 7 in `meeting_participants`; `last_seen_at` bumps from 17:43:49 to 17:47:02 UTC; the lead's API list still returns 2 visible meetings, not 4 | ok |
+| 10 | Pointing the CLI at a bogus API key (`ff_token_should_never_appear_in_logs_12345`) hits the real Fireflies endpoint, returns auth_failed; structured error log carries `run_id`, `page_skip`, `err` (with the upstream error message and truncated body); the literal API-key string never appears in stdout or stderr; `Bearer` header is constructed at `client.go:148` but never passed to any logger | ok |
+
+All ten gates clear. M3.1a is accepted.
+
+**Next fork is not M3.1b by default.** Copying Fireflies AI summaries
++ action items requires a signed `providers/fireflies/posture.md`
+that passes the M3.0a CI gate. Until that posture file is signed off
+outside the repo, the next product slice is M3.2 (Pulse MVP design).
