@@ -15,11 +15,20 @@ import (
 // RedactRequest is the input to RedactCoachingNote. Reason is optional;
 // when present, it's recorded in the audit row's detail column so the
 // rationale lives alongside the access trail.
+//
+// RedactionRequestID is optional. When set, the redaction transaction
+// also writes a redaction_request_resolutions row referencing that
+// request, atomically with the redaction UPDATE and the audit row. The
+// UNIQUE constraint on resolutions(request_id) makes double-resolution
+// fail at the DB layer. When unset, the redaction proceeds without
+// resolving any request (the existing direct-redaction path from
+// step 6).
 type RedactRequest struct {
-	ActorID   uuid.UUID
-	RecordID  uuid.UUID
-	RequestID uuid.UUID
-	Reason    string
+	ActorID            uuid.UUID
+	RecordID           uuid.UUID
+	RequestID          uuid.UUID
+	Reason             string
+	RedactionRequestID uuid.UUID // optional
 }
 
 // RedactResult carries the audit decision. On deny, the redaction did
@@ -199,6 +208,21 @@ func applyAuditedRedact(
 		)
 		if err != nil {
 			return fmt.Errorf("insert audit.write_attempts: %w", err)
+		}
+
+		// If this redaction resolves a pending request, write the
+		// resolution row atomically. The UNIQUE constraint on
+		// resolutions(request_id) catches double-resolves.
+		if req.RedactionRequestID != uuid.Nil {
+			_, err = tx.Exec(ctx, `
+				INSERT INTO redaction_request_resolutions
+					(request_id, resolved_by, outcome, detail)
+				VALUES ($1, $2, 'redacted', $3)`,
+				req.RedactionRequestID, req.ActorID, detailArg,
+			)
+			if err != nil {
+				return fmt.Errorf("insert resolution: %w", err)
+			}
 		}
 		return nil
 	})

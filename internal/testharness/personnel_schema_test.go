@@ -41,11 +41,14 @@ func TestPersonnelSchema(t *testing.T) {
 	})
 
 	t.Run("M1 purposes seeded", func(t *testing.T) {
+		// Updated in step 7.1: request_redaction added for the
+		// lead-side redaction submission flow.
 		want := []string{
 			"admin_break_glass",
 			"audit_review",
 			"manual_coaching_note",
 			"note_redact",
+			"request_redaction",
 			"subject_export",
 			"timeline_view",
 		}

@@ -62,6 +62,9 @@ const (
 	DenyPurposeInvalidForKind Decision = "deny_purpose_invalid_for_kind"
 	DenyPolicyReviewRequired  Decision = "deny_policy_review_required"
 	DenyConsentMissing        Decision = "deny_consent_missing"
+	// Added in step 7.1 for the redaction-request flow:
+	DenyAlreadyPending  Decision = "deny_already_pending"
+	DenyAlreadyRedacted Decision = "deny_already_redacted"
 )
 
 // IsAllow reports whether this decision should result in a fetch + delivery
