@@ -76,6 +76,18 @@ _Hardening since M1 acceptance:_
   modal, which gains a "Redact source" affordance for
   policy_owner with confirm copy clarifying that the parent note
   is untouched. Closes M2.3 follow-up #1.
+* **M3 reframe — Contractor Intelligence Dashboard:** the product
+  thesis shifted from "AI shadow mode" to "aggregate Fireflies +
+  pulse + lead notes into a contractor-centric workspace." The
+  M3.0a posture-check CI gate stays valid (Fireflies AI summaries
+  are AI content for the gate's purposes). The detailed plan
+  lives in [`docs/M3-roadmap.md`](M3-roadmap.md): first-principles
+  analysis across safety / security / reliability / scalability /
+  code clarity; four slices (M3.0 Fireflies design, M3.1 Fireflies
+  ingest, M3.2 pulse MVP, M3.3 lead workspace); schema sketches;
+  explicit deferrals; safety boundaries to preserve; seven open
+  questions that must be answered before M3.1 implementation
+  starts. No code in this turn — design / analysis only.
 * **M2.7 — accessibility review:** four-pass keyboard / focus /
   contrast / ARIA sweep across the lead and policy-owner UIs.
   Pass 1: every modal (actor selector, redaction request, attach
