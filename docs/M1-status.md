@@ -49,6 +49,20 @@ _Hardening since M1 acceptance:_
   introduces the `resolution_category` enum + the
   `notes_encrypted BYTEA NULL` column. Resolved tab in the UI shows
   the resolution category alongside the outcome pill.
+* **M2.3 — source-backed coaching:** coaching notes can now be
+  grounded in evidence (links, excerpts, observations). Migration
+  015 adds the `sources` table; the `record_type` enum gets a
+  `'source'` value and the `source_view` purpose is added.
+  Three audited routes: `POST /api/coaching-notes/{id}/sources`,
+  `GET /api/sources/{id}` (metadata + decrypted body for excerpt /
+  observation, metadata only for link), `GET /api/sources/{id}/open`
+  (audits, then `302` to the URL for `kind=link`, with `Cache-Control:
+  no-store` and `Referrer-Policy: no-referrer`; uniform `404`
+  otherwise, so the URL never leaks to unauthorized actors). UI
+  surfaces source chips on each note + an attach modal supporting
+  the three kinds. Clicking a link chip routes through `/open`;
+  clicking an excerpt / observation chip opens an audited detail
+  modal. M2.3a was schema + service; M2.3b is API + UI.
 * **M2.1 — redaction review queue:** first policy_owner surface.
   `GET /api/redaction-queue` lists pending requests (metadata only,
   no body, no justification). `GET /api/redaction-queue/{id}` is an

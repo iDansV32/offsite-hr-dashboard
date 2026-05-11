@@ -31,6 +31,7 @@ const state = {
   notes: [],
   correctionTargetId: null,
   redactionTargetId: null,
+  sourceTargetNoteId: null, // which note the add-source modal is acting on
 };
 
 // --- API helpers -----------------------------------------------------
@@ -288,6 +289,15 @@ function renderNote(note) {
     ));
   }
 
+  // Sources strip. Always rendered (even empty) on non-redacted
+  // notes so the add-source affordance is reachable; on redacted
+  // notes we only show existing source chips.
+  if (note.sources && note.sources.length > 0) {
+    wrap.appendChild(renderSourcesStrip(note));
+  } else if (!note.redacted) {
+    wrap.appendChild(renderSourcesStrip(note));
+  }
+
   // Footer with actions.
   const footer = el('div', { className: 'note__footer' });
   footer.appendChild(el('span', { className: 'note__footer-visibility' },
@@ -492,6 +502,168 @@ function startCorrection(noteId) {
   renderComposerState();
   $('#composer-body').focus();
 }
+
+// --- Sources (M2.3) -------------------------------------------------
+
+function renderSourcesStrip(note) {
+  const strip = el('div', { className: 'note__sources' });
+  for (const src of (note.sources || [])) {
+    strip.appendChild(renderSourceChip(src));
+  }
+  if (!note.redacted) {
+    strip.appendChild(el('button', {
+      type: 'button', className: 'note__add-source',
+      onclick: () => openSourceModal(note.id),
+    }, '+ Add source'));
+  }
+  return strip;
+}
+
+function renderSourceChip(src) {
+  if (src.redacted) {
+    return el('span', {
+      className: 'source-chip source-chip--redacted',
+      title: 'Source redacted; not available.',
+    },
+      el('span', { className: 'source-chip__kind' }, src.kind),
+      ' redacted source',
+    );
+  }
+  // Click behaviour depends on kind:
+  //   link        → window.open('/api/sources/{id}/open') so the
+  //                 audited 302 lands in a new tab. The raw href is
+  //                 NEVER rendered as an <a href="https://…"> — that
+  //                 would skip the audit + leak the URL to the DOM.
+  //   excerpt/observation → audited GET /api/sources/{id} then show
+  //                 the detail modal with the decrypted body.
+  return el('button', {
+    type: 'button', className: 'source-chip',
+    onclick: () => activateSource(src),
+  },
+    el('span', { className: 'source-chip__kind' }, src.kind),
+    el('span', {}, src.label || `(${src.kind})`),
+  );
+}
+
+function activateSource(src) {
+  if (src.kind === 'link') {
+    // Open in a new tab via the audited endpoint. Browser issues a
+    // GET, server audits, server 302s to the URL. Never a direct
+    // href to the external site.
+    window.open(`/api/sources/${encodeURIComponent(src.id)}/open`, '_blank', 'noopener,noreferrer');
+    return;
+  }
+  openSourceDetail(src.id);
+}
+
+// --- Add-source modal ---
+
+function openSourceModal(noteId) {
+  state.sourceTargetNoteId = noteId;
+  $('#source-error').hidden = true;
+  $('#source-error').textContent = '';
+  $('#source-label').value = '';
+  $('#source-url').value = '';
+  $('#source-body').value = '';
+  // Default to link kind.
+  document.querySelectorAll('input[name=source-kind]').forEach(r => { r.checked = (r.value === 'link'); });
+  updateSourceModalKind();
+  $('#source-modal').hidden = false;
+}
+
+function closeSourceModal() {
+  state.sourceTargetNoteId = null;
+  $('#source-modal').hidden = true;
+}
+
+function updateSourceModalKind() {
+  const kind = (document.querySelector('input[name=source-kind]:checked') || {}).value || 'link';
+  const urlField = $('#source-url-field');
+  const bodyField = $('#source-body-field');
+  const bodyLabel = $('#source-body-label');
+  const bodyTA = $('#source-body');
+  if (kind === 'link') {
+    urlField.hidden = false;
+    bodyField.hidden = true;
+  } else {
+    urlField.hidden = true;
+    bodyField.hidden = false;
+    if (kind === 'excerpt') {
+      bodyLabel.textContent = 'Excerpt';
+      bodyTA.placeholder = 'Paste the text fragment. Encrypted at rest.';
+    } else {
+      bodyLabel.textContent = 'Observation (human-authored)';
+      bodyTA.placeholder = 'Your direct observation. Encrypted at rest.';
+    }
+  }
+}
+
+async function submitSource() {
+  const errEl = $('#source-error');
+  errEl.hidden = true; errEl.textContent = '';
+  if (!state.sourceTargetNoteId) return;
+  const kind = (document.querySelector('input[name=source-kind]:checked') || {}).value || 'link';
+  const label = $('#source-label').value.trim();
+  const url = $('#source-url').value.trim();
+  const body = $('#source-body').value.trim();
+  const payload = { kind };
+  if (label) payload.label = label;
+  if (kind === 'link') {
+    if (!url) { showSourceError('URL is required for a link source.'); return; }
+    payload.url = url;
+  } else {
+    if (!body) { showSourceError('Content is required for excerpt or observation.'); return; }
+    payload.body = body;
+  }
+  try {
+    await api('POST', `/api/coaching-notes/${state.sourceTargetNoteId}/sources`, payload);
+    closeSourceModal();
+    await refreshTimeline();
+  } catch (err) {
+    showSourceError(err.message || 'Could not attach source.');
+  }
+}
+
+function showSourceError(msg) {
+  const errEl = $('#source-error');
+  errEl.hidden = false;
+  errEl.textContent = msg;
+}
+
+// --- Source detail modal (excerpt / observation) ---
+
+async function openSourceDetail(sourceId) {
+  try {
+    const resp = await api('GET', `/api/sources/${encodeURIComponent(sourceId)}`);
+    const meta = $('#source-detail-meta');
+    meta.innerHTML = '';
+    const rows = [
+      ['Kind', resp.kind],
+      ['Label', resp.label || '(no label)'],
+      ['Author', resp.authorName || '(unknown)'],
+      ['Created', formatDate(resp.createdAt)],
+    ];
+    if (resp.redacted) {
+      rows.push(['Status', 'Redacted']);
+      if (resp.redactedAt) rows.push(['Redacted', formatDate(resp.redactedAt)]);
+      if (resp.redactedByName) rows.push(['Redacted by', resp.redactedByName]);
+    }
+    for (const [k, v] of rows) {
+      meta.appendChild(el('dt', {}, k));
+      meta.appendChild(el('dd', {}, v));
+    }
+    $('#source-detail-body').textContent = resp.redacted
+      ? ''
+      : (resp.body || '');
+    $('#source-detail-modal').hidden = false;
+  } catch (err) {
+    console.error('openSourceDetail failed:', err);
+    // Tiny inline error: the user will retry. We deliberately don't
+    // re-show a banner; the chip just doesn't open.
+  }
+}
+
+function closeSourceDetail() { $('#source-detail-modal').hidden = true; }
 
 // --- Redaction modal ---
 
@@ -807,6 +979,11 @@ async function init() {
   $('#signin-dev-btn').addEventListener('click', openActorModal);
   $$('[data-close-actor-modal]').forEach(b => b.addEventListener('click', closeActorModal));
   $$('[data-close-modal]').forEach(b => b.addEventListener('click', closeRedactionModal));
+  $$('[data-close-source-modal]').forEach(b => b.addEventListener('click', closeSourceModal));
+  $$('[data-close-source-detail]').forEach(b => b.addEventListener('click', closeSourceDetail));
+  $('#source-submit').addEventListener('click', submitSource);
+  document.querySelectorAll('input[name=source-kind]').forEach(r =>
+    r.addEventListener('change', updateSourceModalKind));
   $('#redaction-submit').addEventListener('click', submitRedaction);
   $('#composer-submit').addEventListener('click', submitNote);
   $('#composer-correction-clear').addEventListener('click', () => {

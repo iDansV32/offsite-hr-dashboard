@@ -234,6 +234,47 @@ UI: when `/api/me` reports `role='policy_owner'`, the lead dashboard
 is hidden and the queue view is shown instead. Lead users never see
 the queue chrome.
 
+### Sources (M2.3)
+
+Coaching notes can be grounded in evidence via "sources." Three
+kinds in v0.5:
+
+| kind | shape | encryption |
+|---|---|---|
+| `link` | external URL | cleartext (URL is the audit target) |
+| `excerpt` | quoted text from another system | encrypted at rest |
+| `observation` | human-authored observation | encrypted at rest |
+
+| route | who | what |
+|---|---|---|
+| `POST /api/coaching-notes/{id}/sources` | note author | Attach a source. Body: `{ kind, label?, url?, body? }`. Validated server-side; encrypted as needed. |
+| `GET /api/sources/{id}` | anyone with parent-note visibility | Audited (`purpose=source_view`). Returns metadata + decrypted body for excerpt/observation, metadata only for link. **The URL for a link source is NEVER on this endpoint.** |
+| `GET /api/sources/{id}/open` | anyone with parent-note visibility | Audited, then `302` to the URL. Only valid for `kind=link`. Non-link, redacted, and unauthorised actors all get a uniform `404` — the redirect `Location` header is never set in those cases, so the URL never leaks. `Cache-Control: no-store` + `Referrer-Policy: no-referrer`. |
+
+Timeline lists include a **metadata-only** `sources` field per note
+(id, kind, label, authorName, createdAt, redacted). Body and URL
+never appear there — every content surface is audited.
+
+Visibility: a source is readable iff its parent timeline entry is
+readable. The DB-level SELECT policy defers to `timeline_entries`'
+RLS via an `EXISTS` subquery, so adding sources didn't introduce a
+new visibility surface — it inherits the coaching note's.
+
+Independent redaction: `coaching.RedactSource` is available at the
+service layer (policy_owner only; same defence-in-depth as note
+redaction). A redacted source becomes a tombstone chip on the
+lead's timeline; the parent note is unchanged. No UI surface for
+source redaction in M2.3 — deferred until a clear product flow
+exists.
+
+UI: each non-redacted note shows attached source chips + an
+"Add source" affordance. Clicking a link chip opens the audited
+`/open` route in a new tab (never a raw `href` — the URL stays
+out of the DOM until the audit fires). Clicking an excerpt /
+observation chip opens a small detail modal that hits the audited
+detail endpoint. Redacted sources render as disabled tombstone
+chips.
+
 Startup invariants enforced by `api.NewServer` (M2.0a):
 
 Universal:

@@ -214,6 +214,70 @@
     </div>
   </div>
 
+  <!-- Add-source modal. Opened from the "Add source" button on any
+       non-redacted note. Three kinds: link / excerpt / observation. -->
+  <div class="modal" id="source-modal" hidden>
+    <div class="modal__backdrop" data-close-source-modal></div>
+    <div class="modal__panel" role="dialog" aria-labelledby="source-modal-title">
+      <h2 id="source-modal-title" class="modal__title">Attach a source</h2>
+      <p class="modal__copy">
+        Ground the note in evidence. Sources stay attached to this note
+        and inherit its visibility.
+      </p>
+      <div class="source-modal__kinds" role="radiogroup" aria-label="Source kind">
+        <label class="source-modal__kind">
+          <input type="radio" name="source-kind" value="link" checked>
+          <span class="source-modal__kind-title">Link</span>
+          <span class="source-modal__kind-secondary">External URL (PR, ticket, doc).</span>
+        </label>
+        <label class="source-modal__kind">
+          <input type="radio" name="source-kind" value="excerpt">
+          <span class="source-modal__kind-title">Excerpt</span>
+          <span class="source-modal__kind-secondary">Pasted text from another system. Encrypted at rest.</span>
+        </label>
+        <label class="source-modal__kind">
+          <input type="radio" name="source-kind" value="observation">
+          <span class="source-modal__kind-title">Observation</span>
+          <span class="source-modal__kind-secondary">Human-authored observation. Encrypted at rest.</span>
+        </label>
+      </div>
+      <label class="modal__field">
+        <span class="modal__field-label">Label (optional)</span>
+        <input type="text" id="source-label" placeholder="Short title — what is this?" autocomplete="off">
+      </label>
+      <label class="modal__field" id="source-url-field">
+        <span class="modal__field-label">URL</span>
+        <input type="url" id="source-url" placeholder="https://…" autocomplete="off">
+      </label>
+      <label class="modal__field" id="source-body-field" hidden>
+        <span class="modal__field-label" id="source-body-label">Excerpt</span>
+        <textarea id="source-body" rows="5" placeholder=""></textarea>
+      </label>
+      <div class="modal__actions">
+        <button type="button" class="modal__cancel" data-close-source-modal>Cancel</button>
+        <button type="button" class="modal__submit" id="source-submit">Attach</button>
+      </div>
+      <p class="modal__error" id="source-error" hidden></p>
+    </div>
+  </div>
+
+  <!-- Source detail modal. Opened when the user clicks an
+       excerpt/observation chip. Audited via GET /api/sources/{id}. -->
+  <div class="modal" id="source-detail-modal" hidden>
+    <div class="modal__backdrop" data-close-source-detail></div>
+    <div class="modal__panel" role="dialog" aria-labelledby="source-detail-title">
+      <h2 id="source-detail-title" class="modal__title">Source</h2>
+      <dl class="source-detail__meta" id="source-detail-meta"></dl>
+      <section class="source-detail__body">
+        <h3 class="source-detail__body-heading">Content</h3>
+        <p class="source-detail__body-text" id="source-detail-body"></p>
+      </section>
+      <div class="modal__actions">
+        <button type="button" class="modal__cancel" data-close-source-detail>Close</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Dev actor selector modal. Only opened from the sign-in view's
        "Sign in as dev actor" path, or from the topbar "Switch actor"
        button when running with DEV_AUTH_ENABLED. -->

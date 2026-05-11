@@ -60,6 +60,11 @@ type timelineNote struct {
 	// Pending redaction request metadata, when one exists. Never
 	// includes decrypted justification — only the canonical category.
 	PendingRedaction *pendingRedactionInfo `json:"pendingRedaction,omitempty"`
+
+	// Sources attached to this note, metadata only. Body and URL
+	// surface through /api/sources/{id} and /api/sources/{id}/open
+	// respectively — both audited.
+	Sources []sourceListItem `json:"sources,omitempty"`
 }
 
 type pendingRedactionInfo struct {
@@ -158,6 +163,50 @@ type resolvedQueueItem struct {
 
 type resolvedQueueResponse struct {
 	Resolved []resolvedQueueItem `json:"resolved"`
+}
+
+// ---- Sources (M2.3) ----
+
+type attachSourceRequest struct {
+	Kind  string `json:"kind"`
+	Label string `json:"label,omitempty"`
+	URL   string `json:"url,omitempty"`
+	Body  string `json:"body,omitempty"`
+}
+
+type attachSourceResponse struct {
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
+}
+
+// sourceListItem is the metadata-only shape included on each
+// timeline note. body and url NEVER appear here — clients use
+// GET /api/sources/{id} or /open to reach content, both of which
+// are audited.
+type sourceListItem struct {
+	ID         string `json:"id"`
+	Kind       string `json:"kind"`
+	Label      string `json:"label,omitempty"`
+	AuthorName string `json:"authorName,omitempty"`
+	CreatedAt  string `json:"createdAt"`
+	Redacted   bool   `json:"redacted"`
+}
+
+// sourceDetailResponse is what GET /api/sources/{id} returns. body
+// is populated only for excerpt/observation when not redacted;
+// url is NEVER populated on this endpoint (the /open route is the
+// only audited path to a link's URL).
+type sourceDetailResponse struct {
+	ID             string `json:"id"`
+	Kind           string `json:"kind"`
+	Label          string `json:"label,omitempty"`
+	AuthorName     string `json:"authorName,omitempty"`
+	CreatedAt      string `json:"createdAt"`
+	Body           string `json:"body,omitempty"`
+	Redacted       bool   `json:"redacted"`
+	RedactedAt     string `json:"redactedAt,omitempty"`
+	RedactedByName string `json:"redactedByName,omitempty"`
+	RedactedReason string `json:"redactedReason,omitempty"`
 }
 
 // redactionQueueDetailResponse adds the decrypted body and (optional)

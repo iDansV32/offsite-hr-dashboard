@@ -306,6 +306,12 @@ func (s *Server) Handler() http.Handler {
 	// 1.22 mux ranks more-specific patterns first regardless of
 	// declaration order, but listing /resolved first keeps intent
 	// readable.)
+	// Sources (M2.3). All paths audit-checked at the service layer.
+	// /open is registered before /{id} so the literal segment wins.
+	apiMux.HandleFunc("POST /api/coaching-notes/{id}/sources", s.handleAttachSource)
+	apiMux.HandleFunc("GET /api/sources/{id}/open", s.handleOpenSource)
+	apiMux.HandleFunc("GET /api/sources/{id}", s.handleReadSource)
+
 	apiMux.HandleFunc("GET /api/redaction-queue", s.handleListRedactionQueue)
 	apiMux.HandleFunc("GET /api/redaction-queue/resolved", s.handleListResolvedRedactionQueue)
 	apiMux.HandleFunc("GET /api/redaction-queue/{requestId}", s.handleRedactionQueueDetail)

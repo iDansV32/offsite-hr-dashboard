@@ -985,6 +985,334 @@ func TestQueue_DoubleResolveFails(t *testing.T) {
 	}
 }
 
+// ---- M2.3b: source API + UI invariants ----
+
+// seedNoteAndSource creates a coaching note as fx.lead1 and attaches
+// one link source + one excerpt source to it. Returns (noteID,
+// linkSourceID, excerptSourceID).
+func seedNoteAndSource(t *testing.T, srv *httptest.Server, fx *fixture) (string, string, string) {
+	t.Helper()
+	createBody, _ := json.Marshal(map[string]any{
+		"subjectId": fx.contractorA.String(),
+		"body":      "parent note for source tests",
+		"kind":      "shared",
+	})
+	raw := doRequest(t, srv, "POST", "/api/coaching-notes", fx.lead1, createBody)
+	var note struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &note)
+
+	// Link source.
+	linkBody, _ := json.Marshal(map[string]any{
+		"kind":  "link",
+		"label": "Q2 PR review",
+		"url":   "https://example.com/pr/123",
+	})
+	linkRaw := doRequest(t, srv, "POST", "/api/coaching-notes/"+note.ID+"/sources", fx.lead1, linkBody)
+	var ls struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(linkRaw, &ls)
+
+	// Excerpt source.
+	excBody, _ := json.Marshal(map[string]any{
+		"kind":  "excerpt",
+		"label": "From Q3 retro",
+		"body":  "EXCERPT-BODY-MUST-NOT-LEAK-IN-TIMELINE-LIST",
+	})
+	excRaw := doRequest(t, srv, "POST", "/api/coaching-notes/"+note.ID+"/sources", fx.lead1, excBody)
+	var es struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(excRaw, &es)
+
+	return note.ID, ls.ID, es.ID
+}
+
+func TestSources_TimelineListMetadataOnly(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	noteID, linkID, _ := seedNoteAndSource(t, srv, fx)
+
+	tlBody := doRequest(t, srv, "GET",
+		"/api/contractors/"+fx.contractorA.String()+"/timeline", fx.lead1, nil)
+
+	// The timeline JSON must NOT contain the excerpt body or the
+	// raw URL — both are content surfaces that only the audited
+	// /api/sources endpoints expose.
+	if strings.Contains(string(tlBody), "EXCERPT-BODY-MUST-NOT-LEAK") {
+		t.Errorf("timeline leaked excerpt body: %s", tlBody)
+	}
+	if strings.Contains(string(tlBody), "https://example.com/pr/123") {
+		t.Errorf("timeline leaked raw URL: %s", tlBody)
+	}
+
+	// But it MUST contain the metadata — at least the linkID and a
+	// "kind":"link" shape.
+	if !strings.Contains(string(tlBody), linkID) {
+		t.Errorf("timeline missing link source id %q: %s", linkID, tlBody)
+	}
+
+	// Decode and shape-check: each source item carries only
+	// metadata fields. body / url MUST be absent.
+	var tl struct {
+		Notes []struct {
+			ID      string `json:"id"`
+			Sources []map[string]any `json:"sources"`
+		} `json:"notes"`
+	}
+	if err := json.Unmarshal(tlBody, &tl); err != nil {
+		t.Fatalf("decode timeline: %v", err)
+	}
+	var target *map[string]any
+	for _, n := range tl.Notes {
+		if n.ID != noteID {
+			continue
+		}
+		for _, s := range n.Sources {
+			if s["id"] == linkID {
+				target = &s
+			}
+			if _, present := s["body"]; present {
+				t.Errorf("timeline source item carries body field: %+v", s)
+			}
+			if _, present := s["url"]; present {
+				t.Errorf("timeline source item carries url field: %+v", s)
+			}
+		}
+	}
+	if target == nil {
+		t.Errorf("seeded link source not found in timeline")
+	}
+}
+
+func TestSources_AttachRequiresCSRFOnRealSession(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+
+	// Seed a note as the lead via dev-auth first.
+	createBody, _ := json.Marshal(map[string]any{
+		"subjectId": fx.contractorA.String(),
+		"body":      "csrf test parent",
+		"kind":      "shared",
+	})
+	raw := doRequest(t, srv, "POST", "/api/coaching-notes", fx.lead1, createBody)
+	var note struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &note)
+
+	// Build a real session for the lead so the CSRF check applies.
+	pool := openPool(t)
+	defer pool.Close()
+	identityID := seedIdentityForPerson(t, pool, fx.lead1)
+	store := &auth.SessionStore{Pool: pool}
+	sess, rawCookie, err := store.Create(context.Background(),
+		fx.lead1, identityID, "test-ua", 1*time.Minute, 1*time.Minute)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+
+	srcBody := []byte(`{"kind":"link","label":"CSRF check","url":"https://example.com/csrf"}`)
+
+	// No CSRF token → 403.
+	r1 := sessionRequest(t, srv, "POST",
+		"/api/coaching-notes/"+note.ID+"/sources", rawCookie, "", srcBody)
+	r1.Body.Close()
+	if r1.StatusCode != http.StatusForbidden {
+		t.Errorf("attach without CSRF: got %d, want 403", r1.StatusCode)
+	}
+
+	// With CSRF token → 201.
+	r2 := sessionRequest(t, srv, "POST",
+		"/api/coaching-notes/"+note.ID+"/sources", rawCookie, sess.CSRFToken, srcBody)
+	r2.Body.Close()
+	if r2.StatusCode != http.StatusCreated {
+		t.Errorf("attach with CSRF: got %d, want 201", r2.StatusCode)
+	}
+}
+
+func TestSources_DetailAuditsRead(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	_, _, excID := seedNoteAndSource(t, srv, fx)
+
+	// Count audit rows for record_id = excID BEFORE.
+	migURL := os.Getenv("DATABASE_URL")
+	mig, err := pgxpool.New(context.Background(), migURL)
+	if err != nil {
+		t.Fatalf("connect migration pool: %v", err)
+	}
+	defer mig.Close()
+	var before int
+	if err := mig.QueryRow(context.Background(), `
+		SELECT count(*) FROM audit.read_authorization_decisions
+		WHERE record_type = 'source' AND record_id = $1`,
+		excID,
+	).Scan(&before); err != nil {
+		t.Fatalf("count audit before: %v", err)
+	}
+
+	// Fetch detail.
+	body := doRequest(t, srv, "GET", "/api/sources/"+excID, fx.lead1, nil)
+	if !strings.Contains(string(body), "EXCERPT-BODY-MUST-NOT-LEAK") {
+		t.Errorf("excerpt detail missing decrypted body: %s", body)
+	}
+
+	// One new audit row for the source.
+	var after int
+	if err := mig.QueryRow(context.Background(), `
+		SELECT count(*) FROM audit.read_authorization_decisions
+		WHERE record_type = 'source' AND record_id = $1`,
+		excID,
+	).Scan(&after); err != nil {
+		t.Fatalf("count audit after: %v", err)
+	}
+	if after != before+1 {
+		t.Errorf("audit count: got %d → %d, expected exactly +1", before, after)
+	}
+}
+
+func TestSources_DetailForLinkExcludesURL(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	_, linkID, _ := seedNoteAndSource(t, srv, fx)
+
+	body := doRequest(t, srv, "GET", "/api/sources/"+linkID, fx.lead1, nil)
+	// /api/sources/{id} for kind=link MUST NOT include the URL.
+	// The /open route is the only way to reach the URL.
+	if strings.Contains(string(body), "example.com/pr/123") {
+		t.Errorf("detail endpoint leaked URL for link source: %s", body)
+	}
+	var shape map[string]any
+	_ = json.Unmarshal(body, &shape)
+	if _, present := shape["url"]; present {
+		t.Errorf("detail JSON contains url key for link source: %+v", shape)
+	}
+}
+
+func TestSources_OpenRedirectsAndAuditsForAuthorized(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	_, linkID, _ := seedNoteAndSource(t, srv, fx)
+
+	migURL := os.Getenv("DATABASE_URL")
+	mig, err := pgxpool.New(context.Background(), migURL)
+	if err != nil {
+		t.Fatalf("connect migration pool: %v", err)
+	}
+	defer mig.Close()
+	var before int
+	_ = mig.QueryRow(context.Background(), `
+		SELECT count(*) FROM audit.read_authorization_decisions
+		WHERE record_type = 'source' AND record_id = $1`, linkID).Scan(&before)
+
+	// Don't auto-follow redirects so we can inspect the 302.
+	req, _ := http.NewRequest("GET", srv.URL+"/api/sources/"+linkID+"/open", nil)
+	req.Header.Set("X-Dev-Actor-Id", fx.lead1.String())
+	client := &http.Client{
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("do: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Errorf("open: got %d, want 302", resp.StatusCode)
+	}
+	if loc := resp.Header.Get("Location"); loc != "https://example.com/pr/123" {
+		t.Errorf("Location: got %q, want the attached URL", loc)
+	}
+	// Cache-Control + Referrer-Policy hardening present.
+	if !strings.Contains(resp.Header.Get("Cache-Control"), "no-store") {
+		t.Errorf("Cache-Control: got %q, want contains no-store", resp.Header.Get("Cache-Control"))
+	}
+	if got := resp.Header.Get("Referrer-Policy"); got != "no-referrer" {
+		t.Errorf("Referrer-Policy: got %q, want no-referrer", got)
+	}
+
+	// Audit row landed.
+	var after int
+	_ = mig.QueryRow(context.Background(), `
+		SELECT count(*) FROM audit.read_authorization_decisions
+		WHERE record_type = 'source' AND record_id = $1`, linkID).Scan(&after)
+	if after != before+1 {
+		t.Errorf("audit count: %d → %d, expected +1", before, after)
+	}
+}
+
+// TestSources_OpenDoesNotLeakURLOnUnauthorized: a lead with no grant
+// on the parent note hits /open and gets a uniform 404. The Location
+// header MUST be absent — leaking the URL via redirect to an
+// unauthorized actor would defeat the audit boundary.
+func TestSources_OpenDoesNotLeakURLOnUnauthorized(t *testing.T) {
+	srv, fx := newTestServer(t)
+	defer srv.Close()
+	_, linkID, _ := seedNoteAndSource(t, srv, fx)
+
+	// L2 has no grant on L1's note → no visibility on its sources.
+	resp := rawRequest(t, srv, "GET", "/api/sources/"+linkID+"/open", fx.lead2, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("unauthorized /open: got %d, want 404", resp.StatusCode)
+	}
+	if loc := resp.Header.Get("Location"); loc != "" {
+		t.Errorf("unauthorized /open leaked Location header: %q", loc)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if strings.Contains(string(body), "example.com/pr/123") {
+		t.Errorf("unauthorized /open leaked URL in body: %s", body)
+	}
+}
+
+// TestSources_AppJSRoutesLinkClicksThroughOpen guards the
+// chip-click contract: opening a link source MUST go through the
+// audited /api/sources/{id}/open route. A regression here would
+// either bypass the audit or leak the URL to the DOM before the
+// audit fires.
+//
+// Positive checks only — the JS contains an explanatory comment
+// that mentions `<a href>` as an anti-pattern, so a "no href= in
+// code" scan over-triggers. Trust the positive invariant: the
+// source-chip handler calls window.open(...) with the audited
+// path, and there is no createElement('a') / setAttribute('href',
+// 'http...') anywhere in the file.
+func TestSources_AppJSRoutesLinkClicksThroughOpen(t *testing.T) {
+	srv, _ := newTestServer(t)
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/app.js")
+	if err != nil {
+		t.Fatalf("get app.js: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+
+	if !strings.Contains(string(body), "/api/sources/") {
+		t.Errorf("app.js missing /api/sources/ reference")
+	}
+	if !strings.Contains(string(body), "/open") {
+		t.Errorf("app.js missing /open route reference — chips would skip the audit")
+	}
+	// No code path constructs an external-URL anchor in the DOM.
+	// (Comments referring to the anti-pattern are fine; actual
+	// code patterns are not.)
+	for _, forbidden := range []string{
+		`createElement("a")`,
+		`createElement('a')`,
+		`setAttribute("href"`,
+		`setAttribute('href'`,
+		`.href = "http`,
+		`.href = 'http`,
+	} {
+		if strings.Contains(string(body), forbidden) {
+			t.Errorf("app.js contains forbidden raw-href pattern %q", forbidden)
+		}
+	}
+}
+
 // ---- M2.2c: resolution categories + notes ----
 
 func TestQueue_ApproveRequiresCategory(t *testing.T) {

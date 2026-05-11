@@ -176,6 +176,31 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Sources attached to each note. Metadata only — body and URL
+	// surface only through the audited /api/sources/{id} and
+	// /api/sources/{id}/open endpoints, not on this list.
+	for i, n := range notes {
+		entryUUID, _ := uuid.Parse(n.ID)
+		srcs, err := coaching.ListSourcesForEntry(r.Context(), s.pool, actor.PersonID, entryUUID, "timeline_view")
+		if err != nil {
+			// Per-note listing failure shouldn't fail the whole timeline.
+			slog.Warn("api: ListSourcesForEntry failed", "entry_id", entryUUID, "err", err)
+			continue
+		}
+		items := make([]sourceListItem, 0, len(srcs))
+		for _, src := range srcs {
+			items = append(items, sourceListItem{
+				ID:         src.ID.String(),
+				Kind:       string(src.Kind),
+				Label:      src.Label,
+				AuthorName: src.AuthorName,
+				CreatedAt:  formatTime(src.CreatedAt),
+				Redacted:   src.Redacted,
+			})
+		}
+		notes[i].Sources = items
+	}
+
 	canWrite, err := s.contractorCanWrite(r.Context(), actor.PersonID, contractorID)
 	if err != nil {
 		writeServerError(w, err)
