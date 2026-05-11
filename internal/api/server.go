@@ -32,10 +32,12 @@
 package api
 
 import (
+	"context"
 	"embed"
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -265,6 +267,12 @@ func validateProdDBURL(name, url, defaultPasswordSubstring string) error {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
+	// Health endpoints. Public, no auth, no CSRF, no rate limit
+	// (operational probes should never be rejected by an
+	// over-eager limiter). No sensitive config in the responses.
+	mux.HandleFunc("GET /healthz", s.handleHealthz)
+	mux.HandleFunc("GET /readyz", s.handleReadyz)
+
 	// Public auth endpoints: /auth/info has no rate limit (cheap GET);
 	// /auth/login + /auth/callback are per-IP to slow brute attempts.
 	mux.HandleFunc("GET /auth/info", s.auth.HandleInfo)
@@ -304,7 +312,48 @@ func (s *Server) Handler() http.Handler {
 	}
 	mux.Handle("/", http.FileServerFS(webSub))
 
-	return recoveryMiddleware(mux)
+	// Outer wrap order (top = outermost):
+	//   RequestLogMiddleware — generates request_id, captures status
+	//   recoveryMiddleware   — catches handler panics, writes 500
+	//   [route-specific middleware: rate limit / auth / csrf]
+	//   handler
+	//
+	// Recovery sits INSIDE log so the eventual http_request log line
+	// captures recovery's 500 in the status field. The log middleware
+	// itself is straight-line code; a panic there is virtually
+	// impossible, and we accept that risk to avoid the alternative
+	// (status=0 / status=200 on every panic).
+	return auth.RequestLogMiddleware(recoveryMiddleware(mux))
+}
+
+// handleHealthz reports process liveness. Does not touch the database,
+// does not return any configuration. The probe just needs to know
+// "is the binary still up and serving HTTP?".
+func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(`{"status":"ok"}`))
+}
+
+// handleReadyz reports whether the server is ready to handle requests.
+// Checks DB connectivity with a cheap `SELECT 1`. Returns 503 if the
+// pool can't acquire / query within a short timeout.
+func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	var one int
+	if err := s.pool.QueryRow(ctx, "SELECT 1").Scan(&one); err != nil {
+		// Do NOT include the error string in the response — it could
+		// carry connection-string details on some drivers. Logged
+		// server-side instead.
+		slog.Warn("readyz: db check failed", "err", err)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"status":"db_unavailable"}`))
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(`{"status":"ready"}`))
 }
 
 // EnvConfig builds a Config from process environment. Convenience for

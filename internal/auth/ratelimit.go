@@ -110,6 +110,7 @@ func (l *Limiter) RateLimitByIP(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := remoteIP(r)
 		if !l.Allow(key) {
+			stampRateLimitedOnRequestInfo(r.Context())
 			writeRateLimited(w)
 			return
 		}
@@ -128,6 +129,7 @@ func (l *Limiter) RateLimitByActor(next http.Handler) http.Handler {
 			// Fall back to per-IP if context binding got skipped —
 			// fail closed rather than open.
 			if !l.Allow("noactor:" + remoteIP(r)) {
+				stampRateLimitedOnRequestInfo(r.Context())
 				writeRateLimited(w)
 				return
 			}
@@ -136,6 +138,7 @@ func (l *Limiter) RateLimitByActor(next http.Handler) http.Handler {
 		}
 		key := actorRateKey(actor)
 		if !l.Allow(key) {
+			stampRateLimitedOnRequestInfo(r.Context())
 			writeRateLimited(w)
 			return
 		}

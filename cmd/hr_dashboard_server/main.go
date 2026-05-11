@@ -29,9 +29,24 @@ func main() {
 	}
 }
 
+// configureLogging swaps slog.Default for a JSON handler in
+// production-tagged environments (so logs are machine-parseable by an
+// aggregator) and keeps the default text handler locally (so they're
+// readable in a terminal). Called once, before any logging happens.
+func configureLogging(env string) {
+	switch env {
+	case "production", "prod", "staging":
+		slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{
+			Level: slog.LevelInfo,
+		})))
+	}
+}
+
 func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	configureLogging(os.Getenv("HR_ENV"))
 
 	cfg := api.EnvConfig()
 	if cfg.AppDBURL == "" {

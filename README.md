@@ -142,6 +142,49 @@ single-process, in-memory — adequate for a one-replica prototype, not
 a multi-replica production. Replacing it with a shared backing store
 is on the post-M2.0 list.
 
+### Logging & health (M2.0c)
+
+Every HTTP request emits a single structured `http_request` log line
+with these fields:
+
+| field | meaning |
+|---|---|
+| `method` | request method |
+| `path` | request URL path |
+| `status` | response status (recovered panics show 500) |
+| `duration_ms` | total handler duration |
+| `request_id` | per-request UUID, also returned as `X-Request-Id` header |
+| `actor_id` | authenticated actor's `person_id`, empty for anonymous |
+| `auth_mode` | `session` / `dev` / `anonymous` |
+| `rate_limited` | `true` when the rate limiter denied the request |
+
+The log middleware is body-blind: request bodies, response bodies,
+cookies, `X-CSRF-Token`, `X-Dev-Actor-Id`, and `Authorization` headers
+never appear in log output. The operational `request_id` here is
+distinct from the audit-layer request IDs that coaching reads/writes
+generate; they can be correlated later but are kept separate so
+operational logs and the immutable audit trail evolve independently.
+
+Format: text (logfmt-style) in local dev, JSON in `HR_ENV=staging`
+/ `production` / `prod`. The handler is set in `cmd/hr_dashboard_server`
+before any request is served.
+
+Panics are caught by `recoveryMiddleware`. The client gets a generic
+500. The operator gets a `panic in handler` log line with
+`request_id`, `path`, `method`, and the panic value. The panic value
+is logged because operators need it to debug; it is never returned
+in the response body.
+
+Health probes:
+
+| route | check | failure mode |
+|---|---|---|
+| `GET /healthz` | process is alive | n/a (no checks) |
+| `GET /readyz` | `SELECT 1` against `APP_DATABASE_URL` (2s timeout) | 503 |
+
+Both are public, outside auth / CSRF / rate-limit. Neither returns
+configuration in its body.
+
 Startup invariants enforced by `api.NewServer` (M2.0a):
 
 Universal:

@@ -17,6 +17,14 @@ _Hardening since M1 acceptance:_
   writes (per actor). `POST /auth/logout` moved behind
   `RequireSession + RequireCSRFForWrites`. See the README for the
   bucket configuration.
+* **M2.0c — structured logs + health:** every HTTP request emits a
+  single structured log line with `method / path / status / duration_ms
+  / request_id / actor_id / auth_mode / rate_limited`. The middleware
+  is body-blind (no note text, no CSRF tokens, no session tokens, no
+  cookies in logs). Panic recovery logs `request_id` + panic class,
+  client gets generic 500. `GET /healthz` (process alive) and
+  `GET /readyz` (DB `SELECT 1`) are public, outside auth / CSRF /
+  rate-limit. Logs format as logfmt in dev, JSON in `staging`/`prod`.
 
 
 This is a working v0.5 prototype, not a production system. It is safe
@@ -139,11 +147,13 @@ blocking.
     you can't decrypt is not a backup.
 
 ### Operability
-12. **Health endpoint + dependency check** (DB reachable, encryption
-    key loaded). Currently the server boots silently and only fails on
-    first request.
-13. **Structured logs** shipped somewhere queryable, with PII fields
-    explicitly redacted at log boundary.
+12. _(M2.0c: `/healthz` + `/readyz` added.)_ Encryption-key liveness
+    is still implicit — `HR_COACHING_NOTE_KEY` is checked at startup
+    but not surfaced on `/readyz`. Worth flagging if a future deploy
+    can hot-swap keys.
+13. _(M2.0c: structured per-request logs in place, body-blind.)_ Real
+    deploys still need a log aggregator + retention policy + alerting
+    on the structured fields.
 14. **Metrics** for request volume, audit-row insert rate, redaction
     request rate, login failure rate.
 15. **Deployment story**: container image, secrets injection,

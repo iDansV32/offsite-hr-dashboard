@@ -44,6 +44,7 @@ func (h *Handlers) RequireSession(devAuthEnabled bool) func(http.Handler) http.H
 						return
 					}
 					ctx := WithActor(r.Context(), actor)
+					stampActorOnRequestInfo(ctx, actor, "dev")
 					next.ServeHTTP(w, r.WithContext(ctx))
 					return
 				}
@@ -71,6 +72,7 @@ func (h *Handlers) RequireSession(devAuthEnabled bool) func(http.Handler) http.H
 				return
 			}
 			ctx := WithActor(r.Context(), actor)
+			stampActorOnRequestInfo(ctx, actor, "session")
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
