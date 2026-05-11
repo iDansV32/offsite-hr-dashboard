@@ -25,13 +25,22 @@
 package api
 
 import (
+	"embed"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// staticFiles embeds the /web directory at the repo root into the
+// binary. The lead UI is served from here; no separate frontend
+// deployment.
+//
+//go:embed all:web
+var staticFiles embed.FS
 
 type Config struct {
 	Addr          string
@@ -78,13 +87,17 @@ func validate(cfg Config) error {
 
 // Handler returns the configured http.Handler. main.go wraps this with
 // http.Server for ListenAndServe; tests use httptest.NewServer with it.
+//
+// Route precedence:
+//   /api/...     -> JSON API behind dev-auth middleware.
+//   /            -> static files embedded from internal/api/web/.
+//
+// Go's stdlib mux gives the longest-prefix match precedence, so /api/
+// always wins over the catch-all root.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
-	// Public route — no auth wrap. (Currently empty; reserved for
-	// future health-check / version endpoints if needed.)
-
-	// Authenticated routes go through devAuthMiddleware.
+	// Authenticated API routes.
 	authMux := http.NewServeMux()
 	authMux.HandleFunc("GET /api/me", s.handleMe)
 	authMux.HandleFunc("GET /api/contractors", s.handleListContractors)
@@ -94,6 +107,16 @@ func (s *Server) Handler() http.Handler {
 
 	authHandler := s.devAuthMiddleware(authMux)
 	mux.Handle("/api/", authHandler)
+
+	// Static files (lead UI). Strip the "web/" prefix from the embed
+	// path so /index.html etc. resolve to the right files.
+	webSub, err := fs.Sub(staticFiles, "web")
+	if err != nil {
+		// Embed paths are validated at build time; this is unreachable
+		// in a correctly-built binary.
+		panic(fmt.Sprintf("api: failed to scope embed FS: %v", err))
+	}
+	mux.Handle("/", http.FileServerFS(webSub))
 
 	return recoveryMiddleware(mux)
 }

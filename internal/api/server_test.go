@@ -65,6 +65,46 @@ func TestStartup_RequiresEncryptionKey(t *testing.T) {
 
 // ---- endpoint tests ----
 
+// TestStaticFiles_ServeRoot: the embedded /web index.html is served
+// at /, doesn't require auth, and contains the expected page title.
+func TestStaticFiles_ServeRoot(t *testing.T) {
+	srv, _ := newTestServer(t)
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("status: %d", resp.StatusCode)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(body), "HR Coaching Record") {
+		t.Errorf("index missing expected title: %s", body[:min(200, len(body))])
+	}
+}
+
+// TestStaticFiles_AppJSServed: app.js is served from the embed and is
+// JavaScript (basic sanity).
+func TestStaticFiles_AppJSServed(t *testing.T) {
+	srv, _ := newTestServer(t)
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/app.js")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("status: %d", resp.StatusCode)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(body), "X-Dev-Actor-Id") {
+		t.Errorf("app.js missing dev auth header reference")
+	}
+}
+
 func TestMe_RequiresActorHeader(t *testing.T) {
 	srv, _ := newTestServer(t)
 	defer srv.Close()

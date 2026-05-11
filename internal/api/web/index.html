@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HR Coaching Record · v0.5</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar__brand">HR Coaching Record <span class="topbar__version">v0.5 · prototype</span></div>
+    <div class="topbar__right">
+      <span class="audited-pill" title="Every read and write on this surface is recorded.">Audited session</span>
+      <div class="actor-selector" id="actor-selector">
+        <span class="actor-selector__label">No actor</span>
+        <button type="button" class="actor-selector__btn" id="actor-selector-btn">Set actor</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="sidebar" id="sidebar">
+      <section class="sidebar__section">
+        <h2 class="sidebar__heading">Active crew</h2>
+        <ul class="sidebar__list" id="sidebar-active"></ul>
+      </section>
+      <section class="sidebar__section sidebar__section--past">
+        <button class="sidebar__heading sidebar__heading--toggle" id="past-toggle" type="button" aria-expanded="false">
+          <span class="sidebar__chevron" aria-hidden="true">▸</span>
+          Past stewardship
+        </button>
+        <ul class="sidebar__list sidebar__list--past" id="sidebar-past" hidden></ul>
+      </section>
+    </aside>
+
+    <section class="content" id="content">
+      <div class="placeholder" id="placeholder">
+        <p>Select a contractor to view their coaching record.</p>
+      </div>
+
+      <article class="profile" id="profile" hidden>
+        <header class="profile__header">
+          <h1 class="profile__name" id="profile-name"></h1>
+          <dl class="profile__meta">
+            <div class="profile__meta-cell">
+              <dt>Stewardship</dt><dd id="profile-stewardship">—</dd>
+            </div>
+            <div class="profile__meta-cell">
+              <dt>Retention</dt><dd>Standard</dd>
+            </div>
+            <div class="profile__meta-cell">
+              <dt>Visibility</dt><dd>Assigned lead only</dd>
+            </div>
+            <div class="profile__meta-cell">
+              <dt>Subject access</dt><dd>Self-serve via policy review</dd>
+            </div>
+          </dl>
+          <p class="disclosure-strip">Write as if eventually disclosed. Notes are encrypted at rest, retained, and may be surfaced to the subject through policy review.</p>
+        </header>
+
+        <section class="timeline" id="timeline" aria-live="polite"></section>
+
+        <section class="composer" id="composer">
+          <h2 class="composer__heading">Add to the record</h2>
+          <div class="composer__kind-group" role="radiogroup" aria-label="Note kind">
+            <label class="composer__kind">
+              <input type="radio" name="kind" value="shared" checked>
+              <span class="composer__kind-title">Shared</span>
+              <span class="composer__kind-secondary">Eligible for future subject view.</span>
+            </label>
+            <label class="composer__kind">
+              <input type="radio" name="kind" value="private">
+              <span class="composer__kind-title">Restricted</span>
+              <span class="composer__kind-secondary">Visible to assigned lead. Subject export requires policy review.</span>
+            </label>
+          </div>
+          <textarea id="composer-body" class="composer__body" placeholder="What did you observe or coach on?"></textarea>
+          <div class="composer__correction" id="composer-correction" hidden>
+            <span class="composer__correction-label">Correction of</span>
+            <code id="composer-correction-target"></code>
+            <button type="button" class="composer__correction-clear" id="composer-correction-clear">Clear</button>
+          </div>
+          <div class="composer__footer">
+            <p class="composer__footer-reminder">Write as if eventually disclosed.</p>
+            <button type="button" class="composer__submit" id="composer-submit">Save note</button>
+          </div>
+          <p class="composer__error" id="composer-error" hidden></p>
+        </section>
+      </article>
+    </section>
+  </main>
+
+  <!-- Redaction request modal -->
+  <div class="modal" id="redaction-modal" hidden>
+    <div class="modal__backdrop" data-close-modal></div>
+    <div class="modal__panel" role="dialog" aria-labelledby="redaction-modal-title">
+      <h2 id="redaction-modal-title" class="modal__title">Request redaction</h2>
+      <p class="modal__copy">A policy reviewer will action the request. The note remains visible until they decide.</p>
+      <label class="modal__field">
+        <span class="modal__field-label">Reason category</span>
+        <select id="redaction-category">
+          <option value="inaccurate">Inaccurate content</option>
+          <option value="inappropriate">Inappropriate content</option>
+          <option value="subject_request">Subject requested</option>
+          <option value="policy_correction">Policy correction</option>
+          <option value="other">Other</option>
+        </select>
+      </label>
+      <label class="modal__field">
+        <span class="modal__field-label">Justification (encrypted, policy-review only)</span>
+        <textarea id="redaction-justification" rows="4" placeholder="Optional. Encrypted at rest; not shown back here."></textarea>
+      </label>
+      <div class="modal__actions">
+        <button type="button" class="modal__cancel" data-close-modal>Cancel</button>
+        <button type="button" class="modal__submit" id="redaction-submit">Submit request</button>
+      </div>
+      <p class="modal__error" id="redaction-error" hidden></p>
+    </div>
+  </div>
+
+  <!-- Actor selector modal -->
+  <div class="modal" id="actor-modal" hidden>
+    <div class="modal__backdrop" data-close-actor-modal></div>
+    <div class="modal__panel" role="dialog" aria-labelledby="actor-modal-title">
+      <h2 id="actor-modal-title" class="modal__title">Set dev actor</h2>
+      <p class="modal__copy">Paste a lead's UUID. This is a prototype-only mechanism; production auth replaces it entirely.</p>
+      <label class="modal__field">
+        <span class="modal__field-label">Lead UUID</span>
+        <input type="text" id="actor-uuid" placeholder="00000000-0000-0000-0000-000000000000" autocomplete="off">
+      </label>
+      <div class="modal__actions">
+        <button type="button" class="modal__cancel" data-close-actor-modal>Cancel</button>
+        <button type="button" class="modal__submit" id="actor-submit">Sign in</button>
+      </div>
+      <p class="modal__error" id="actor-error" hidden></p>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
