@@ -36,6 +36,35 @@ _Hardening since M1 acceptance:_
   invisible to them. UI branches on `/api/me` role: policy_owners
   land directly on the queue view.
 
+## Open follow-ups
+
+Logged at acceptance time and held here so future-me sees them before
+declaring a slice "done for real."
+
+### From M2.1 acceptance (2026-05-11)
+
+1. **Audit target refinement.** `coaching.ReadForRedactionReview`
+   currently writes `audit.read_*` rows with
+   `record_id = redaction_request.id`. The two are 1:1 with the
+   underlying `timeline_entry.id`, so audit lookups still resolve,
+   but the natural pointer is the coaching note. Refactor:
+   widen `audit.DeciderExtras` to override `RecordID` so the
+   decider can fold in the discovered timeline-entry id, the same
+   way it already folds in `SubjectID`. Touches the audit package
+   so worth a small slice on its own.
+2. **Reviewer separation.** Today the role enum allows exactly one
+   role per person, so a single actor can't simultaneously be a lead
+   and a policy_owner. Before production HR use, add an explicit
+   "policy_owner cannot resolve a request they submitted" check —
+   defensible defence-in-depth in case the role model later allows
+   multi-role actors.
+3. **Justification visibility.** Decrypted justification is shown to
+   any policy_owner on the detail view. Acceptable for the v0.5
+   prototype; production needs a written policy on who can read
+   justification text and whether the read should require an
+   explicit purpose/reason field. Possibly a second tier of
+   "policy_owner_senior" or similar.
+
 
 This is a working v0.5 prototype, not a production system. It is safe
 to demo internally and to keep using for design-validation; it is **not**
