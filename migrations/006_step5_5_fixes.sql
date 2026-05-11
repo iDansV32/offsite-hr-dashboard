@@ -25,10 +25,11 @@
 -- ----------------------------------------------------------------------------
 -- Dedicated schema for SECURITY DEFINER policy helpers
 -- ----------------------------------------------------------------------------
--- Owned by hr_dashboard_function_owner (BYPASSRLS, NOLOGIN). All functions
--- in this schema run with definer privileges; nothing else lives here.
--- The narrow surface makes it easier to audit.
-CREATE SCHEMA policy_helpers AUTHORIZATION hr_dashboard_function_owner;
+-- Owned by the migration role (the default for the creator). Step 5.6
+-- amended this from a BYPASSRLS hr_dashboard_function_owner; see the
+-- init script note. The narrow surface still helps audit-ability —
+-- nothing else lives in this schema.
+CREATE SCHEMA policy_helpers;
 GRANT USAGE ON SCHEMA policy_helpers TO hr_dashboard_app;
 
 -- ----------------------------------------------------------------------------

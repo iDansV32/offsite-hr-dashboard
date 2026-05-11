@@ -22,6 +22,44 @@ func pgconnect(ctx context.Context, t *testing.T, url string) (*pgx.Conn, error)
 	return pgx.Connect(ctx, url)
 }
 
+// TestContainment_NoBypassRLSRolesExist asserts that no role in the
+// hr_dashboard database has the BYPASSRLS attribute. Step 5.6 removed
+// the hr_dashboard_function_owner role that previously held BYPASSRLS;
+// this test guards against accidentally re-introducing such a role.
+// The Postgres superuser is excluded — it bypasses RLS by virtue of
+// being superuser, not via the rolbypassrls attribute, and it's
+// outside our application's role boundary anyway.
+//
+// Built-in pg_* roles can be granted BYPASSRLS in newer Postgres
+// versions; they're filtered out to keep the assertion focused on
+// application roles.
+func TestContainment_NoBypassRLSRolesExist(t *testing.T) {
+	h := testharness.New(t)
+	ctx := context.Background()
+
+	rows, err := h.Migration.Query(ctx, `
+		SELECT rolname FROM pg_roles
+		WHERE rolbypassrls = true
+		  AND rolname NOT LIKE 'pg_%'
+		  AND rolname <> 'postgres'`)
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	defer rows.Close()
+
+	var bypassers []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		bypassers = append(bypassers, name)
+	}
+	if len(bypassers) > 0 {
+		t.Errorf("application roles with BYPASSRLS exist: %v — invariant from Doc 1 principle 10 violated", bypassers)
+	}
+}
+
 // TestContainment_ForgedGrantFails: an app-role connection cannot insert
 // a visibility_grant for a record the actor did not author. The
 // SECURITY DEFINER policy helper bypasses RLS to verify authorship; if
