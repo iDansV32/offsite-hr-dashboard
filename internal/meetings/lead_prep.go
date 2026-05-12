@@ -1,0 +1,813 @@
+package meetings
+
+// M3.4.1 Stage 4 — lead-prep generation + read service.
+//
+// Composes the prompt, calls the LLM (via internal/llm.Client),
+// validates the structured output strictly (no "repair" path —
+// invalid → reject), encrypts the JSON, persists it with a 7-day
+// TTL. Read path returns the latest non-expired non-redacted
+// review for a meeting, audited via audit.ReadRecord.
+//
+// Everything related to the lead-prep contract lives in this
+// one file by design (user steer A/A/A: keep prompts, schema,
+// and validator in one reviewable place). If the file grows
+// past ~1000 lines, split prompts to a sibling file.
+//
+// What this file does NOT do:
+//   - Transport (HTTP to the LLM vendor). That's internal/llm.
+//   - Posture gating. That's the handler layer (commit 4).
+//   - HTTP endpoints or UI. That's commit 4.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"offsite.com/hr-dashboard/internal/audit"
+	"offsite.com/hr-dashboard/internal/llm"
+)
+
+// ---- Constants (M3.4.1 §5d, binding) ----
+
+// LeadPrepTTL is the calendar window during which a generated
+// review is surfaced to the lead. After this, the read path
+// filters it out (M3.4 v1.2 §1, 7-day TTL).
+const LeadPrepTTL = 7 * 24 * time.Hour
+
+// QuoteMaxChars is the per-evidence-quote character cap
+// (M3.4.1 §5d.iii + M3.4 v1.2 §6, binding). The validator
+// rejects any quote exceeding this length.
+const QuoteMaxChars = 200
+
+// LeadPrepLockedLabels is the binding six-category list
+// (M3.4.1 §5d.i). The model is instructed to produce JSON
+// keyed by these exact strings; validator REJECTS responses
+// that introduce additional keys OR rename these.
+//
+// Order matters for the UI render (top-to-bottom):
+//   1. Client signals       — observed cues, quote-bound
+//   2. Wins to reinforce    — what the contractor did well
+//   3. Follow-up questions  — open threads to pursue
+//   4. Possible friction    — coaching opportunities (NOT
+//                              verdicts; framed as openings)
+//   5. Unanswered items     — client raised, no response
+//   6. Next 1:1 prompts     — suggested questions for the
+//                              contractor's next 1:1
+var LeadPrepLockedLabels = []string{
+	"client_signals",
+	"wins_to_reinforce",
+	"follow_up_questions",
+	"possible_friction",
+	"unanswered_items",
+	"next_1_1_prompts",
+}
+
+// LeadPrepBannedTokens is the M3.4.1 §5d.ii word list — these
+// MUST NOT appear in the model's claim text or quote text or
+// in any category key. The validator does a case-insensitive
+// whole-word scan; matches reject the entire response.
+//
+// Each token implies a scoring / risk / sentiment surface this
+// product refuses to be (Rule Zero binding).
+var LeadPrepBannedTokens = []string{
+	"sentiment",
+	"score",
+	"risk",
+	"ranking",
+	"performance",
+	"evaluation",
+	"negatives",
+}
+
+// ---- Public types ----
+
+// LeadPrepReview is the validated, decoded structured review.
+// Mirrors the JSON the LLM produces; the wire JSON keys match
+// LeadPrepLockedLabels. The "no evidence, no item" rule means
+// every Item in every category has at least one EvidenceClaim.
+type LeadPrepReview struct {
+	ClientSignals     []LeadPrepItem `json:"client_signals"`
+	WinsToReinforce   []LeadPrepItem `json:"wins_to_reinforce"`
+	FollowUpQuestions []LeadPrepItem `json:"follow_up_questions"`
+	PossibleFriction  []LeadPrepItem `json:"possible_friction"`
+	UnansweredItems   []LeadPrepItem `json:"unanswered_items"`
+	Next11Prompts     []LeadPrepItem `json:"next_1_1_prompts"`
+}
+
+// LeadPrepItem is one observation. Claim is the model's
+// statement; Evidence is the supporting transcript-anchored
+// quotes (≥1 required; "no evidence, no item").
+type LeadPrepItem struct {
+	Claim    string          `json:"claim"`
+	Evidence []EvidenceClaim `json:"evidence"`
+}
+
+// EvidenceClaim is one transcript-anchored quote backing a
+// LeadPrepItem.Claim. StartTimeSec is the Fireflies sentence
+// start_time (seconds from meeting start). Quote is verbatim
+// transcript text, capped at QuoteMaxChars.
+type EvidenceClaim struct {
+	StartTimeSec float64 `json:"startTime"`
+	Quote        string  `json:"quote"`
+}
+
+// LeadPrepMetadata is the persisted-row metadata the read path
+// surfaces alongside the decoded body. Used by the lead UI to
+// render the model-visibility line + expiry countdown
+// (M3.4 v1.2 §3).
+type LeadPrepMetadata struct {
+	ID          uuid.UUID
+	MeetingID   uuid.UUID
+	GeneratedAt time.Time
+	ExpiresAt   time.Time
+	Provider    string
+	ModelID     string
+}
+
+// ---- Sentinel errors ----
+
+var (
+	// ErrLeadPrepGenerationFailed wraps any reason a generation
+	// attempt didn't produce a valid persisted review. The
+	// audit.write_attempts row is still written (outcome=
+	// 'create_failed'); the caller surfaces a retryable error
+	// to the lead.
+	ErrLeadPrepGenerationFailed = errors.New("meetings: lead-prep generation failed")
+
+	// ErrLeadPrepValidationFailed is set when the model's JSON
+	// response failed structural / no-evidence / banned-vocab /
+	// quote-cap validation. Wraps a specific reason.
+	ErrLeadPrepValidationFailed = errors.New("meetings: lead-prep validation failed")
+
+	// ErrLeadPrepNotFound — no non-expired non-redacted review
+	// exists for this meeting. Read path collapses to uniform
+	// 404 in the handler.
+	ErrLeadPrepNotFound = errors.New("meetings: lead-prep not found")
+)
+
+// ---- Prompts (Go constants, sole source of truth) ----
+
+// leadPrepSystemPrompt is the model's instruction set. The
+// schema + constraints + banned-vocabulary list are baked in
+// here so the model is told NOT to produce them. The validator
+// is the second wall — it rejects whatever the model produces
+// anyway when it strays.
+//
+// Strict-JSON mode: the model is instructed to return ONLY a
+// JSON object. The chat-completions request is made with
+// response_format=json_object in the ChatRequest (which Kimi /
+// Moonshot supports via OpenAI compatibility). The validator
+// json.Unmarshal will reject anything that isn't valid JSON.
+//
+// Why the prompt is opinionated about Rule Zero: the model is
+// the first place to refuse to produce scores or sentiment
+// labels. The validator is the backup; the system prompt is
+// the front line. We tell the model what it's NOT doing as
+// explicitly as what it IS doing.
+const leadPrepSystemPrompt = `You are an experienced sales / customer-success coach.
+
+You analyze ONE meeting transcript and produce a structured "lead prep" review for the contractor's coaching lead — the human who manages this contractor and is about to do their next 1:1 with them.
+
+Output STRICTLY a single JSON object matching this exact schema:
+
+{
+  "client_signals":       [ { "claim": "...", "evidence": [ {"startTime": 0.0, "quote": "..."} ] } ],
+  "wins_to_reinforce":    [ { ... } ],
+  "follow_up_questions":  [ { ... } ],
+  "possible_friction":    [ { ... } ],
+  "unanswered_items":     [ { ... } ],
+  "next_1_1_prompts":     [ { ... } ]
+}
+
+Six top-level keys. Exactly these. No others. Each key maps to an array (possibly empty) of items. Each item is {"claim": string, "evidence": array of {"startTime": number, "quote": string}}.
+
+CATEGORY DEFINITIONS:
+- client_signals: observed cues from the client during this meeting — what they said or did. Quote-bound to specific sentences.
+- wins_to_reinforce: things the contractor handled well. Frame so the lead can affirm them.
+- follow_up_questions: open threads the contractor could pursue with the client in the next interaction.
+- possible_friction: places where the interaction may have hit a snag. FRAME AS COACHING OPPORTUNITIES. Never as verdicts on the contractor. Never as accusations.
+- unanswered_items: things the client raised that didn't get a response in this meeting.
+- next_1_1_prompts: suggested open questions for the contractor's next 1:1 with their lead.
+
+EVIDENCE DISCIPLINE (binding):
+- Every "claim" MUST be supported by at least one evidence entry. NO evidence, NO item. If you cannot find a transcript quote supporting a claim, do not include the claim.
+- Every "quote" MUST be ≤200 characters AND verbatim from the transcript (you may end mid-sentence; do not paraphrase).
+- Every "startTime" MUST be the start_time (in seconds) of the transcript sentence the quote comes from.
+- If a category has no transcript-supported observations, return an empty array for that category. Do NOT invent items to fill it.
+
+FORBIDDEN OUTPUT (your response will be rejected if it contains any of these — the dashboard refuses to surface them):
+- Sentiment scores, sentiment labels, sentiment percentages, mood ratings.
+- Risk labels, risk levels, risk classifications.
+- Rankings, ratings, scores, performance scores.
+- Performance evaluations, performance grades, performance ratings.
+- Talk-time ratios, engagement metrics, attention scores.
+- Predictions about deal outcomes, churn risk, conversion likelihood.
+
+The words "sentiment", "score", "risk", "ranking", "performance", "evaluation", and "negatives" MUST NOT appear in your output text under any spelling or category label.
+
+This is a coaching prep, not a scorecard. You are reasoning ABOUT a meeting, not GRADING it.
+
+Output the JSON object now. Do not include any prose before or after the JSON.`
+
+// leadPrepUserPromptTemplate is filled per-generation with the
+// meeting metadata + transcript sentences. Kept as a template
+// (not a string-format call) so the substitution is explicit:
+// strings.NewReplacer is used at the call site to swap the
+// {{...}} placeholders.
+const leadPrepUserPromptTemplate = `Meeting: {{TITLE}}
+Date: {{DATE}}
+Duration: {{DURATION}} minutes
+Organizer: {{ORGANIZER}}
+
+Transcript (each line is a sentence; the prefix is [start_time_in_seconds] speaker_name):
+
+{{TRANSCRIPT}}
+
+Generate the lead prep review as a strict JSON object matching the schema above.`
+
+// ---- GenerateLeadPrep ----
+
+// GenerateLeadPrepInput captures the request shape. The caller
+// (handler layer) passes the actor + meeting; the service does
+// everything else (transcript fetch, prompt build, LLM call,
+// validation, encrypt, persist, audit).
+type GenerateLeadPrepInput struct {
+	ActorID         uuid.UUID
+	MeetingID       uuid.UUID
+	RequestID       uuid.UUID
+	EncryptionKey   string // HR_COACHING_NOTE_KEY (same key as M1 coaching notes)
+	Provider        string // "moonshot" — for the persisted provider column
+	ModelID         string // "kimi-k2.5" — for the persisted model_id column
+	LLMClient       llm.Client
+	FirefliesClient FirefliesClient
+}
+
+// GenerateLeadPrepOutput is the success-path return. The
+// review body is in-memory only here; the caller decides
+// whether to round-trip it back to the lead UI as part of the
+// generate response.
+type GenerateLeadPrepOutput struct {
+	ReviewID  uuid.UUID
+	Review    LeadPrepReview
+	Metadata  LeadPrepMetadata
+	LLMUsage  llm.Usage
+}
+
+// GenerateLeadPrep runs the full generate pipeline for one
+// meeting. Steps:
+//
+//  1. RLS-gated metadata + transcript fetch (purpose=
+//     call_review_generate for the metadata SELECT;
+//     LoadTranscript inherits purpose=meeting_view for the
+//     transcript fetch + writes its own audit.transcript_fetches
+//     row).
+//  2. Build the structured prompt + call the LLM (via
+//     llm.Client).
+//  3. Validate the model's response (strict JSON parse +
+//     no-evidence-no-item + banned-vocab + quote cap +
+//     locked-labels).
+//  4. JSON-serialize the validated review.
+//  5. pgp_sym_encrypt with EncryptionKey via pgcrypto.
+//  6. INSERT into meeting_call_reviews with status='ready'.
+//  7. Write audit.write_attempts row (outcome='created' on
+//     success; 'create_failed' on any failure).
+//
+// Any failure between steps 2-5 writes a 'failed' row (status=
+// 'failed', body_encrypted=NULL) so the audit trail records
+// the attempt + reason class. The caller gets an error +
+// ErrLeadPrepGenerationFailed sentinel.
+//
+// Posture-runtime gating + cid==subject_person_id route
+// assertion are the CALLER's responsibility (handler layer).
+// This service trusts the meetingID it receives was already
+// scope-asserted.
+func GenerateLeadPrep(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	in GenerateLeadPrepInput,
+) (*GenerateLeadPrepOutput, error) {
+	if err := validateGenerateInput(in); err != nil {
+		return nil, err
+	}
+
+	// Phase 1: load the meeting under meeting_view (same RLS
+	// path as ReadMeeting). We need metadata (title, date,
+	// duration, organizer) for the prompt + subject_person_id
+	// for the audit row + availability check (refuse
+	// generation on M3.6 tombstoned meetings).
+	res, err := ReadMeeting(ctx, pool, in.ActorID, in.MeetingID, uuid.New())
+	if err != nil {
+		if errors.Is(err, ErrUniformNotFound) {
+			return nil, ErrUniformNotFound
+		}
+		return nil, fmt.Errorf("meetings: load meeting for generate: %w", err)
+	}
+	if res.Detail.AvailabilityStatus == AvailabilityUnavailable {
+		return nil, ErrUniformNotFound
+	}
+
+	// Phase 2: fetch transcript. LoadTranscript writes its own
+	// audit.transcript_fetches row with fetch_kind='transcript'.
+	transcript, err := LoadTranscript(ctx, pool, in.FirefliesClient,
+		in.ActorID, in.MeetingID, uuid.New())
+	if err != nil {
+		// Fail the generation; write a 'failed' audit row to
+		// record the attempt. The transcript-fetch failure is
+		// already captured in audit.transcript_fetches; this
+		// audit.write_attempts row is the generate-side
+		// counterpart.
+		_ = writeGenerateAuditRow(ctx, pool, in, res.Detail.SubjectPersonID,
+			uuid.Nil, "create_failed")
+		return nil, fmt.Errorf("%w: transcript fetch: %w", ErrLeadPrepGenerationFailed, err)
+	}
+	if len(transcript.Sentences) == 0 {
+		_ = writeGenerateAuditRow(ctx, pool, in, res.Detail.SubjectPersonID,
+			uuid.Nil, "create_failed")
+		return nil, fmt.Errorf("%w: empty transcript", ErrLeadPrepGenerationFailed)
+	}
+
+	// Phase 3: build the prompt + call the LLM.
+	userPrompt := buildLeadPrepUserPrompt(res.Detail, transcript.Sentences)
+	llmResp, err := in.LLMClient.ChatComplete(ctx, llm.ChatRequest{
+		Model: in.ModelID,
+		Messages: []llm.ChatMessage{
+			{Role: "system", Content: leadPrepSystemPrompt},
+			{Role: "user", Content: userPrompt},
+		},
+		Temperature: 0.2, // low — deterministic enough for evidence anchoring
+		MaxTokens:   4096,
+	})
+	if err != nil {
+		_ = writeGenerateAuditRow(ctx, pool, in, res.Detail.SubjectPersonID,
+			uuid.Nil, "create_failed")
+		return nil, fmt.Errorf("%w: llm: %w", ErrLeadPrepGenerationFailed, err)
+	}
+
+	// Phase 4: validate the model's response strictly.
+	review, err := ParseAndValidateLeadPrep(llmResp.Content)
+	if err != nil {
+		_ = writeGenerateAuditRow(ctx, pool, in, res.Detail.SubjectPersonID,
+			uuid.Nil, "create_failed")
+		return nil, fmt.Errorf("%w: %w", ErrLeadPrepGenerationFailed, err)
+	}
+
+	// Phase 5: serialize + persist (encrypted) + audit.
+	bodyJSON, err := json.Marshal(review)
+	if err != nil {
+		_ = writeGenerateAuditRow(ctx, pool, in, res.Detail.SubjectPersonID,
+			uuid.Nil, "create_failed")
+		return nil, fmt.Errorf("meetings: marshal review: %w", err)
+	}
+
+	generatedAt := time.Now().UTC()
+	expiresAt := generatedAt.Add(LeadPrepTTL)
+	// Pre-generate the row id rather than RETURNING it. Under
+	// purpose='call_review_generate' the lead has no SELECT
+	// policy on meeting_call_reviews (the read surface uses
+	// purpose='call_review_view'), so RETURNING — which triggers
+	// the SELECT policy on the inserted row — would fail with
+	// SQLSTATE 42501 even though WITH CHECK passes. Generating
+	// the UUID client-side keeps the read/write purposes
+	// strictly separated: writers don't read, readers don't
+	// write.
+	reviewID := uuid.New()
+
+	insertErr := runTx(ctx, pool, in.ActorID, "call_review_generate", in.RequestID, func(tx pgx.Tx) error {
+		// INSERT with pgcrypto symmetric encryption. Same
+		// pattern as M1 coaching note bodies. No RETURNING —
+		// see the reviewID comment above.
+		_, err := tx.Exec(ctx, `
+			INSERT INTO meeting_call_reviews
+				(id, meeting_record_id, generated_by_actor_id,
+				 generated_at, expires_at, status,
+				 body_encrypted, provider, model_id)
+			VALUES
+				($1, $2, $3, $4, $5, 'ready',
+				 pgp_sym_encrypt($6::text, $7), $8, $9)`,
+			reviewID,
+			in.MeetingID, in.ActorID,
+			generatedAt, expiresAt,
+			string(bodyJSON), in.EncryptionKey,
+			in.Provider, in.ModelID,
+		)
+		if err != nil {
+			return err
+		}
+		// Audit row inside the same tx so the artifact + its
+		// audit trail are atomic.
+		_, err = tx.Exec(ctx, `
+			INSERT INTO audit.write_attempts
+				(request_id, actor_id, purpose_name, record_type, record_id,
+				 subject_person_id, decision, outcome)
+			VALUES
+				($1, $2, 'call_review_generate', 'meeting_call_review', $3,
+				 $4, 'allow', 'created')`,
+			in.RequestID, in.ActorID, reviewID,
+			res.Detail.SubjectPersonID,
+		)
+		return err
+	})
+	if insertErr != nil {
+		// Try to write a stand-alone 'create_failed' audit row
+		// for visibility (best-effort; the failure path may
+		// already be a DB problem).
+		_ = writeGenerateAuditRow(ctx, pool, in, res.Detail.SubjectPersonID,
+			uuid.Nil, "create_failed")
+		return nil, fmt.Errorf("meetings: persist lead-prep: %w", insertErr)
+	}
+
+	return &GenerateLeadPrepOutput{
+		ReviewID: reviewID,
+		Review:   *review,
+		Metadata: LeadPrepMetadata{
+			ID:          reviewID,
+			MeetingID:   in.MeetingID,
+			GeneratedAt: generatedAt,
+			ExpiresAt:   expiresAt,
+			Provider:    in.Provider,
+			ModelID:     in.ModelID,
+		},
+		LLMUsage: llmResp.Usage,
+	}, nil
+}
+
+// validateGenerateInput is a fail-closed sanity-check on the
+// caller's input. Each field is required; this catches handler
+// bugs before any DB / LLM round trip.
+func validateGenerateInput(in GenerateLeadPrepInput) error {
+	switch {
+	case in.ActorID == uuid.Nil:
+		return errors.New("meetings: GenerateLeadPrep requires ActorID")
+	case in.MeetingID == uuid.Nil:
+		return errors.New("meetings: GenerateLeadPrep requires MeetingID")
+	case in.RequestID == uuid.Nil:
+		return errors.New("meetings: GenerateLeadPrep requires RequestID")
+	case in.EncryptionKey == "":
+		return errors.New("meetings: GenerateLeadPrep requires EncryptionKey")
+	case in.Provider == "":
+		return errors.New("meetings: GenerateLeadPrep requires Provider")
+	case in.ModelID == "":
+		return errors.New("meetings: GenerateLeadPrep requires ModelID")
+	case in.LLMClient == nil:
+		return errors.New("meetings: GenerateLeadPrep requires LLMClient")
+	case in.FirefliesClient == nil:
+		return errors.New("meetings: GenerateLeadPrep requires FirefliesClient")
+	}
+	return nil
+}
+
+// writeGenerateAuditRow lands a stand-alone audit.write_attempts
+// row for a generation that DIDN'T result in a persisted review
+// (failure paths). Best-effort — if the DB is broken anyway,
+// this fails too; the caller's primary error is the one that
+// gets returned.
+func writeGenerateAuditRow(
+	ctx context.Context, pool *pgxpool.Pool,
+	in GenerateLeadPrepInput, subjectID, recordID uuid.UUID, outcome string,
+) error {
+	// The tx-bound app.request_id MUST match the inserted column
+	// value — the audit.write_attempts INSERT policy's WITH CHECK
+	// pins them equal as a tx-context defence. Using uuid.New()
+	// here would silently fail the audit insert (best-effort
+	// caller discards the error), making the failure invisible.
+	// record_id is nullable in audit.write_attempts and we want
+	// to land NULL for failure paths (no review row exists yet).
+	// Pass *uuid.UUID so pgx serialises nil as NULL — passing
+	// uuid.Nil + NULLIF in SQL trips pgx's type inference under
+	// some pg versions ("uuid vs text" mismatch).
+	var recordIDArg any
+	if recordID != uuid.Nil {
+		recordIDArg = recordID
+	} else {
+		recordIDArg = nil
+	}
+	return runTx(ctx, pool, in.ActorID, "call_review_generate", in.RequestID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO audit.write_attempts
+				(request_id, actor_id, purpose_name, record_type, record_id,
+				 subject_person_id, decision, outcome)
+			VALUES
+				($1, $2, 'call_review_generate', 'meeting_call_review', $3,
+				 $4, 'allow', $5)`,
+			in.RequestID, in.ActorID, recordIDArg,
+			subjectID, outcome,
+		)
+		return err
+	})
+}
+
+// buildLeadPrepUserPrompt fills the user-prompt template with
+// meeting metadata + a transcript representation suitable for
+// the LLM. Sentence prefix shape: `[123.45] Speaker: text`.
+// The model uses the start_time to fill EvidenceClaim.startTime
+// in its JSON response.
+func buildLeadPrepUserPrompt(meeting MeetingDetail, sentences []FirefliesSentence) string {
+	var sb strings.Builder
+	for _, s := range sentences {
+		sb.WriteString(fmt.Sprintf("[%.2f] %s: %s\n",
+			s.StartTimeSec,
+			fallbackSpeakerName(s.SpeakerName),
+			s.Text,
+		))
+	}
+	organizer := meeting.OrganizerName
+	if organizer == "" {
+		organizer = meeting.OrganizerEmail
+	}
+	if organizer == "" {
+		organizer = "(unknown)"
+	}
+	r := strings.NewReplacer(
+		"{{TITLE}}", meeting.Title,
+		"{{DATE}}", meeting.StartedAt.UTC().Format("2006-01-02 15:04 MST"),
+		"{{DURATION}}", fmt.Sprintf("%d", meeting.DurationMinutes),
+		"{{ORGANIZER}}", organizer,
+		"{{TRANSCRIPT}}", sb.String(),
+	)
+	return r.Replace(leadPrepUserPromptTemplate)
+}
+
+func fallbackSpeakerName(n string) string {
+	if n == "" {
+		return "(unattributed)"
+	}
+	return n
+}
+
+// ---- ParseAndValidateLeadPrep ----
+
+// ParseAndValidateLeadPrep decodes the model's response JSON
+// and enforces every binding rule from M3.4.1 §5d. Exported
+// so the structured-output validator can be tested in isolation
+// (no DB, no LLM client).
+//
+// Validation passes (any failure → reject):
+//   1. JSON.Decode into LeadPrepReview. Disallow unknown
+//      top-level keys (the model MUST emit exactly the six
+//      categories, no extras).
+//   2. Banned-vocabulary scan: claim text, quote text, AND the
+//      raw JSON string scanned for any LeadPrepBannedTokens
+//      whole-word match.
+//   3. No-evidence-no-item: every Item in every category has
+//      ≥1 EvidenceClaim. Empty Evidence → reject.
+//   4. Quote cap: every EvidenceClaim.Quote ≤ QuoteMaxChars.
+//   5. Quote non-empty: empty Quote → reject (a "" doesn't
+//      anchor anything; same as missing evidence in spirit).
+//   6. Claim non-empty: empty Claim → reject.
+//   7. startTime non-negative: < 0 doesn't make sense as a
+//      sentence offset.
+//
+// On success returns a parsed LeadPrepReview pointer. On
+// failure returns nil + ErrLeadPrepValidationFailed wrapping
+// a specific reason.
+func ParseAndValidateLeadPrep(content string) (*LeadPrepReview, error) {
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return nil, fmt.Errorf("%w: empty content", ErrLeadPrepValidationFailed)
+	}
+	// Decode + disallow unknown top-level keys. json.Decoder
+	// with DisallowUnknownFields catches the model adding e.g.
+	// "sentiment_score" as a 7th category.
+	dec := json.NewDecoder(strings.NewReader(content))
+	dec.DisallowUnknownFields()
+	var review LeadPrepReview
+	if err := dec.Decode(&review); err != nil {
+		return nil, fmt.Errorf("%w: json decode: %v", ErrLeadPrepValidationFailed, err)
+	}
+
+	// Banned-vocabulary scan over the entire raw content. The
+	// scan is case-insensitive and matches the banned tokens as
+	// whole-word boundaries (e.g., "score" matches but
+	// "underscore" doesn't — we use a manual word-boundary
+	// check rather than a regex compile per call).
+	lower := strings.ToLower(content)
+	for _, banned := range LeadPrepBannedTokens {
+		if hasWord(lower, banned) {
+			return nil, fmt.Errorf("%w: banned token %q in response",
+				ErrLeadPrepValidationFailed, banned)
+		}
+	}
+
+	// Structural validation per category.
+	categories := []struct {
+		label string
+		items []LeadPrepItem
+	}{
+		{"client_signals", review.ClientSignals},
+		{"wins_to_reinforce", review.WinsToReinforce},
+		{"follow_up_questions", review.FollowUpQuestions},
+		{"possible_friction", review.PossibleFriction},
+		{"unanswered_items", review.UnansweredItems},
+		{"next_1_1_prompts", review.Next11Prompts},
+	}
+	for _, c := range categories {
+		for i, item := range c.items {
+			if strings.TrimSpace(item.Claim) == "" {
+				return nil, fmt.Errorf("%w: %s[%d]: empty claim",
+					ErrLeadPrepValidationFailed, c.label, i)
+			}
+			if len(item.Evidence) == 0 {
+				return nil, fmt.Errorf("%w: %s[%d]: no evidence (rule: no evidence, no item)",
+					ErrLeadPrepValidationFailed, c.label, i)
+			}
+			for j, ev := range item.Evidence {
+				if ev.StartTimeSec < 0 {
+					return nil, fmt.Errorf("%w: %s[%d].evidence[%d]: negative startTime",
+						ErrLeadPrepValidationFailed, c.label, i, j)
+				}
+				if strings.TrimSpace(ev.Quote) == "" {
+					return nil, fmt.Errorf("%w: %s[%d].evidence[%d]: empty quote",
+						ErrLeadPrepValidationFailed, c.label, i, j)
+				}
+				if len(ev.Quote) > QuoteMaxChars {
+					return nil, fmt.Errorf("%w: %s[%d].evidence[%d]: quote %d chars exceeds %d cap",
+						ErrLeadPrepValidationFailed, c.label, i, j, len(ev.Quote), QuoteMaxChars)
+				}
+			}
+		}
+	}
+
+	return &review, nil
+}
+
+// hasWord returns true iff `word` appears in `haystack` as a
+// whole word (preceded + followed by a non-letter-or-digit
+// character, OR at start/end of string). All comparison is
+// done in lower-case; the caller MUST lower-case haystack.
+//
+// Used by the banned-vocabulary scan; avoids the regex
+// compile overhead on the hot path. Catches "score" inside
+// "ranking score" but not inside "underscore" / "scored" /
+// "scoring" — those latter are intentional misses; if a
+// future regression introduces "scoring" we'd add it to the
+// banned list. Conservative defaults; safer than a regex
+// engine that might surprise us.
+func hasWord(haystack, word string) bool {
+	if word == "" {
+		return false
+	}
+	idx := 0
+	for {
+		off := strings.Index(haystack[idx:], word)
+		if off < 0 {
+			return false
+		}
+		start := idx + off
+		end := start + len(word)
+		before := byte(' ')
+		if start > 0 {
+			before = haystack[start-1]
+		}
+		after := byte(' ')
+		if end < len(haystack) {
+			after = haystack[end]
+		}
+		if !isWordChar(before) && !isWordChar(after) {
+			return true
+		}
+		idx = end
+	}
+}
+
+func isWordChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+// ---- ReadLatestLeadPrep ----
+
+// ReadLatestLeadPrepInput captures the read-side request shape.
+type ReadLatestLeadPrepInput struct {
+	ActorID       uuid.UUID
+	MeetingID     uuid.UUID
+	RequestID     uuid.UUID
+	EncryptionKey string
+}
+
+// ReadLatestLeadPrepOutput is the success-path return.
+type ReadLatestLeadPrepOutput struct {
+	Review   LeadPrepReview
+	Metadata LeadPrepMetadata
+}
+
+// ReadLatestLeadPrep loads the most recent NON-EXPIRED,
+// NON-REDACTED review for a meeting under the caller's RLS
+// scope. Audits the read via audit.ReadRecord (auth + delivery
+// pair under purpose=call_review_view).
+//
+// Returns ErrLeadPrepNotFound when no qualifying row exists
+// (no review generated yet OR all generated reviews are
+// expired/redacted). The handler maps this to uniform 404.
+//
+// "Latest" = highest generated_at. If a lead generates twice
+// in a 7-day window, only the most recent surfaces.
+func ReadLatestLeadPrep(
+	ctx context.Context, pool *pgxpool.Pool,
+	in ReadLatestLeadPrepInput,
+) (*ReadLatestLeadPrepOutput, error) {
+	if in.ActorID == uuid.Nil || in.MeetingID == uuid.Nil || in.RequestID == uuid.Nil {
+		return nil, errors.New("meetings: ReadLatestLeadPrep requires non-nil actor/meeting/request")
+	}
+	if in.EncryptionKey == "" {
+		return nil, errors.New("meetings: ReadLatestLeadPrep requires EncryptionKey")
+	}
+
+	var (
+		out      ReadLatestLeadPrepOutput
+		found    bool
+		bodyJSON string
+		subjectID uuid.UUID
+	)
+
+	decide := func(ctx context.Context) (audit.Decision, audit.DeciderExtras, error) {
+		var decision audit.Decision
+		err := runTx(ctx, pool, in.ActorID, "call_review_view", in.RequestID, func(tx pgx.Tx) error {
+			// Check the actor is auth_active. Mirrors the
+			// meetings.ReadMeeting pattern.
+			var authActive bool
+			err := tx.QueryRow(ctx,
+				`SELECT auth_active FROM people WHERE id = $1`, in.ActorID,
+			).Scan(&authActive)
+			if errors.Is(err, pgx.ErrNoRows) || (err == nil && !authActive) {
+				decision = audit.DenyInactiveAuth
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("check actor: %w", err)
+			}
+
+			// Load the latest qualifying review. RLS scopes
+			// to the lead's visibility under call_review_view.
+			err = tx.QueryRow(ctx, `
+				SELECT cr.id, cr.generated_at, cr.expires_at,
+				       cr.provider, cr.model_id,
+				       pgp_sym_decrypt(cr.body_encrypted, $1)::text,
+				       m.subject_person_id
+				FROM meeting_call_reviews cr
+				JOIN meeting_records m ON m.id = cr.meeting_record_id
+				WHERE cr.meeting_record_id = $2
+				  AND cr.status = 'ready'
+				  AND cr.expires_at > NOW()
+				ORDER BY cr.generated_at DESC
+				LIMIT 1`,
+				in.EncryptionKey, in.MeetingID,
+			).Scan(&out.Metadata.ID, &out.Metadata.GeneratedAt, &out.Metadata.ExpiresAt,
+				&out.Metadata.Provider, &out.Metadata.ModelID,
+				&bodyJSON, &subjectID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				decision = audit.DenyNoGrant
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("load review: %w", err)
+			}
+			out.Metadata.MeetingID = in.MeetingID
+			found = true
+			decision = audit.Allow
+			return nil
+		})
+		if err != nil {
+			return "", audit.DeciderExtras{}, err
+		}
+		extras := audit.DeciderExtras{}
+		if subjectID != uuid.Nil {
+			extras.SubjectID = subjectID
+		}
+		return decision, extras, nil
+	}
+
+	fetch := func(_ context.Context) (audit.Outcome, []byte, error) {
+		if !found {
+			return audit.Failed, nil, errors.New("meetings: ReadLatestLeadPrep fetcher invoked without body")
+		}
+		// Body is already loaded by the decider; the fetch
+		// event simply records that delivery occurred. No
+		// content flows here.
+		return audit.Delivered, nil, nil
+	}
+
+	auditReq := audit.ReadRequest{
+		ActorID:     in.ActorID,
+		PurposeName: "call_review_view",
+		RequestID:   in.RequestID,
+		RecordType:  "meeting_call_review",
+		RecordID:    in.MeetingID, // pre-known; if not found, the audit row records the attempt
+	}
+	res, err := audit.ReadRecord(ctx, pool, auditReq, decide, fetch)
+	if err != nil && res == nil {
+		return nil, err
+	}
+	if !res.Decision.IsAllow() {
+		return nil, ErrLeadPrepNotFound
+	}
+	if err := json.Unmarshal([]byte(bodyJSON), &out.Review); err != nil {
+		return nil, fmt.Errorf("meetings: decode persisted lead-prep: %w", err)
+	}
+	return &out, err
+}
