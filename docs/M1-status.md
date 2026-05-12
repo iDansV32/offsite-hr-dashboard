@@ -1,6 +1,6 @@
 # M1 status — functional prototype
 
-_Last updated: 2026-05-11._
+_Last updated: 2026-05-12._
 
 _Hardening since M1 acceptance:_
 * **M2.0a — production safety rails:** `api.NewServer` refuses to boot
@@ -76,6 +76,99 @@ _Hardening since M1 acceptance:_
   modal, which gains a "Redact source" affordance for
   policy_owner with confirm copy clarifying that the parent note
   is untouched. Closes M2.3 follow-up #1.
+* **M3.2 — Pulse MVP design doc v1.1 (5 amendments accepted).**
+  Locked-decisions document at
+  [`docs/M3.2-pulse-design.md`](M3.2-pulse-design.md) covering the
+  ten gating questions and folding in five amendments:
+  (1) free text is contractor-submitted text only — never converted
+  into a score, sentiment, or hidden conclusion; (2) tokens are
+  single-use, multi-use requires a separate amendment;
+  (3) M3.2a may build the schema + service + token submit path +
+  ConsoleMailer / dev preview without the email provider posture
+  file (M3.2b stays blocked); (4) profile metrics are descriptive
+  only — exhaustive list, no benchmark / rank / percentile /
+  health score / performance label / sentiment / risk; (5)
+  event-based invitations require a human-readable `event_label`
+  + `event_date` (no calendar integration), enforced at the
+  service input AND by a DB-level CHECK.
+* **M3.2a — Pulse MVP (metadata-only path, no real email):**
+  the M3.2 design's first implementation slice. Schema (migrations
+  019/020): `record_type` REUSES the Phase-0-reserved
+  `pulse_response` value (no new enum value added); five new
+  purposes (`pulse_send`, `pulse_view`, `pulse_view_content`,
+  `pulse_submit`, `pulse_intake_review`); a new
+  `hr_dashboard_pulse_responder` Postgres login role
+  (NOBYPASSRLS); `pulse_templates` + `pulse_questions`
+  (seeded with Weekly check-in + Event reflection); 
+  `pulse_invitations` with `token_hash BYTEA UNIQUE`, the
+  Amendment-5 `event_label` + `event_date` columns and CHECK;
+  `pulse_responses` with `value_int` / `value_bool` /
+  `value_encrypted` (exactly one populated per row) +
+  likert-range CHECK. Seeds the pulse-token-verifier service
+  principal at `5e7e1ce0-0000-0000-0000-000000000002`, distinct
+  from the Fireflies sync principal. RLS policies cover all four
+  purposes; the responder SELECT predicate is deliberately
+  widened to allow both pre- and post-submit invitation states
+  (PG requires the post-update row to remain visible), with the
+  substantive single-use guarantee living in the service-layer
+  WHERE clauses. New `internal/pulse` package: `Mailer`
+  interface + `ConsoleMailer` (dev delivery channel; structured
+  log line redacts the URL); `InviteService.CreateInvitation`
+  (hashes the token, INSERTs the row, hands the raw URL to the
+  Mailer inside the tx so an undeliverable invitation never
+  persists); `RespondService.ResolveToken` + `Submit` (single-
+  use via `SELECT FOR UPDATE NOWAIT` + responded_at IS NULL
+  filter; every "not a live pulse" reason collapses to a
+  uniform `ErrInvalidToken`); `ReadService.LoadMetrics`
+  (descriptive only — Amendment 4 exhaustive list) +
+  `ReadFreeText` (audited via `audit.ReadRecord` with
+  `record_type='pulse_response'`, `purpose='pulse_view_content'`).
+  CLI / API split:
+  - `POST /api/pulse/invitations` — lead create
+    (CSRF + per-actor rate limit + RequireSession).
+  - `GET /api/contractors/{id}/pulse` — descriptive metrics view
+    (Amendment 4 tripwire on the JSON shape).
+  - `GET /api/contractors/{id}/pulse/invitations` — list.
+  - `GET /api/pulse/responses/{id}` — audited body decrypt.
+  - `GET /pulse/{token}` and `POST /pulse/{token}` —
+    UNAUTHENTICATED contractor surface, per-IP rate-limited,
+    CSRF middleware skipped (no session). Conservative headers
+    on every response (allow OR deny): `Cache-Control:
+    no-store`, `Referrer-Policy: no-referrer`, `X-Frame-Options:
+    DENY`, `Content-Security-Policy: default-src 'none'; style-
+    src 'unsafe-inline'; form-action 'self'; base-uri 'none'`.
+    Uniform invalid-link copy across all "not a live pulse"
+    states (no oracle).
+  Token-leak hardening (M3.2a.5): `auth.RedactSensitivePath`
+  scrubs `/pulse/{token}` → `/pulse/[redacted]` BEFORE logging
+  in both the request-log middleware AND the API panic-recovery
+  handler. Registry-driven so a future bearer-token surface is
+  one entry. Production never returns `previewUrl` via the API:
+  `Server.pulsePreviewURLAllowed()` is double-gated (HR_ENV !=
+  production AND configured Mailer permits). New production
+  boot check: `HR_DASHBOARD_PUBLIC_URL` is required and must be
+  https://. Seed CLI: drives the real services (not a migration
+  bypass) to land 1 responded + 1 expired pulse on Aurora's
+  profile, so the dev UI shows a populated metric card out of
+  the box. Lead UI: Pulse section between Meeting intelligence
+  and Timeline; stat row (latest avg + response rate); raw
+  sparkline (no smoothing, no threshold bands); verbatim
+  free-text list; event-feedback subhead; Send-pulse modal
+  with event-field toggle. Tests:
+    - 4 unit + 9 integration in `internal/pulse` (token,
+      mailer, classify, invite, submit, single-use, encrypted-
+      at-rest round-trip, audit pair lands, cross-lead deny,
+      metrics empty shape).
+    - 11 HTTP E2E in `internal/api` including the tripwire on
+      descriptive-only metrics (asserts allowed key set AND
+      absence of forbidden substrings) and a real request-log
+      capture proving `/pulse/{token}` is redacted in the log.
+    - Schema-pin in `internal/testharness` updated for the
+      new purposes + service principal.
+  Full `go test ./...` green across all 8 packages.
+  M3.2b (real SMTP / external provider) remains blocked on a
+  signed `providers/<email-vendor>/posture.md` passing the
+  M3.0a CI gate.
 * **M3.1a — Fireflies metadata ingest + meeting intelligence:**
   the first M3 slice that touches Fireflies. Metadata only — no
   AI summaries, no action items, no transcript body. Two migrations:
@@ -247,6 +340,59 @@ _Hardening since M1 acceptance:_
 
 Logged at acceptance time and held here so future-me sees them before
 declaring a slice "done for real."
+
+### From M3.2a build (2026-05-12)
+
+1. **Per-invitation send audit row.** Pulse send currently has
+   no `audit.write_attempts` row; the canonical operational
+   record is the request log + the structured
+   `pulse_invitation_email_rendered` line. Per-invitation
+   audit makes ingest discoverable via the same audit surface
+   as coaching-note writes. Same shape as the M3.1a per-meeting
+   ingest follow-up. Decide in an M3.x hardening slice.
+2. **Mark-expired sweep.** `pulse_invitations.status` is
+   updated only by the responder UPDATE (sent → responded);
+   expired invitations stay `status='sent'` until a future
+   sweep flips them to `expired`. The metrics path already
+   computes "expired" on the fly via `expires_at < NOW()`,
+   but a small background job would normalise the column for
+   future queries / dashboards. Out of scope for M3.2a.
+3. **Policy_owner pulse review UI.** The
+   `pulse_intake_review` purpose + SELECT/UPDATE policies are
+   in place (migration 020). No UI yet — mirrors the M2.1
+   redaction-queue shape and lands in a later slice.
+4. **Pulse redaction surface.** The schema columns
+   (`redacted_at`, `redacted_by`, `redacted_reason`,
+   `retention_class`) are present on both `pulse_invitations`
+   and `pulse_responses` so the future redaction policy can
+   land without a schema change, but the actual policy +
+   handler + UI are deferred.
+5. **Per-token rate limit / proof-of-work for `/pulse/{token}`.**
+   Currently per-IP only (30/min, burst 10). A future
+   hardening pass could rate-limit per-token to bound abuse
+   that comes through different IPs (e.g., a leaked
+   email forwarded across multiple devices). Probably
+   unnecessary in practice, but worth logging.
+6. **Pulse template authoring UI.** MVP seeds two templates
+   via migration. Admin / policy_owner self-serve authoring
+   (add / version / archive templates) is a deferred slice.
+7. **Aggregate / anonymous pulse view.** The design doc
+   locks per-contractor attribution. A separate anonymous /
+   cohort view with a ≥5 floor is logged for a much later
+   slice; this is intentionally NOT a quick follow-up.
+8. **PG RLS gotcha note.** Migration 020 needed two
+   non-obvious widenings: (a) `pulse_invitations_lead_select`
+   USING accepts `pulse_send` and `pulse_view_content` in
+   addition to `pulse_view` (so INSERT...RETURNING and the
+   pulse_responses join under content-read both find the
+   parent row); (b) `pulse_invitations_responder_select`
+   USING accepts both pre- and post-submit states (PG
+   requires the post-update row to remain visible to the
+   actor). The substantive single-use guarantee therefore
+   lives in the service-layer WHERE clauses. Both are
+   documented in the migration's inline comments and in the
+   respond.go service queries. A future RLS audit should
+   re-read those two policies first.
 
 ### From M3.1a acceptance (2026-05-11)
 

@@ -1,6 +1,6 @@
 # HR/Coaching Dashboard — Access-Control Fixture Matrix
 
-*v2.1 — 2026-05-11 (M3.1a meetings section added). Interim policy owner: Ivan. Review date: 2026-06-11 or before Milestone 1 launch.*
+*v2.2 — 2026-05-12 (M3.2a pulse sections added). Interim policy owner: Ivan. Review date: 2026-06-11 or before Milestone 1 launch.*
 
 > **Provenance.** This is the canonical M2 version of the matrix. The
 > Phase 0 v1.0 (2026-05-11) original lives at
@@ -8,6 +8,15 @@
 > and is preserved as the historical Phase 0 design output. From M2.5
 > forward, this file is the source of truth and the Phase 0 file is
 > not edited.
+>
+> **Changes from v2.1 → v2.2** (M3.2a):
+> - Added purposes: `pulse_send`, `pulse_view`, `pulse_view_content`, `pulse_submit`, `pulse_intake_review`.
+> - Added record fixtures for pulse invitations + responses.
+> - Added a new Postgres role: `hr_dashboard_pulse_responder` (NOBYPASSRLS), used by the unauthenticated `/pulse/{token}` POST surface. Distinct from `hr_dashboard_app` so a compromise of either does not blast-radius the other.
+> - Added the "Pulses (M3.2a) — Read Visibility" section + the "Pulse Lifecycle (M3.2a)" write section.
+> - Added rows covering: lead creates an invitation, contractor consumes a token (single-use, Amendment 2), lead reads metric list (no per-row audit), lead reads decrypted free-text (audited via `pulse_view_content`).
+> - Added an explicit row asserting the metrics API surface is descriptive-only (Amendment 4 tripwire) and a row asserting `previewUrl` is suppressed in production.
+> - Added edge-case notes for: pulse token leak via URL path (mitigated by `auth.RedactSensitivePath`), uniform invalid-link copy on the contractor surface (no oracle), and the dev-only ConsoleMailer / production previewUrl gate.
 >
 > **Changes from v2.0 → v2.1** (M3.1a): added the "Meetings (M3.1a) — Read Visibility" section + record fixtures + purposes + `service` role. Meeting-write paths sit under a service principal, not a human actor; the matrix tracks them as a `service` row for completeness even though they have no UI.
 >
@@ -66,7 +75,9 @@ This matrix is the canonical test input for RLS policies, the `read_record` serv
 | M-matched-A | meeting | A | metadata-only; one_on_one between L1 + A; mapping_status=matched |
 | M-ambig-A-B | meeting | (NULL) | both A and B in attendance; mapping_status=ambiguous; subject_person_id NULL |
 | M-unmatched | meeting | (NULL) | no contractor participants; mapping_status=unmatched; subject_person_id NULL |
-| P-A   | pulse_response   | A | reserved fixture, pulse feature is **Later** |
+| PI-responded-A | pulse_response | A | weekly invitation submitted by A; one likert (=4) + one free-text answer (encrypted at rest); single-use token consumed |
+| PI-expired-A   | pulse_response | A | weekly invitation that timed out; `responded_at IS NULL`, `expires_at` < now(), `status='expired'`; contributes to response-rate denominator |
+| PI-event-A     | pulse_response | A | event-based invitation with `event_label` + `event_date` populated; surfaces under "Event-specific feedback" |
 | D-A   | draft_artifact   | A | reserved fixture, drafts are **Later** |
 | K-A   | compiled_packet  | A | reserved fixture, packets are **Later** |
 
@@ -90,7 +101,9 @@ This matrix is the canonical test input for RLS policies, the `read_record` serv
 
 **M3.1a (live):** `fireflies_ingest` (service principal writes meeting metadata), `meeting_view` (lead reads meeting metadata + audited detail), `meeting_intake_review` (policy_owner reviews ambiguous / unmatched meetings; SELECT policy in place; UI deferred).
 
-**Later:** `packet_view`, `packet_compile`, `draft_promote`, `pulse_submit`.
+**M3.2a (live):** `pulse_send` (lead creates a pulse invitation; service executes email send under the same purpose), `pulse_view` (lead reads pulse metric list + invitation list), `pulse_view_content` (lead reads a single decrypted free-text body; audited via `audit.ReadRecord`), `pulse_submit` (pulse-token-verifier service principal consumes a single-use token, writes responses), `pulse_intake_review` (policy_owner reviews / redacts pulse data; SELECT/UPDATE policy in place; UI deferred).
+
+**Later:** `packet_view`, `packet_compile`, `draft_promote`.
 
 ## External Response Codes (canonical)
 
@@ -186,6 +199,27 @@ Transcript body is out of scope for all of M3.
 | P | meeting_intake_review | M-ambig-A-B | read (RLS allows; no UI in M3.1a) | allow (policy in place; review UI deferred) | M3 future | gap (UI deferred; SELECT policy exists in migration 018) |
 | SVC | fireflies_ingest | M-matched-A SELECT (during upsert) | read (the service can SELECT only under fireflies_ingest, to support ON CONFLICT DO UPDATE) | allow | M3 | `TestSync_Idempotent` (exercises the upsert SELECT-via-RETURNING path) |
 
+### Pulses (M3.2a) — Read Visibility
+
+Pulse responses are their own data type. They are NOT
+`timeline_entries` and they inherit nothing from the coaching
+surface (per design v1.1 §"Principle"). Metric surfaces are
+descriptive only (Amendment 4). Free text is verbatim only —
+never converted into a score, sentiment, risk label, or hidden
+conclusion (Amendment 1).
+
+| Viewer | Purpose | Record / Surface | External | Audit | Scope | Test Coverage |
+|---|---|---|---|---|---|---|
+| L1 | pulse_view | PI-responded-A (list via GET /api/contractors/{id}/pulse) | read (descriptive metrics shape — exhaustive list: latestAverageRating, responseRate, trendSeries, latestFreeText, eventFeedback) | (no per-list audit; metric / aggregate surface) | M3 | `TestPulse_LeadOnAssignedContractor_HappyPathMetrics` (also asserts Amendment-4 forbidden-field absence) |
+| L1 | pulse_view | PI-responded-A (list via GET /api/contractors/{id}/pulse/invitations) | read (metadata + per-question summary; HasFreeText bool but body NOT decrypted) | (no per-list audit) | M3 | `TestPulse_ReadFreeText_AuditedAllow` (uses the list to find the response id; verifies the body is absent until audited fetch) |
+| L1 | pulse_view_content | PI-responded-A free-text answer (GET /api/pulse/responses/{id}) | read (decrypted free-text body, verbatim) | allow + delivery row | M3 | `TestPulse_ReadFreeText_AuditedAllow` |
+| L1 | pulse_view_content | PI-responded-A free-text answer when L1.auth_active=false | uniform_not_found | deny_no_grant (RLS predicate fails the relationship+role join) | M3 future | gap (no test today; relies on the relationship-derived RLS predicate that also covers it) |
+| L2 | pulse_view | PI-responded-A (list) | empty list | (no per-list audit) | M3 | implicit in `TestPulse_CrossLead404` (cross-lead cannot CREATE; the same RLS predicate gates SELECT) |
+| L2 | pulse_view_content | PI-responded-A free-text answer | uniform_not_found | deny_no_grant | M3 | `TestPulse_ReadFreeText_CrossLeadDenied` |
+| Contractor (no session) | (none) | NO browse, NO list, NO history | n/a | n/a | M3 | (structural: there is no contractor session in v0.5; the only contractor entrypoint is the token form) |
+| Anyone with token | pulse_submit (token-validating service path) | GET /pulse/{token} renders the form when valid; uniform invalid-link copy on any "not a live pulse" state | (no oracle on valid vs invalid; uniform 200 HTML in both cases) | n/a (no DB write on GET) | M3 | `TestPulse_PublicHeaders`; `TestPulse_TokenSingleUse` (re-resolve after submit → uniform invalid) |
+| P | pulse_intake_review | PI-responded-A | read (RLS allows; no UI in M3.2a) | allow (policy in place; review UI deferred to a later slice) | M3 future | gap (UI deferred; SELECT policy exists in migration 020) |
+
 ### Redaction Queue (M2.1) — Read Visibility
 
 | Viewer | Purpose | Record | External | Audit | Scope | Test Coverage |
@@ -236,6 +270,31 @@ Transcript body is out of scope for all of M3.
 | SVC | fireflies_ingest | upsert with redacted_at IS NOT NULL | denied (RLS WITH CHECK forbids) | n/a | M3 | (RLS-enforced; covered indirectly by `TestSync_InsertsMatchedMeeting` — the INSERT does not set the redaction columns) |
 | L1 / P / E | fireflies_ingest | any meeting write | denied (RLS WITH CHECK requires actor.role='service') | n/a | M3 | (RLS-enforced; the policy's role check is the wall) |
 
+### Pulse Lifecycle (M3.2a)
+
+The pulse write surface has two actors: the **lead** (creates an
+invitation under `pulse_send`) and the **pulse-token-verifier
+service principal** running through the dedicated
+`hr_dashboard_pulse_responder` Postgres role (consumes a
+single-use token under `pulse_submit`). The two paths are
+deliberately separated so a compromise of `hr_dashboard_app`
+cannot blast-radius the responder, and vice versa.
+
+| Viewer | Purpose | Operation | External | Audit | Scope | Test Coverage |
+|---|---|---|---|---|---|---|
+| L1 | pulse_send | create PI-responded-A (POST /api/pulse/invitations, weekly template) | 201 with `id`, `cadence`, `expiresAt`; `previewUrl` echoed ONLY when env != production AND ConsoleMailer wired | n/a (no DB audit row in M3.2a; structured log on previewUrl surfacing) | M3 | `TestPulse_CreateAndResolveHappyPath`; `TestPulse_PreviewURLAllowedHelper` (env x mailer matrix) |
+| L1 | pulse_send | create with event-based template + event_label + event_date | 201, cadence='event_based' | n/a | M3 | `TestPulse_EventInvitation_RequiresLabelAndDate` |
+| L1 | pulse_send | create with event-based template + MISSING event fields | 400 invalid_input | n/a (rejected at the service layer; DB CHECK is the defence-in-depth wall) | M3 | `TestPulse_EventInvitation_RequiresLabelAndDate` |
+| L1 | pulse_send | create for contractor C (cross-lead) | uniform_not_found | n/a (RLS WITH CHECK fails; the service maps it to ErrNotAssignedContractor → 404) | M3 | `TestPulse_CrossLead404` |
+| L1 | pulse_send | API response in production | 201 WITHOUT `previewUrl` field (even when ConsoleMailer is wired) | structured log line `pulse_invitation_preview_url_returned` is the tripwire | M3 | `TestPulse_PreviewURLAllowedHelper` (env=production case) |
+| PULSE-VERIF (service) | pulse_submit | consume single-use token (GET /pulse/{token} → POST /pulse/{token}) | 200 HTML "Thanks" on success; 200 HTML uniform invalid-link on any "not a live pulse" state — single uniform copy across unknown / expired / already-consumed / redacted (Amendment 2) | n/a (no DB audit row on submit in M3.2a; structured log per resolve + per submit) | M3 | `TestPulse_CreateAndResolveHappyPath`; `TestPulse_TokenSingleUse` |
+| PULSE-VERIF | pulse_submit | resolve a malformed / unknown token | 200 HTML uniform invalid-link (no oracle) | n/a | M3 | `TestPulse_PublicHeaders` (exercises a junk token); `TestResolveToken_UniformInvalidStates` (service-level shape) |
+| PULSE-VERIF | pulse_submit | submit answers that don't match the template | 200 HTML re-renders the form with a neutral error; token NOT consumed | n/a | M3 | `TestSubmit_RequiresAllRequired`; `TestSubmit_RejectsLikertOutOfRange` |
+| PULSE-VERIF | pulse_submit | re-submit a consumed token | 200 HTML uniform invalid-link (no oracle that the token WAS valid) | n/a | M3 | `TestPulse_TokenSingleUse` |
+| PULSE-VERIF | (other purposes) | any path NOT under purpose=pulse_submit | denied (RLS USING fails) | n/a | M3 | (RLS-enforced; the policy's purpose + service-principal id check is the wall) |
+| Any non-responder role | pulse_submit | any pulse write | denied at the table-grant + RLS layer | n/a | M3 | (only the dedicated `hr_dashboard_pulse_responder` Postgres role has INSERT on pulse_responses + UPDATE on pulse_invitations) |
+| Any actor | URL path / request log | `/pulse/{token}` GET or POST | path appears in structured logs as `/pulse/[redacted]` (never the raw token) | n/a | M3 | `TestRedactSensitivePath`; `TestRequestLogMiddleware_RedactsPulseToken`; `TestPulse_RequestLogRedactsToken` |
+
 ### Source Lifecycle (M2.3 / M2.4)
 
 | Viewer | Purpose | Operation | External | Audit | Scope | Test Coverage |
@@ -275,6 +334,15 @@ Transcript body is out of scope for all of M3.
 - **(M3.1a) Lead visibility derives from active relationships, not per-meeting grants:** unlike coaching notes (which use per-record `visibility_grants`), meeting RLS joins against `relationships` (lead_id, contractor_id, ended_at IS NULL). When a relationship ends, the lead immediately stops seeing the contractor's meetings — historical visibility is NOT preserved across relationship transitions. (This is a deliberate divergence from coaching-note semantics; lifetime of meeting visibility is shorter because the data is ingested metadata, not authored content.)
 - **(M3.1a) Meeting "open in Fireflies" mirrors the M2.6 source-interstitial pattern:** `GET /api/meetings/{id}/open` audits via `meetings.ReadMeeting`, then renders an internal HTML page (not a 302) with `rel="noreferrer noopener"` on the Continue anchor and the same hardening headers (`Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`). Unauthorized actors get a uniform 404 with no Fireflies URL in the body.
 - **(M3.1a) The AI-content gate does NOT apply to M3.1a:** the M3.0a provider-posture CI check (`m3_posture_check`) is gated on `M3_AI_ENABLED=true`. M3.1a copies no AI-derived content; the gate is correctly a no-op for this slice. M3.1b will turn the gate on when summaries + action items land.
+- **(M3.2a) Pulse responses are NOT coaching notes.** They live in their own tables (`pulse_invitations`, `pulse_responses`) with their own RLS shape, their own purposes, their own audit pattern. They never appear in `timeline_entries`. Free text is visible to the assigned lead as contractor-submitted text only — never converted into a score, sentiment, risk label, tone classification, or hidden coaching conclusion (design v1.1 Amendment 1). The UI renders them in a "Pulse" section visually distinct from both the meeting intelligence surface and the coaching timeline.
+- **(M3.2a) Pulse tokens are URL-path bearer credentials and require explicit log redaction.** `r.URL.Path` for `/pulse/{token}` contains the raw token; without `auth.RedactSensitivePath` (added in M3.2a.5), every contractor token would land in structured request logs and panic-recovery logs the moment a `/pulse/{token}` hit happens. Both the request-log middleware and the API panic-recovery handler route `r.URL.Path` through the scrubber. The scrubber is registry-driven (`sensitivePathPrefixes`) so future bearer-token URL surfaces only need a single new entry. Tripwire tests: `TestRedactSensitivePath`, `TestRequestLogMiddleware_RedactsPulseToken`, `TestPulse_RequestLogRedactsToken`.
+- **(M3.2a) Production NEVER returns the contractor `previewUrl` via the API.** `Server.pulsePreviewURLAllowed()` is double-gated: HR_ENV must not be production/prod, AND the configured Mailer must satisfy `AllowsPreviewURL()`. The ConsoleMailer reports true (dev-only delivery channel); the future SMTPMailer will report false. Production deploys therefore omit `previewUrl` from the API response under ALL configurations. A misconfigured Mailer cannot leak the URL: the env gate is the floor. Tripwire test: `TestPulse_PreviewURLAllowedHelper`.
+- **(M3.2a) Public pulse pages set conservative headers on every response — allow OR deny.** `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'`. No inline JS. No external loads. Uniform invalid-link copy across unknown / expired / consumed / redacted token states — there is no oracle that would let a probe distinguish "this token WAS valid" from "this token never existed."
+- **(M3.2a) Single-use tokens (Amendment 2).** Submit consumes the token by flipping `pulse_invitations.responded_at` + `status='responded'` in the same transaction as the response inserts. The responder SELECT policy USING was deliberately widened to match the post-submit state too (PG requires the post-update row to remain visible), so the substantive single-use guarantee lives at the service-layer WHERE clause (`WHERE token_hash = $1 AND responded_at IS NULL AND status = 'sent' FOR UPDATE NOWAIT`). Any future multi-use / edit-until-expiry behaviour requires a separate written design amendment — it is NOT a configuration flag.
+- **(M3.2a) Free-text bodies encrypted at rest via pgcrypto; same key as coaching notes for MVP.** `pulse_responses.value_encrypted` is populated via `pgp_sym_encrypt(:plaintext, :key)` using `HR_COACHING_NOTE_KEY`. The lead reads a single body via `GET /api/pulse/responses/{id}` under `purpose=pulse_view_content` — audited via `audit.ReadRecord` with record_type='pulse_response'. Per-purpose subkeys remain on the post-M2 hardening list (same item M3.0 logged).
+- **(M3.2a) Descriptive metrics only (Amendment 4 tripwire).** The `/api/contractors/{id}/pulse` JSON shape has an EXHAUSTIVE field list: `latestAverageRating`, `responseRate`, `trendSeries`, `latestFreeText`, `eventFeedback`. Adding any field whose semantics cross into evaluation (health score, performance label, risk tag, sentiment, rank, percentile, benchmark, cohort average) requires a separate amendment AND fails the tripwire test `TestPulse_LeadOnAssignedContractor_HappyPathMetrics`, which asserts both the allowed key set AND the absence of every forbidden substring.
+- **(M3.2a) Event-based invitations require both `event_label` and `event_date` (Amendment 5).** Enforced at the service-input layer AND by a DB-level CHECK on `pulse_invitations`. Non-event cadences must have both fields NULL. No calendar / external-event integration in MVP — the lead types both fields.
+- **(M3.2a) Non-response is participation data, not performance data.** The contractor-facing email copy includes: "You can ignore this email if you don't want to respond. Nothing in our system flags non-response." This is binding on the product: response rate appears as a participation indicator (`X/Y`), never as a percentage with a colour-banded threshold, never as a "trending down" arrow, never weighted into any future score.
 
 ## Test Contract
 
