@@ -712,3 +712,98 @@ meeting intelligence, and pulse responses into a single prep /
 review surface. No new sensitive data class, no AI, no
 contractor-facing dashboard. Three existing streams already exist;
 the work is structural + UX, not pipe-building.
+
+## Acceptance check, 2026-05-12 (M3.3)
+
+The Lead Review Workspace ships as UI-only aggregation. The
+implementation matches the locked design in
+[`docs/M3.3-lead-review-workspace-design.md`](M3.3-lead-review-workspace-design.md).
+
+**Workspace changes (UI only):**
+
+- **Review summary strip** lands below the profile header and
+  above Meeting intelligence. Five counts-only chips —
+  Meetings (14d), Pulses (30d), Latest rating, Pending
+  redactions, Source tombstones — all computed client-side
+  from already-loaded `/api/contractors/{id}/timeline`,
+  `/meetings`, `/pulse`, and `/pulse/invitations`. Identical
+  styling regardless of value (no threshold bands, no rank).
+  Click-to-scroll to the relevant section on the four
+  actionable chips; the rating chip is a static element.
+- **Composer contextual reminders panel** lands above the
+  textarea. Read-only chips show the most recent meeting,
+  the most recent pulse, and (optionally) a pending-redaction
+  reminder when correcting a note already in pending state.
+  No attach / cite / link buttons. No autofill from any chip
+  into the note body. The composer's only attach affordance
+  remains the existing M2.3 source modal opened from the
+  per-note "+ Add source" button on the timeline.
+- **Section order is now canonical:** profile header → review
+  summary → meetings → pulse → timeline → composer.
+
+**Confirmed: no schema or API changes.**
+
+- No new migration. The migration set is still 001 → 020,
+  identical to the M3.2a accepted state.
+- No new endpoint. M3.3 consumes only routes that already
+  exist (`/api/contractors`, `/timeline`, `/meetings`,
+  `/pulse`, `/pulse/invitations`, `/api/pulse/responses/{id}`,
+  the coaching-note / source / redaction-request POSTs).
+- No new audit purpose. The Amendment-4 / Rule-Zero
+  invariants are surfaced visually without weakening.
+- No new sensitive data class. No `note_meeting_refs`, no
+  generic provenance table, no citation-id column anywhere.
+
+**Confirmed: tests + vet green.**
+
+- `go vet ./...` clean.
+- `go test ./...` green across all 8 packages, including:
+  - **TestWorkspaceStructure** — six sections in the canonical
+    DOM order; five review-summary chips present in the empty
+    state.
+  - **TestMeetingsSection_StaysMetadataOnly** — the meetings
+    section's served markup carries the "Fireflies metadata"
+    pill copy and no forbidden AI / transcript-body
+    substrings (M3.1a negating copy is stripped before scan).
+  - **TestPulseSection_NoForbiddenKeys** — `/index.html` +
+    `/app.js` carry no `healthScore` / `sentimentLabel` /
+    `riskTag` / `performanceLabel` / `rank` / `percentile` /
+    `benchmark` / `cohortAverage` / `teamAverage` /
+    `trendingDown` tokens (the Amendment-4 doc-comment block
+    is the single allowed exception, stripped before scan).
+  - **TestComposer_NoCitationControls** — the composer
+    section contains no id / name / button label matching
+    `cite-pulse`, `cite-note`, `attach-pulse`, `link-meeting`,
+    `pulse-response-id`, etc. Existing M1 correction
+    affordance and the new M3.3 read-only context panel are
+    asserted present.
+- The four tripwires are static-file-anchored, so the
+  workspace SHAPE is pinned against future refactors.
+
+**Blocked next forks (unchanged from M3.2a acceptance):**
+
+- **M3.1b — Fireflies summaries + action items.** Blocked
+  on a signed `providers/fireflies/posture.md` that passes
+  the M3.0a CI gate with `M3_AI_ENABLED=true`. M3.3 does
+  not move this gate.
+- **M3.2b — real email provider.** Blocked on a signed
+  `providers/<email-vendor>/posture.md` that passes the
+  M3.0a CI gate with `M3_EMAIL_ENABLED=true`. ConsoleMailer
+  remains the dev / staging delivery channel and is
+  explicitly documented dev-only.
+
+M3.3 is accepted.
+
+The product is now in a coherent place:
+
+  manual notes (M1)
+    + source attachments (M2.3)
+    + Fireflies meeting metadata (M3.1a)
+    + pulse contractor feedback (M3.2a)
+    + Lead Review Workspace (M3.3)
+
+— without pretending AI summaries are official HR records.
+The Rule Zero principle holds end-to-end: every record in
+the system is human-authored or contractor-submitted, and
+the surfaces that aggregate them keep that separation
+visible.
