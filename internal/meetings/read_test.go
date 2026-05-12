@@ -155,6 +155,197 @@ func TestListForContractor_AmbiguousHiddenFromLead(t *testing.T) {
 	}
 }
 
+// TestListForContractor_TitleMatchAloneIsInsufficient is the v1.1
+// hard-constraint tripwire from docs/M3.4-call-review-design.md.
+//
+// What it asserts: a Fireflies meeting whose title contains a
+// contractor's display name AND that contractor's verified email
+// — but whose attendee list does NOT contain that contractor's
+// email — MUST NOT appear on that contractor's profile. The only
+// acceptable join from a Fireflies meeting to a contractor is
+// case-insensitive equality between `people.email` and
+// `transcript.meeting_attendees[].email`. Title text never joins.
+//
+// Why this test matters: the classifier today reads only the
+// structured `meeting_attendees[]` field — it never matches on
+// title. So this property is structurally true. The risk this
+// test guards against is a future "title-hint classifier" path
+// (e.g., "use NLP to pick out names in the title") landing as a
+// usability win and silently making title-coincidence sufficient
+// to attribute a meeting to a contractor.
+//
+// The test ALSO covers the case where the title-named contractor
+// is on the wrong profile while the meeting belongs to a
+// DIFFERENT contractor by attendee email. In that case the
+// classifier matches the meeting to the attendee-list contractor
+// and the title-named contractor should NOT see it at all.
+func TestListForContractor_TitleMatchAloneIsInsufficient(t *testing.T) {
+	h := testharness.New(t)
+	ctx := context.Background()
+	s := seedSyncScenario(ctx, t, h.Migration)
+
+	// One meeting that mentions contractor A (Aurora) by display
+	// name AND by literal email string in the TITLE, but whose
+	// attendee list contains only the lead + contractor B (Tomas).
+	// The classifier MUST match on the attendee list (→ Tomas),
+	// not on the title text (→ would be Aurora).
+	titleMatched := "1:1 with Aurora (" + s.contractorAEm + ") about Q2 — title only mentions Aurora; attendees are lead + Tomas"
+	client := &meetings.FakeClient{Pages: [][]meetings.FirefliesTranscript{
+		{
+			{
+				ID:             "tx-title-trip-" + uuid.New().String(),
+				Title:          titleMatched,
+				DateString:     "2026-05-10T15:00:00Z",
+				Duration:       30,
+				OrganizerEmail: s.leadEmail,
+				TranscriptURL:  "https://app.fireflies.ai/view/title-trip",
+				Attendees: []meetings.FirefliesAttendee{
+					{Email: s.leadEmail, DisplayName: "Lead"},
+					{Email: s.contractorBEm, DisplayName: "Tomas"},
+				},
+			},
+		},
+		{},
+	}}
+	if _, err := meetings.Sync(ctx, h.App, client, meetings.SyncOptions{Logger: silentLogger()}); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+
+	// DB-side assertion: the row's subject_person_id is contractor B
+	// (the attendee match), NOT contractor A (the title-named one),
+	// and the row's mapping_status is 'matched'. If a future
+	// classifier change inferred subject from the title, this row
+	// would either bind to A or end up ambiguous — both fail here.
+	var subject uuid.UUID
+	var mapping string
+	if err := h.Migration.QueryRow(ctx, `
+		SELECT subject_person_id, mapping_status::text
+		FROM meeting_records
+		WHERE title = $1`, titleMatched,
+	).Scan(&subject, &mapping); err != nil {
+		t.Fatalf("load meeting: %v", err)
+	}
+	if mapping != "matched" {
+		t.Errorf("title-trip meeting: mapping_status got %q, want \"matched\" (attendee email is B's)", mapping)
+	}
+	if subject != s.contractorBID {
+		t.Errorf("title-trip meeting: subject_person_id got %s, want contractor B %s (attendee-match) — title-named contractor A %s must NOT win",
+			subject, s.contractorBID, s.contractorAID)
+	}
+
+	// Profile-visibility assertion: contractor A (Aurora, the
+	// title-named one) MUST NOT see this meeting on her profile.
+	// The classifier matched it to B; A is not in the attendee
+	// list; title-coincidence does not cause display.
+	listA, err := meetings.ListForContractor(ctx, h.App, s.leadID, s.contractorAID)
+	if err != nil {
+		t.Fatalf("ListForContractor(A): %v", err)
+	}
+	for _, m := range listA {
+		if m.Title == titleMatched {
+			t.Errorf("title-trip meeting %s LEAKED onto contractor A's profile via title-coincidence (A is not in attendees; only B is)", m.ID)
+		}
+	}
+
+	// Profile-visibility assertion: contractor B (Tomas, the
+	// attendee match) MUST see the meeting — the test would be
+	// meaningless if the row was just invisible everywhere.
+	listB, err := meetings.ListForContractor(ctx, h.App, s.leadID, s.contractorBID)
+	if err != nil {
+		t.Fatalf("ListForContractor(B): %v", err)
+	}
+	found := false
+	for _, m := range listB {
+		if m.Title == titleMatched {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("title-trip meeting did NOT appear on contractor B's profile despite B being in attendees — this test setup is broken; check the seedSyncScenario relationship")
+	}
+}
+
+// TestClassify_DoesNotInferSubjectFromTitle is the second half of
+// the v1.1 hard-constraint tripwire. It asserts the classifier
+// does NOT infer `subject_person_id` from title text when NO
+// contractor email is in the attendee list — the row lands as
+// `unmatched` with subject NULL, even if multiple contractor
+// names appear verbatim in the title.
+//
+// This is a stricter version of the first tripwire: the first
+// proves "attendee wins over title"; this proves "title alone
+// produces zero attribution," not even ambiguous attribution.
+func TestClassify_DoesNotInferSubjectFromTitle(t *testing.T) {
+	h := testharness.New(t)
+	ctx := context.Background()
+	s := seedSyncScenario(ctx, t, h.Migration)
+
+	// A meeting whose title mentions BOTH contractor display
+	// names AND both contractor emails, but whose attendee list
+	// contains only the lead + an external (non-contractor)
+	// party. The classifier MUST treat this as `unmatched` with
+	// subject_person_id NULL.
+	titleHeavy := "Q2 strategy: Aurora (" + s.contractorAEm + ") and Tomas (" + s.contractorBEm + ") — names + emails in title, neither in attendees"
+	client := &meetings.FakeClient{Pages: [][]meetings.FirefliesTranscript{
+		{
+			{
+				ID:             "tx-title-heavy-" + uuid.New().String(),
+				Title:          titleHeavy,
+				DateString:     "2026-05-10T16:00:00Z",
+				Duration:       45,
+				OrganizerEmail: s.leadEmail,
+				TranscriptURL:  "https://app.fireflies.ai/view/title-heavy",
+				Attendees: []meetings.FirefliesAttendee{
+					{Email: s.leadEmail, DisplayName: "Lead"},
+					{Email: s.externalEmail, DisplayName: "Outside Person"},
+				},
+			},
+		},
+		{},
+	}}
+	if _, err := meetings.Sync(ctx, h.App, client, meetings.SyncOptions{Logger: silentLogger()}); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+
+	// Subject MUST be NULL; mapping MUST be 'unmatched'. Any
+	// future classifier change that scans the title for contractor
+	// names / emails would set subject_person_id to A or B (or
+	// produce 'ambiguous' if it detected both) — all failure modes.
+	var subject *uuid.UUID
+	var mapping string
+	if err := h.Migration.QueryRow(ctx, `
+		SELECT subject_person_id, mapping_status::text
+		FROM meeting_records
+		WHERE title = $1`, titleHeavy,
+	).Scan(&subject, &mapping); err != nil {
+		t.Fatalf("load meeting: %v", err)
+	}
+	if subject != nil {
+		t.Errorf("title-heavy meeting: subject_person_id got %s, want NULL — title text MUST NOT cause subject inference", *subject)
+	}
+	if mapping != "unmatched" {
+		t.Errorf("title-heavy meeting: mapping_status got %q, want \"unmatched\" (no contractor email is in attendees; title mentions do NOT count)", mapping)
+	}
+
+	// And neither contractor's profile shows the meeting. The
+	// previous test covered "A doesn't see a meeting matched to B"
+	// via title-coincidence; this one covers "neither contractor
+	// sees a meeting whose attendee list has zero contractor
+	// emails, even if the title is heavy with their names."
+	for _, cid := range []uuid.UUID{s.contractorAID, s.contractorBID} {
+		got, err := meetings.ListForContractor(ctx, h.App, s.leadID, cid)
+		if err != nil {
+			t.Fatalf("ListForContractor(%s): %v", cid, err)
+		}
+		for _, m := range got {
+			if m.Title == titleHeavy {
+				t.Errorf("title-heavy meeting LEAKED onto contractor %s's profile despite no contractor email in attendees", cid)
+			}
+		}
+	}
+}
+
 // TestReadMeeting_AuditTrail: a successful read lands one
 // authorization row AND one delivery row, both with request_id matching
 // the caller's. Authorization carries the allow decision; delivery
