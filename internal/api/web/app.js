@@ -16,6 +16,7 @@
 //      cookie + any local state).
 
 const ACTOR_STORAGE_KEY = 'hr_dashboard_dev_actor';
+const MEETINGS_PAGE_SIZE = 5;
 
 const authInfo = {
   googleEnabled: false,
@@ -33,6 +34,7 @@ const state = {
   redactionTargetId: null,
   sourceTargetNoteId: null, // which note the add-source modal is acting on
   meetings: [],            // M3.1a — populated by refreshMeetings
+  meetingsVisibleCount: MEETINGS_PAGE_SIZE, // Profile list shows 5, then +5 per click.
   meetingsSyncStatus: null, // M3.5 — { lastSyncedAt, visibleMeetingCount, freshness }
   stagedNotePickup: null,   // M3.4.1 Stage 3 — { text, contractorId } from sessionStorage
 };
@@ -656,12 +658,14 @@ async function refreshMeetings() {
   ]);
   if (listResult.status === 'fulfilled') {
     state.meetings = (listResult.value && listResult.value.meetings) || [];
+    state.meetingsVisibleCount = MEETINGS_PAGE_SIZE;
   } else {
     // Don't blow up the profile if /meetings fails — log + render
     // empty state. The lead's primary surface (the timeline) is
     // independent of meeting intelligence in M3.1a.
     console.error('refreshMeetings list failed:', listResult.reason);
     state.meetings = [];
+    state.meetingsVisibleCount = MEETINGS_PAGE_SIZE;
   }
   if (statusResult.status === 'fulfilled') {
     state.meetingsSyncStatus = statusResult.value || null;
@@ -787,10 +791,29 @@ function relativeAgo(isoString) {
 function renderMeetings() {
   const listEl = $('#meetings-list');
   if (!listEl) return;
+  const paginationEl = $('#meetings-pagination');
+  const countEl = $('#meetings-pagination-count');
+  const loadMoreBtn = $('#meetings-load-more');
+  const meetings = state.meetings || [];
+  const visibleCount = Math.min(state.meetingsVisibleCount || MEETINGS_PAGE_SIZE, meetings.length);
+
   listEl.innerHTML = '';
-  for (const m of (state.meetings || [])) {
+  for (const m of meetings.slice(0, visibleCount)) {
     listEl.appendChild(renderMeetingCard(m));
   }
+
+  if (!paginationEl || !countEl || !loadMoreBtn) return;
+  if (meetings.length <= MEETINGS_PAGE_SIZE) {
+    paginationEl.hidden = true;
+    countEl.textContent = '';
+    loadMoreBtn.hidden = true;
+    return;
+  }
+
+  paginationEl.hidden = false;
+  countEl.textContent = `Showing ${visibleCount} of ${meetings.length}`;
+  loadMoreBtn.hidden = visibleCount >= meetings.length;
+  loadMoreBtn.disabled = visibleCount >= meetings.length;
 }
 
 function renderMeetingCard(m) {
@@ -2688,6 +2711,17 @@ async function init() {
   scrollChip('review-summary-pulses', 'pulse');
   scrollChip('review-summary-pending', 'timeline');
   scrollChip('review-summary-tombstones', 'timeline');
+
+  // Meeting intelligence pagination. The API still returns the
+  // full RLS-scoped list; this control keeps the profile readable
+  // by revealing Fireflies meetings five at a time.
+  $('#meetings-load-more').addEventListener('click', () => {
+    state.meetingsVisibleCount = Math.min(
+      (state.meetingsVisibleCount || MEETINGS_PAGE_SIZE) + MEETINGS_PAGE_SIZE,
+      (state.meetings || []).length,
+    );
+    renderMeetings();
+  });
 
   // Auth info has to load before we hit /api/me — the latter may
   // attach the dev header, and the sign-in view's affordances depend

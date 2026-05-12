@@ -221,6 +221,12 @@
             Open a meeting to view it in Fireflies (audited).
           </p>
           <div class="meetings__list" id="meetings-list" aria-live="polite"></div>
+          <div class="meetings__pagination" id="meetings-pagination" hidden>
+            <span class="meetings__pagination-count" id="meetings-pagination-count"></span>
+            <button type="button" class="meetings__load-more" id="meetings-load-more">
+              Load more
+            </button>
+          </div>
           <!-- M3.5 empty-state. Two-line shape so the no_visible_meetings_yet
                state can show its secondary copy ("This can mean no matched
                meetings, no sync yet, or meetings not matched by verified email.")

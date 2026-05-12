@@ -789,6 +789,39 @@ input:disabled, textarea:disabled, select:disabled, button:disabled {
   line-height: 1.5;
 }
 .meetings__list { display: flex; flex-direction: column; gap: 8px; }
+.meetings__pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--clay-line);
+}
+.meetings__pagination-count {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.meetings__load-more {
+  appearance: none;
+  border: 1px solid rgba(99, 91, 255, 0.28);
+  background: rgba(99, 91, 255, 0.08);
+  color: var(--clay);
+  border-radius: 8px;
+  padding: 7px 12px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.meetings__load-more:hover {
+  background: rgba(99, 91, 255, 0.13);
+  border-color: rgba(99, 91, 255, 0.42);
+}
+.meetings__load-more:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+}
 .meetings__empty {
   margin: 0;
   font-size: 13px;

@@ -209,6 +209,9 @@ func TestMeetingsSection_SyncStatusBadgePresent(t *testing.T) {
 		`id="meetings-sync-status"`,
 		`id="meetings-sync-dot"`,
 		`id="meetings-sync-text"`,
+		`id="meetings-pagination"`,
+		`id="meetings-pagination-count"`,
+		`id="meetings-load-more"`,
 		`id="meetings-empty-primary"`,
 		`id="meetings-empty-secondary"`,
 	}
@@ -228,6 +231,9 @@ func TestMeetingsSection_SyncStatusBadgePresent(t *testing.T) {
 		`This can mean no matched meetings, no sync yet, or meetings not matched by verified email.`,
 		`No Fireflies meetings visible for this profile yet.`,
 		`No Fireflies meetings matched this contractor in the latest sync.`,
+		`const MEETINGS_PAGE_SIZE = 5`,
+		`state.meetingsVisibleCount = MEETINGS_PAGE_SIZE`,
+		`Showing ${visibleCount} of ${meetings.length}`,
 	}
 	for _, m := range wantJSMarkers {
 		if !strings.Contains(js, m) {
