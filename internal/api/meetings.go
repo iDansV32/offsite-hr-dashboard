@@ -53,6 +53,42 @@ func (s *Server) handleListMeetings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// handleMeetingsSyncStatus answers the M3.5 sync-status surface for
+// the Meeting intelligence section header. Lead-scoped via RLS —
+// no contractor id in the path because the indicator describes
+// the lead's view as a whole.
+//
+// Aggregate-only response: one timestamp (or null), one count, one
+// derived freshness label. No per-record content, no PII, no audit
+// row pair. The shape mirrors the M3.1a list endpoint's RLS-only
+// contract — adding an audit purpose for an aggregate-counts read
+// would be write-amplification on every profile load with no
+// investigative value. See design §8c.
+//
+// Cross-lead access (stranger lead, no relationships) returns
+// `visibleMeetingCount: 0` + `freshness: "no_visible_meetings_yet"`
+// — uniform no-signal shape, same as the M3.1a list endpoint's
+// empty `{"meetings":[]}` response. No 404, no oracle.
+func (s *Server) handleMeetingsSyncStatus(w http.ResponseWriter, r *http.Request) {
+	actor, _ := actorFromContext(r.Context())
+
+	status, err := meetings.LoadSyncStatus(r.Context(), s.pool, actor.PersonID, meetings.SyncStatusOptions{})
+	if err != nil {
+		writeServerError(w, err)
+		return
+	}
+
+	out := meetingSyncStatusResponse{
+		VisibleMeetingCount: status.VisibleMeetingCount,
+		Freshness:           string(status.Freshness),
+	}
+	if status.LastSyncedAt != nil {
+		s := formatTime(*status.LastSyncedAt)
+		out.LastSyncedAt = &s
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 // handleReadMeeting is the audited detail surface for a single
 // meeting record. Two audit rows land per call (authorization +
 // delivery) via meetings.ReadMeeting. The response carries metadata

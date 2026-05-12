@@ -132,11 +132,25 @@ func TestMeetingsSection_StaysMetadataOnly(t *testing.T) {
 		`title="Synced from Fireflies. Metadata only — no summaries or action items in this view."`,
 		`Meetings synced from Fireflies where this contractor appears.`,
 		`Open a meeting to view it in Fireflies (audited).`,
-		`No Fireflies meetings ingested for this contractor.`,
+		`No Fireflies meetings for this contractor.`,
 		`<!-- Meeting intelligence (M3.1a). Visually distinct from the`,
 		`coaching timeline below so the lead never confuses what`,
 		`they wrote with what Fireflies ingested. Metadata only:`,
 		`no AI summaries, no action items, no transcript bodies. -->`,
+		// M3.5 — sync-status badge + empty-state copy. None of
+		// the new strings imply AI content, but they're stripped
+		// for the same reason as the M3.1a negating copy: the
+		// scan is for forbidden substrings inside the section,
+		// and the M3.5 comment block contains the word "sync"
+		// repeatedly. The block is meta-commentary, not surface.
+		`<!-- M3.5 sync-status badge. Populated by renderMeetingsSyncStatus.`,
+		`Hidden until the first /api/meetings/sync-status response lands so`,
+		`a stale-rendered "fresh" never flashes before the data arrives. -->`,
+		`<!-- M3.5 empty-state. Two-line shape so the no_visible_meetings_yet`,
+		`state can show its secondary copy ("This can mean no matched`,
+		`meetings, no sync yet, or meetings not matched by verified email.")`,
+		`without claiming global sync health. JS populates both lines and`,
+		`toggles the secondary visibility per freshness state. -->`,
 	} {
 		stripped = strings.ReplaceAll(stripped, neg, "")
 	}
@@ -150,6 +164,48 @@ func TestMeetingsSection_StaysMetadataOnly(t *testing.T) {
 	// would land here.
 	if regexp.MustCompile(`(?i)\bsummary\b`).MatchString(stripped) {
 		t.Errorf("M3.3 metadata-only invariant: meetings section still mentions 'summary' after stripping known negating copy")
+	}
+}
+
+// TestMeetingsSection_SyncStatusBadgePresent (M3.5 tripwire):
+// the Meeting intelligence section header carries the
+// sync-status badge structure that the JS populates. Pins the
+// existence of the DOM hooks so a future refactor that quietly
+// drops the badge fails here.
+//
+// We assert on the served HTML — not the rendered state. The
+// badge starts `hidden`; the JS unhides it once the data lands.
+func TestMeetingsSection_SyncStatusBadgePresent(t *testing.T) {
+	html := fetchEmbed(t, "/")
+
+	wantMarkers := []string{
+		`id="meetings-sync-status"`,
+		`id="meetings-sync-dot"`,
+		`id="meetings-sync-text"`,
+		`id="meetings-empty-primary"`,
+		`id="meetings-empty-secondary"`,
+	}
+	for _, m := range wantMarkers {
+		if !strings.Contains(html, m) {
+			t.Errorf("M3.5 sync-status: missing marker %s in /index.html", m)
+		}
+	}
+
+	// The served JS must carry the renderer + the freshness-state
+	// branches; a regression that removes the renderer would
+	// leave the badge structure in HTML but never paint it.
+	js := fetchEmbed(t, "/app.js")
+	wantJSMarkers := []string{
+		`function renderMeetingsSyncStatus`,
+		`no_visible_meetings_yet`,
+		`This can mean no matched meetings, no sync yet, or meetings not matched by verified email.`,
+		`No Fireflies meetings visible for this profile yet.`,
+		`No Fireflies meetings matched this contractor in the latest sync.`,
+	}
+	for _, m := range wantJSMarkers {
+		if !strings.Contains(js, m) {
+			t.Errorf("M3.5 sync-status: missing JS marker %q", m)
+		}
 	}
 }
 

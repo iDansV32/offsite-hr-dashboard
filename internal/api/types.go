@@ -305,3 +305,30 @@ type meetingParticipantView struct {
 	IsInternal  bool   `json:"isInternal"`
 	IsOrganizer bool   `json:"isOrganizer"`
 }
+
+// ---- Meetings sync status (M3.5) ----
+
+// meetingSyncStatusResponse is what GET /api/meetings/sync-status
+// returns. Lead-scoped via RLS; no contractor id in the path
+// because the indicator describes the lead's view as a whole.
+//
+// Shape contract (see docs/M3.5-fireflies-sync-status-design.md §8b):
+//   - lastSyncedAt: ISO-8601 timestamp, OR null when the actor has
+//     zero visible meetings (freshness=no_visible_meetings_yet).
+//     Marshaling as a pointer keeps "" out of the wire format —
+//     null is the honest signal that no value exists.
+//   - visibleMeetingCount: COUNT(*) over the same RLS-scoped
+//     query. Always present; zero in the empty-scope case.
+//   - freshness: server-computed state. The UI branches on this
+//     rather than recomputing the 24h threshold client-side, so
+//     clock-skew between server + browser cannot drift the
+//     indicator.
+//
+// AI-derived fields are deliberately absent — same M3.1a invariant
+// that the existing list/detail surfaces enforce. M3.5 does not
+// move the metadata/AI-content line.
+type meetingSyncStatusResponse struct {
+	LastSyncedAt        *string `json:"lastSyncedAt"`
+	VisibleMeetingCount int     `json:"visibleMeetingCount"`
+	Freshness           string  `json:"freshness"`
+}

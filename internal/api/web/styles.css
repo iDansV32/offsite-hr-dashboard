@@ -718,6 +718,49 @@ input:disabled, textarea:disabled, select:disabled, button:disabled {
   color: var(--ink-muted);
   font-style: italic;
 }
+/* M3.5 — sync-status freshness badge in the Meeting intelligence
+ * header. Three states, distinguished by a coloured dot:
+ *   --fresh: ≤24h since last sync touched this lead's view
+ *   --stale: >24h
+ *   --no_visible_meetings_yet: lead has zero visible meetings;
+ *     copy must not claim global sync health.
+ * Dot colours are hardcoded to portable hex values so the
+ * indicator reads the same way on both the current cream palette
+ * and any future visual refresh that re-defines the CSS vars. */
+.meetings__sync-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-muted);
+  margin-left: auto;
+}
+.meetings__sync-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #8a8a8a; /* default (treated as no_visible) */
+}
+.meetings__sync-dot--fresh { background: #3a8a5a; }
+.meetings__sync-dot--stale { background: #c08a2a; }
+.meetings__sync-dot--no_visible_meetings_yet { background: #8a8a8a; }
+/* M3.5 — empty-state primary + secondary copy. The primary line
+ * inherits the .meetings__empty italic-muted treatment; the
+ * secondary helper line is the same shade but smaller, so the
+ * "this can mean no matched meetings, no sync yet, or meetings
+ * not matched by verified email" caption reads as supporting
+ * rather than competing with the primary message. */
+.meetings__empty-primary {
+  margin: 0 0 4px;
+}
+.meetings__empty-secondary {
+  margin: 0;
+  font-size: 12px;
+  font-style: italic;
+  color: var(--ink-muted);
+  opacity: 0.85;
+}
 .meeting {
   display: flex;
   flex-direction: column;

@@ -405,6 +405,12 @@ func (s *Server) Handler() http.Handler {
 	// /open registered before /{id} so the literal segment wins
 	// (matches the sources pattern).
 	apiMux.HandleFunc("GET /api/contractors/{id}/meetings", s.handleListMeetings)
+	// M3.5 sync-status indicator. RLS-only, lead-scoped, no audit
+	// purpose (aggregate counts only). Registered before
+	// /api/meetings/{id} so Go 1.22+ ServeMux's literal-preferred
+	// matching routes "sync-status" away from the uuid-shaped
+	// detail handler.
+	apiMux.HandleFunc("GET /api/meetings/sync-status", s.handleMeetingsSyncStatus)
 	apiMux.HandleFunc("GET /api/meetings/{id}/open", s.handleOpenMeeting)
 	apiMux.HandleFunc("GET /api/meetings/{id}", s.handleReadMeeting)
 

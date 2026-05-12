@@ -32,6 +32,8 @@ const state = {
   correctionTargetId: null,
   redactionTargetId: null,
   sourceTargetNoteId: null, // which note the add-source modal is acting on
+  meetings: [],            // M3.1a — populated by refreshMeetings
+  meetingsSyncStatus: null, // M3.5 — { lastSyncedAt, visibleMeetingCount, freshness }
 };
 
 // --- API helpers -----------------------------------------------------
@@ -545,23 +547,145 @@ async function refreshTimeline() {
 async function refreshMeetings() {
   if (!state.currentContractorId) return;
   const listEl = $('#meetings-list');
-  const emptyEl = $('#meetings-empty');
   if (!listEl) return;
-  try {
-    const resp = await api('GET', `/api/contractors/${state.currentContractorId}/meetings`);
-    state.meetings = (resp && resp.meetings) || [];
-  } catch (err) {
+  // M3.5: fetch the per-contractor list AND the lead-scoped sync
+  // status in parallel. The sync status is lead-wide (not
+  // contractor-scoped) so it could be cached across profile
+  // switches, but a fresh fetch on each profile load is cheap and
+  // keeps the indicator honest if a sync ran while the lead was
+  // browsing.
+  const [listResult, statusResult] = await Promise.allSettled([
+    api('GET', `/api/contractors/${state.currentContractorId}/meetings`),
+    api('GET', `/api/meetings/sync-status`),
+  ]);
+  if (listResult.status === 'fulfilled') {
+    state.meetings = (listResult.value && listResult.value.meetings) || [];
+  } else {
     // Don't blow up the profile if /meetings fails — log + render
     // empty state. The lead's primary surface (the timeline) is
     // independent of meeting intelligence in M3.1a.
-    console.error('refreshMeetings failed:', err);
+    console.error('refreshMeetings list failed:', listResult.reason);
     state.meetings = [];
   }
+  if (statusResult.status === 'fulfilled') {
+    state.meetingsSyncStatus = statusResult.value || null;
+  } else {
+    console.error('refreshMeetings sync-status failed:', statusResult.reason);
+    state.meetingsSyncStatus = null;
+  }
   renderMeetings();
-  emptyEl.hidden = state.meetings.length > 0;
+  renderMeetingsSyncStatus();
   // M3.3 — recompute the review summary now that meetings are loaded.
   renderReviewSummary();
   renderComposerContext();
+}
+
+// renderMeetingsSyncStatus paints the M3.5 freshness badge in the
+// Meeting intelligence section header AND the empty-state copy
+// when the per-contractor list is empty. The two are coordinated
+// here because the empty-state copy depends on the global
+// freshness ("no Fireflies meetings visible for this profile yet"
+// vs "no Fireflies meetings matched this contractor in the latest
+// sync"). See docs/M3.5-fireflies-sync-status-design.md §9.
+//
+// IMPORTANT — copy discipline: the indicator never claims global
+// sync health. It only describes what RLS-scoped data can prove:
+// "this lead can see meetings synced at T" or "this lead has no
+// visible meetings yet." The secondary helper line on the
+// no-visible state explicitly names all three plausible causes
+// (no matches, no sync, no verified-email match) so the reader is
+// not led to a single conclusion the data does not support.
+function renderMeetingsSyncStatus() {
+  const wrapEl = $('#meetings-sync-status');
+  const dotEl = $('#meetings-sync-dot');
+  const textEl = $('#meetings-sync-text');
+  const emptyEl = $('#meetings-empty');
+  const emptyPrimaryEl = $('#meetings-empty-primary');
+  const emptySecondaryEl = $('#meetings-empty-secondary');
+  if (!wrapEl || !dotEl || !textEl) return;
+
+  const status = state.meetingsSyncStatus;
+  // If the sync-status fetch failed we hide the badge entirely —
+  // a half-rendered indicator is worse than no indicator. The
+  // empty-state still renders below if the per-contractor list
+  // happens to be empty.
+  if (!status || !status.freshness) {
+    wrapEl.hidden = true;
+    dotEl.className = 'meetings__sync-dot';
+    textEl.textContent = '';
+    if (emptyEl) {
+      emptyEl.hidden = state.meetings.length > 0;
+      if (emptyPrimaryEl) emptyPrimaryEl.textContent = 'No Fireflies meetings for this contractor.';
+      if (emptySecondaryEl) emptySecondaryEl.hidden = true;
+    }
+    return;
+  }
+
+  // Header badge: dot + primary text. The dot's variant class
+  // drives the colour (fresh = green, stale = amber,
+  // no_visible_meetings_yet = grey). CSS owns the actual colours.
+  dotEl.className = 'meetings__sync-dot meetings__sync-dot--' + status.freshness;
+  let headerText;
+  switch (status.freshness) {
+    case 'fresh':
+      headerText = 'Fireflies last synced ' + relativeAgo(status.lastSyncedAt);
+      break;
+    case 'stale':
+      headerText = 'Fireflies last synced ' + relativeAgo(status.lastSyncedAt);
+      break;
+    case 'no_visible_meetings_yet':
+      headerText = 'No Fireflies meetings visible for this profile yet.';
+      break;
+    default:
+      // Future-proofing: an unknown freshness value renders
+      // neutrally rather than crashing the UI.
+      headerText = '';
+  }
+  textEl.textContent = headerText;
+  wrapEl.hidden = false;
+
+  // Empty-state copy — only relevant when the per-contractor list
+  // is empty.
+  if (!emptyEl || !emptyPrimaryEl || !emptySecondaryEl) return;
+  if (state.meetings.length > 0) {
+    emptyEl.hidden = true;
+    return;
+  }
+  emptyEl.hidden = false;
+  if (status.freshness === 'no_visible_meetings_yet') {
+    emptyPrimaryEl.textContent = 'No Fireflies meetings visible for this profile yet.';
+    emptySecondaryEl.textContent = 'This can mean no matched meetings, no sync yet, or meetings not matched by verified email.';
+    emptySecondaryEl.hidden = false;
+  } else {
+    // freshness=fresh OR stale + per-contractor list empty:
+    // the sync ran (recently or not) and this contractor had no
+    // matches. Copy must not blame the contractor.
+    emptyPrimaryEl.textContent = 'No Fireflies meetings matched this contractor in the latest sync.';
+    emptySecondaryEl.textContent = '';
+    emptySecondaryEl.hidden = true;
+  }
+}
+
+// relativeAgo produces a short "X ago" string for the M3.5
+// freshness badge. Cap precision at days so the badge does not
+// imply seconds-level accuracy of a sync run. Returns "just now"
+// for anything under a minute and "30+ days ago" beyond a month
+// to avoid spurious specificity on stale rows.
+function relativeAgo(isoString) {
+  if (!isoString) return '';
+  const then = Date.parse(isoString);
+  if (!isFinite(then)) return '';
+  const diffMs = Date.now() - then;
+  if (diffMs < 0) return 'just now';
+  const sec = Math.floor(diffMs / 1000);
+  if (sec < 60) return 'just now';
+  const min = Math.floor(sec / 60);
+  if (min < 60) return min + 'm ago';
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return hr + 'h ago';
+  const day = Math.floor(hr / 24);
+  if (day < 30) return day + 'd ago';
+  return '30+ days ago';
 }
 
 function renderMeetings() {

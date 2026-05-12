@@ -412,3 +412,160 @@ func TestMeetings_OpenDoesNotLeakURLOnDeny(t *testing.T) {
 	// the clock — purely defensive.
 	_ = time.Now()
 }
+
+// ---- M3.5 sync-status endpoint ----
+
+// TestMeetings_SyncStatus_FreshForAssignedLead: a lead with a
+// just-synced visible meeting gets a 200 with freshness=fresh,
+// a non-null lastSyncedAt, and a positive visibleMeetingCount.
+//
+// This is the happy-path the Meeting intelligence section header
+// renders as a green-dot badge.
+func TestMeetings_SyncStatus_FreshForAssignedLead(t *testing.T) {
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	body := doRequest(t, srv, "GET", "/api/meetings/sync-status", mf.lead1, nil)
+
+	var resp struct {
+		LastSyncedAt        *string `json:"lastSyncedAt"`
+		VisibleMeetingCount int     `json:"visibleMeetingCount"`
+		Freshness           string  `json:"freshness"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("decode: %v; body=%s", err, body)
+	}
+	if resp.Freshness != "fresh" {
+		t.Errorf("freshness: got %q, want %q; body=%s", resp.Freshness, "fresh", body)
+	}
+	if resp.LastSyncedAt == nil || *resp.LastSyncedAt == "" {
+		t.Errorf("lastSyncedAt: expected non-empty, got %v; body=%s", resp.LastSyncedAt, body)
+	}
+	if resp.VisibleMeetingCount < 1 {
+		t.Errorf("visibleMeetingCount: got %d, want >=1; body=%s", resp.VisibleMeetingCount, body)
+	}
+}
+
+// TestMeetings_SyncStatus_StrangerLeadGetsNoVisibleSignal: a lead
+// with zero relationships gets the uniform "no signal" shape —
+// freshness=no_visible_meetings_yet, lastSyncedAt=null,
+// visibleMeetingCount=0. This is the structural cross-tenant
+// defence: the indicator cannot leak whether ANY meeting exists
+// outside the lead's RLS scope.
+func TestMeetings_SyncStatus_StrangerLeadGetsNoVisibleSignal(t *testing.T) {
+	srv, fx := newTestServer(t)
+	// Seed meetings under lead1 (and lead2, who is unrelated to
+	// contractor A). Note that the fixture's lead2 has its own
+	// crew; for a true "stranger" we want a lead with no crew at
+	// all. Create one inline.
+	mf := seedMeetingsFixture(t, fx)
+	_ = mf // referenced to keep the fixture alive across the assertions below
+
+	// Seed a brand-new lead with no relationships.
+	migPool := openMigrationPool(t)
+	defer migPool.Close()
+	suffix := uuid.New().String()[:8]
+	strangerEmail := "stranger-" + suffix + "@example.com"
+	var strangerID uuid.UUID
+	if err := migPool.QueryRow(context.Background(), `
+		INSERT INTO people (role, display_name, identity_source, email)
+		VALUES ('lead', $1, 'magic_link', $2) RETURNING id`,
+		"Stranger Lead "+suffix, strangerEmail,
+	).Scan(&strangerID); err != nil {
+		t.Fatalf("seed stranger lead: %v", err)
+	}
+
+	body := doRequest(t, srv, "GET", "/api/meetings/sync-status", strangerID, nil)
+
+	var resp struct {
+		LastSyncedAt        *string `json:"lastSyncedAt"`
+		VisibleMeetingCount int     `json:"visibleMeetingCount"`
+		Freshness           string  `json:"freshness"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("decode: %v; body=%s", err, body)
+	}
+	if resp.Freshness != "no_visible_meetings_yet" {
+		t.Errorf("freshness: got %q, want %q; body=%s", resp.Freshness, "no_visible_meetings_yet", body)
+	}
+	if resp.VisibleMeetingCount != 0 {
+		t.Errorf("visibleMeetingCount: got %d, want 0; body=%s", resp.VisibleMeetingCount, body)
+	}
+	if resp.LastSyncedAt != nil {
+		t.Errorf("lastSyncedAt: got %v, want null; body=%s", *resp.LastSyncedAt, body)
+	}
+	// Defence-in-depth: the response body must not contain the
+	// other-lead's meeting titles. Even a successful endpoint
+	// should not be a cross-tenant oracle.
+	if strings.Contains(string(body), "Matched 1:1") || strings.Contains(string(body), "Ambiguous meeting") {
+		t.Errorf("cross-tenant leak: stranger lead saw other-lead meeting titles; body=%s", body)
+	}
+}
+
+// TestMeetings_SyncStatus_AggregateOnlyShape: the response carries
+// only the three documented fields. A regression that quietly
+// adds per-record data (titles, ids, summaries) would land here.
+// Same defensive shape as the Amendment-4 metrics tripwire on
+// the pulse endpoint.
+func TestMeetings_SyncStatus_AggregateOnlyShape(t *testing.T) {
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	body := doRequest(t, srv, "GET", "/api/meetings/sync-status", mf.lead1, nil)
+
+	// Forbidden tokens that imply per-record data leaked into the
+	// aggregate response. None of these should ever appear in a
+	// sync-status payload.
+	forbidden := []string{
+		"meetingId", "meeting_id",
+		"firefliesUrl", "fireflies_url",
+		"title",
+		"participants", "participantCount",
+		"organizerEmail", "organizer_email",
+		"summary", "actionItems", "action_items",
+		"transcriptBody", "transcript_body",
+		"sentimentLabel", "sentiment_label",
+	}
+	for _, bad := range forbidden {
+		if strings.Contains(string(body), bad) {
+			t.Errorf("sync-status leaked per-record token %q; body=%s", bad, body)
+		}
+	}
+
+	// Allowed top-level keys, exactly three.
+	var resp map[string]any
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("decode: %v; body=%s", err, body)
+	}
+	allowed := map[string]bool{
+		"lastSyncedAt":        true,
+		"visibleMeetingCount": true,
+		"freshness":           true,
+	}
+	for k := range resp {
+		if !allowed[k] {
+			t.Errorf("sync-status response carries unexpected key %q; body=%s", k, body)
+		}
+	}
+	if len(resp) != 3 {
+		t.Errorf("sync-status response should have exactly 3 keys; got %d; body=%s", len(resp), body)
+	}
+}
+
+// TestMeetings_SyncStatus_UnauthenticatedDenied: like every other
+// /api/ route inside the authenticated chain, the sync-status
+// endpoint must require a session. A request with no actor header
+// (dev-auth path) and no cookie returns 401.
+//
+// This catches a regression where a future refactor of the route
+// table accidentally registers sync-status outside the auth chain
+// — the URL would 200 with an empty payload, which is a soft leak
+// of "the server is up + has Fireflies wired."
+func TestMeetings_SyncStatus_UnauthenticatedDenied(t *testing.T) {
+	srv, _ := newTestServer(t)
+	resp := rawRequest(t, srv, "GET", "/api/meetings/sync-status", uuid.Nil, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 401 {
+		t.Errorf("unauthenticated GET: status %d, want 401", resp.StatusCode)
+	}
+}

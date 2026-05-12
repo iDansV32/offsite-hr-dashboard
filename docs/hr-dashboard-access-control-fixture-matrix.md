@@ -20,6 +20,8 @@
 >
 > **Changes from v2.0 → v2.1** (M3.1a): added the "Meetings (M3.1a) — Read Visibility" section + record fixtures + purposes + `service` role. Meeting-write paths sit under a service principal, not a human actor; the matrix tracks them as a `service` row for completeness even though they have no UI.
 >
+> **M3.5 amendment (within v2.1)**: added two rows for `GET /api/meetings/sync-status` — the aggregate-only sync-freshness indicator that the Meeting intelligence section header renders. The endpoint reuses the `meeting_view` purpose but is RLS-only (no per-call audit) because it returns only `MAX(last_seen_at)` + `COUNT(*)`, no per-record data. The cross-lead "stranger lead" row pins the uniform no-signal response shape (`freshness:"no_visible_meetings_yet"`, `visibleMeetingCount:0`, `lastSyncedAt:null`) so the indicator is structurally incapable of being a cross-tenant oracle.
+>
 > **Changes from v1.0 → v2.0** (further refinements logged inline; M2.6 swapped the `/api/sources/{id}/open` 302 for an audited HTML interstitial — see edge-case note below):
 > - Added purposes: `request_redaction`, `source_view`.
 > - Added decisions: `deny_already_pending`, `deny_already_redacted`.
@@ -198,6 +200,8 @@ Transcript body is out of scope for all of M3.
 | P | meeting_view | M-matched-A (any path) | uniform_not_found | deny_no_grant (policy_owner does not have meeting_view; cross-purpose escalation denied) | M3 | `TestReadMeeting_PolicyOwnerCannotUseLeadPurpose` + `TestMeetings_OpenInterstitialPolicyOwner404` |
 | P | meeting_intake_review | M-ambig-A-B | read (RLS allows; no UI in M3.1a) | allow (policy in place; review UI deferred) | M3 future | gap (UI deferred; SELECT policy exists in migration 018) |
 | SVC | fireflies_ingest | M-matched-A SELECT (during upsert) | read (the service can SELECT only under fireflies_ingest, to support ON CONFLICT DO UPDATE) | allow | M3 | `TestSync_Idempotent` (exercises the upsert SELECT-via-RETURNING path) |
+| L1 | meeting_view | sync-status aggregate (GET /api/meetings/sync-status; M3.5) | 200 with `{lastSyncedAt, visibleMeetingCount, freshness}` over RLS-scoped MAX/COUNT — no per-record data | (no per-call audit; aggregate-only, mirrors the list endpoint's no-audit contract) | M3 | `TestMeetings_SyncStatus_FreshForAssignedLead` + `TestMeetings_SyncStatus_AggregateOnlyShape` |
+| L2 | meeting_view | sync-status aggregate (M3.5) when no relationships | 200 with `freshness:"no_visible_meetings_yet"`, `visibleMeetingCount:0`, `lastSyncedAt:null` — uniform no-signal shape (no cross-tenant oracle) | (no per-call audit) | M3 | `TestMeetings_SyncStatus_StrangerLeadGetsNoVisibleSignal` |
 
 ### Pulses (M3.2a) — Read Visibility
 

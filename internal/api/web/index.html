@@ -208,13 +208,28 @@
           <header class="meetings__header">
             <h2 class="meetings__heading" id="meetings-heading">Meeting intelligence</h2>
             <span class="meetings__pill" title="Synced from Fireflies. Metadata only — no summaries or action items in this view.">Fireflies metadata</span>
+            <!-- M3.5 sync-status badge. Populated by renderMeetingsSyncStatus.
+                 Hidden until the first /api/meetings/sync-status response lands so
+                 a stale-rendered "fresh" never flashes before the data arrives. -->
+            <div class="meetings__sync-status" id="meetings-sync-status" hidden aria-live="polite">
+              <span class="meetings__sync-dot" id="meetings-sync-dot" aria-hidden="true"></span>
+              <span class="meetings__sync-text" id="meetings-sync-text"></span>
+            </div>
           </header>
           <p class="meetings__copy">
             Meetings synced from Fireflies where this contractor appears.
             Open a meeting to view it in Fireflies (audited).
           </p>
           <div class="meetings__list" id="meetings-list" aria-live="polite"></div>
-          <p class="meetings__empty" id="meetings-empty" hidden>No Fireflies meetings ingested for this contractor.</p>
+          <!-- M3.5 empty-state. Two-line shape so the no_visible_meetings_yet
+               state can show its secondary copy ("This can mean no matched
+               meetings, no sync yet, or meetings not matched by verified email.")
+               without claiming global sync health. JS populates both lines and
+               toggles the secondary visibility per freshness state. -->
+          <div class="meetings__empty" id="meetings-empty" hidden>
+            <p class="meetings__empty-primary" id="meetings-empty-primary">No Fireflies meetings for this contractor.</p>
+            <p class="meetings__empty-secondary" id="meetings-empty-secondary" hidden></p>
+          </div>
         </section>
 
         <!-- Pulse (M3.2a). Sibling of meeting intelligence and the
