@@ -300,6 +300,23 @@ VALUES
      3, 'Anything else you want your lead to know?', 'free_text', false, NULL);
 
 -- ----------------------------------------------------------------------------
+-- Cross-table grants needed by responder policies
+-- ----------------------------------------------------------------------------
+--
+-- The responder-role RLS predicates on pulse_invitations and
+-- pulse_responses do EXISTS subqueries against people (to confirm
+-- the actor is the seeded pulse-token verifier service principal).
+-- Without a SELECT grant the subquery fails at the table-privilege
+-- layer before RLS even evaluates, surfacing as a generic error
+-- instead of a uniform "invalid token" deny. The grant is paired
+-- with a permissive SELECT policy for the responder role on people
+-- so the row-level layer also lets the read through.
+
+CREATE POLICY people_responder_select ON people
+    FOR SELECT TO hr_dashboard_pulse_responder USING (true);
+GRANT SELECT ON people TO hr_dashboard_pulse_responder;
+
+-- ----------------------------------------------------------------------------
 -- RLS policies — pulse_templates + pulse_questions (read-only for app)
 -- ----------------------------------------------------------------------------
 --
@@ -354,10 +371,18 @@ ALTER TABLE pulse_questions FORCE ROW LEVEL SECURITY;
 -- Policy_owner SELECT under pulse_intake_review: review surface,
 -- UI deferred.
 
+-- Lead SELECT under pulse_view (the list / metric surface),
+-- pulse_send (so an INSERT ... RETURNING under purpose=pulse_send
+-- can see the row it just inserted; without this PG fails the
+-- RETURNING because no SELECT policy matches), and
+-- pulse_view_content (so the audited per-body decrypt can join
+-- pulse_responses -> pulse_invitations to resolve the contractor +
+-- redaction state). All three purposes require an active
+-- lead-contractor relationship.
 CREATE POLICY pulse_invitations_lead_select ON pulse_invitations
     FOR SELECT TO hr_dashboard_app
     USING (
-        current_setting('app.purpose', true) = 'pulse_view'
+        current_setting('app.purpose', true) IN ('pulse_view', 'pulse_send', 'pulse_view_content')
         AND redacted_at IS NULL
         AND EXISTS (
             SELECT 1
@@ -415,14 +440,27 @@ CREATE POLICY pulse_invitations_policy_owner_select ON pulse_invitations
 -- Postgres role, not hr_dashboard_app. The role is granted to the
 -- responder; the policies enforce the service-principal actor and
 -- the invitation-state predicate.
+--
+-- The SELECT USING predicate accepts BOTH pre-submit (status='sent',
+-- responded_at IS NULL) AND post-submit (status='responded',
+-- responded_at IS NOT NULL) states. The latter is necessary because
+-- PG re-evaluates the SELECT policy against the new row after an
+-- UPDATE — without that branch the responder's own UPDATE would
+-- "lose visibility" of the row and PG would reject the modification.
+-- The substantive single-use guarantee lives in the service layer's
+-- token-resolve query (`WHERE token_hash = $1 ... responded_at IS NULL`)
+-- and in the responder UPDATE policy's WITH CHECK (which forbids any
+-- transition other than to the responded shape).
 CREATE POLICY pulse_invitations_responder_select ON pulse_invitations
     FOR SELECT TO hr_dashboard_pulse_responder
     USING (
         current_setting('app.purpose', true) = 'pulse_submit'
-        AND responded_at IS NULL
         AND redacted_at IS NULL
         AND expires_at > NOW()
-        AND status = 'sent'
+        AND (
+            (status = 'sent' AND responded_at IS NULL)
+            OR (status = 'responded' AND responded_at IS NOT NULL)
+        )
         AND EXISTS (
             SELECT 1 FROM people
             WHERE id::text = current_setting('app.actor_id', true)
@@ -432,14 +470,24 @@ CREATE POLICY pulse_invitations_responder_select ON pulse_invitations
         )
     );
 
+-- The UPDATE policy's USING must match BOTH the old and the new
+-- row (PG requires the modified row to remain visible to the
+-- caller). So USING accepts EITHER the pre-submit state
+-- (status='sent' / responded_at IS NULL) — used to locate the row
+-- — OR the post-submit state (status='responded' /
+-- responded_at IS NOT NULL) — required by PG so the post-update
+-- row is still visible. WITH CHECK is what actually constrains
+-- the transition direction (only the responded shape is allowed).
 CREATE POLICY pulse_invitations_responder_update ON pulse_invitations
     FOR UPDATE TO hr_dashboard_pulse_responder
     USING (
         current_setting('app.purpose', true) = 'pulse_submit'
-        AND responded_at IS NULL
         AND redacted_at IS NULL
         AND expires_at > NOW()
-        AND status = 'sent'
+        AND (
+            (status = 'sent' AND responded_at IS NULL)
+            OR (status = 'responded' AND responded_at IS NOT NULL)
+        )
         AND EXISTS (
             SELECT 1 FROM people
             WHERE id::text = current_setting('app.actor_id', true)

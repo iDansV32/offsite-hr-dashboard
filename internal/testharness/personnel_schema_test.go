@@ -33,22 +33,39 @@ func TestPersonnelSchema(t *testing.T) {
 	t.Run("enums exist with expected values", func(t *testing.T) {
 		assertEnumValues(ctx, t, h.Migration, "identity_source",
 			"google_workspace", "magic_link")
+		// person_role: 'service' added in migration 017 for the
+		// Fireflies sync principal (reused in 020 for the pulse
+		// token verifier).
 		assertEnumValues(ctx, t, h.Migration, "person_role",
-			"contractor", "lead", "admin", "policy_owner")
+			"contractor", "lead", "admin", "policy_owner", "service")
+		// record_type: 'source' added in 015, 'meeting' added in
+		// 017. 'pulse' was NOT added by 019 — we reuse the Phase 0
+		// reserved value 'pulse_response' for M3.2a audit rows.
 		assertEnumValues(ctx, t, h.Migration, "record_type",
 			"coaching_note", "audit_event", "pulse_response",
-			"draft_artifact", "compiled_packet")
+			"draft_artifact", "compiled_packet", "source", "meeting")
 	})
 
-	t.Run("M1 purposes seeded", func(t *testing.T) {
-		// Updated in step 7.1: request_redaction added for the
-		// lead-side redaction submission flow.
+	t.Run("purposes seeded through M3.2a", func(t *testing.T) {
+		// M1 baseline + M2.1 (request_redaction) + M2.3 (source_view)
+		// + M3.1a (fireflies_ingest, meeting_view, meeting_intake_review)
+		// + M3.2a (pulse_send, pulse_view, pulse_view_content,
+		//          pulse_submit, pulse_intake_review).
 		want := []string{
 			"admin_break_glass",
 			"audit_review",
+			"fireflies_ingest",
 			"manual_coaching_note",
+			"meeting_intake_review",
+			"meeting_view",
 			"note_redact",
+			"pulse_intake_review",
+			"pulse_send",
+			"pulse_submit",
+			"pulse_view",
+			"pulse_view_content",
 			"request_redaction",
+			"source_view",
 			"subject_export",
 			"timeline_view",
 		}

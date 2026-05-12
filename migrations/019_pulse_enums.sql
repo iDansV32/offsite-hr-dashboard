@@ -14,16 +14,14 @@
 -- Design source: docs/M3.2-pulse-design.md v1.1.
 
 -- ----------------------------------------------------------------------------
--- record_type addition
+-- record_type
 -- ----------------------------------------------------------------------------
-
--- Pulse responses are their own data type. They are NOT timeline_entries
--- and they are NOT coaching notes. The new enum value lets audit rows
--- and (future) visibility-grant rows reference 'pulse' as a record kind
--- without conflating it with the human-authored coaching surface.
--- See docs/M3.2-pulse-design.md "## Principle: pulse responses are not
--- coaching notes."
-ALTER TYPE record_type ADD VALUE 'pulse';
+--
+-- We do NOT need to ALTER TYPE record_type here — the original
+-- Phase 0 schema (migration 002) already reserved 'pulse_response'
+-- as a record kind. The pulse package's audit rows use that value
+-- so the kind name lines up with the long-standing schema-pin test
+-- in internal/testharness/personnel_schema_test.go.
 
 -- ----------------------------------------------------------------------------
 -- Purpose registrations

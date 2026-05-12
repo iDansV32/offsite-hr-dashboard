@@ -27,10 +27,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Harness holds the two role-scoped connection pools used by RLS tests.
+// Harness holds the role-scoped connection pools used by RLS tests.
+// PulseResponder is optional: it's non-nil only when
+// PULSE_RESPONDER_DATABASE_URL is set in the environment. Tests that
+// don't exercise the pulse_responder role can leave it nil.
 type Harness struct {
-	Migration *pgxpool.Pool
-	App       *pgxpool.Pool
+	Migration      *pgxpool.Pool
+	App            *pgxpool.Pool
+	PulseResponder *pgxpool.Pool
 }
 
 // ActorContext is the per-request context bound into transaction-local
@@ -80,9 +84,31 @@ func New(t *testing.T) *Harness {
 	}
 
 	h := &Harness{Migration: migPool, App: appPool}
+
+	// Optional pulse-responder pool. Tests that don't need it (i.e.
+	// every test except the M3.2a pulse suite) get a nil pool.
+	if responderURL := os.Getenv("PULSE_RESPONDER_DATABASE_URL"); responderURL != "" {
+		responderPool, err := pgxpool.New(ctx, responderURL)
+		if err != nil {
+			migPool.Close()
+			appPool.Close()
+			t.Fatalf("connect pulse responder pool: %v", err)
+		}
+		if err := assertRole(ctx, responderPool, "hr_dashboard_pulse_responder"); err != nil {
+			migPool.Close()
+			appPool.Close()
+			responderPool.Close()
+			t.Fatalf("pulse responder pool role check: %v", err)
+		}
+		h.PulseResponder = responderPool
+	}
+
 	t.Cleanup(func() {
 		h.Migration.Close()
 		h.App.Close()
+		if h.PulseResponder != nil {
+			h.PulseResponder.Close()
+		}
 	})
 	return h
 }
