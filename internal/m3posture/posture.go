@@ -120,7 +120,28 @@ type ValidateOptions struct {
 // approved, current, and matches the configured deployment.
 // Errors are joined so the operator sees every failure at once,
 // not one at a time.
+//
+// Validate is a thin wrapper over ValidateErrors that joins the
+// returned slice. Callers in multi-posture mode use ValidateErrors
+// directly so each failure can be prefixed with its posture name
+// before joining (see LoadAndValidateRequired).
 func (p *Posture) Validate(opts ValidateOptions) error {
+	errs := p.ValidateErrors(opts)
+	if len(errs) == 0 {
+		return nil
+	}
+	return errors.Join(errs...)
+}
+
+// ValidateErrors returns one error per failed check, or nil when
+// every check passes. The slice form lets multi-posture mode
+// prefix each error with its posture name before joining; the
+// existing single-posture caller wraps this through Validate.
+//
+// The set of checks is the canonical contract of the gate; adding
+// or removing a check here is the only place that contract
+// changes.
+func (p *Posture) ValidateErrors(opts ValidateOptions) []error {
 	var errs []error
 	if strings.TrimSpace(p.Provider) == "" {
 		errs = append(errs, errors.New("posture: provider is required"))
@@ -147,6 +168,55 @@ func (p *Posture) Validate(opts ValidateOptions) error {
 	if opts.ConfiguredModelID != "" && p.ModelID != "" && p.ModelID != opts.ConfiguredModelID {
 		errs = append(errs, fmt.Errorf("posture: model_id %q does not match configured deployment model %q",
 			p.ModelID, opts.ConfiguredModelID))
+	}
+	return errs
+}
+
+// RequiredPosture is one entry in a multi-posture validation. Name
+// is a free-form label used in error-line prefixes (e.g.
+// "fireflies", "llm") so a CI failure across several postures is
+// readable without further parsing. Path is the markdown file to
+// load. ModelID is the expected model_id; the loaded posture's
+// model_id must equal this exactly.
+//
+// Multi-posture mode exists for slices like M3.4 that depend on
+// TWO external content vendors at once (e.g. Fireflies for
+// transcript content + an analytical model vendor for the
+// review). The single-posture API (Load + Validate) is preserved
+// unchanged for backward compatibility.
+type RequiredPosture struct {
+	Name    string
+	Path    string
+	ModelID string
+}
+
+// LoadAndValidateRequired loads + validates every entry in reqs
+// against the supplied "now" instant. Every load failure and
+// every per-check validation failure is collected; the returned
+// error is the join of all of them, so a CI run shows all
+// failures at once instead of one-per-rerun.
+//
+// Each error line is prefixed with "[<name>] " so an operator can
+// tell which posture produced which failure. Returns nil iff
+// every posture loads cleanly AND validates cleanly.
+//
+// reqs may be empty; in that case the function returns nil and
+// the CLI treats it as "nothing to validate" (the caller is
+// expected to refuse misconfigured inputs BEFORE calling this).
+func LoadAndValidateRequired(reqs []RequiredPosture, now time.Time) error {
+	var errs []error
+	for _, r := range reqs {
+		p, err := Load(r.Path)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("[%s] %w", r.Name, err))
+			continue
+		}
+		for _, ve := range p.ValidateErrors(ValidateOptions{
+			ConfiguredModelID: r.ModelID,
+			Now:               now,
+		}) {
+			errs = append(errs, fmt.Errorf("[%s] %w", r.Name, ve))
+		}
 	}
 	if len(errs) == 0 {
 		return nil

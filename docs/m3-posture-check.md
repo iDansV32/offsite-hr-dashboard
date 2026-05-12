@@ -2,9 +2,9 @@
 
 ## What this is
 
-A CI gate that refuses the M3.0 AI shadow-mode build unless a
-provider posture file exists, parses, is signed off, has not
-expired, and matches the configured deployment model.
+A CI gate that refuses the M3.0 AI shadow-mode build unless every
+configured provider posture file exists, parses, is signed off,
+has not expired, and matches the configured deployment model id.
 
 It is a thin file-validator. There is no AI runtime, no model
 client, no schema, and no UI behind it. The gate exists so the
@@ -16,6 +16,62 @@ breaking CI.
 The gate is intended to land **before** any M3 code that talks
 to a model. When `M3_AI_ENABLED` is unset, the gate is a no-op
 and CI does not block.
+
+## Two modes
+
+The gate supports two configurations. They are mutually
+exclusive — the CLI picks one based on whether
+`M3_REQUIRED_POSTURES` is set.
+
+### Single-posture mode (original)
+
+Used by M3.1b. Validates exactly one posture file. Activated
+when `M3_REQUIRED_POSTURES` is unset (or empty).
+
+| var | meaning |
+|---|---|
+| `M3_AI_ENABLED` | Must be `true` to require a posture. |
+| `M3_PROVIDER_POSTURE_PATH` | Path to the markdown posture file (e.g. `providers/openai/posture.md`). Required when the gate is active. |
+| `M3_MODEL_ID` | The model id the deployment is wired to use. The posture file's `model_id` must equal this exactly. Required when the gate is active. |
+
+### Multi-posture mode (M3.4.0a)
+
+Used by slices that depend on more than one external content
+vendor at once (M3.4: Fireflies transcript content + an
+analytical model vendor). Activated when
+`M3_REQUIRED_POSTURES` is a non-empty comma-separated list of
+names; for each name `N` the CLI reads `M3_POSTURE_<N>_PATH`
+and `M3_POSTURE_<N>_MODEL_ID`.
+
+Names are user-supplied labels used in error-line prefixes
+(e.g. `[fireflies]`, `[llm]`) so a CI failure across several
+postures stays readable. Characters outside `[A-Za-z0-9_]` in
+a name are replaced with `_` when computing the env-var name.
+
+| var | meaning |
+|---|---|
+| `M3_AI_ENABLED` | Must be `true` to require any postures (same gate as single-posture mode). |
+| `M3_REQUIRED_POSTURES` | Comma-separated names, e.g. `fireflies,llm`. When set, multi-posture mode is active and the single-posture env vars are ignored. |
+| `M3_POSTURE_<N>_PATH` | Path to posture file for the name `N`. Required for every name listed. |
+| `M3_POSTURE_<N>_MODEL_ID` | The model id the deployment will use for vendor `N`. Required for every name listed. |
+
+Example for M3.4 (when both posture files exist and are
+signed off):
+
+```bash
+export M3_AI_ENABLED=true
+export M3_REQUIRED_POSTURES=fireflies,llm
+export M3_POSTURE_FIREFLIES_PATH=providers/fireflies/posture.md
+export M3_POSTURE_FIREFLIES_MODEL_ID=fireflies-transcript-api
+export M3_POSTURE_LLM_PATH=providers/anthropic/posture.md
+export M3_POSTURE_LLM_MODEL_ID=claude-3-test
+make m3-posture-check
+```
+
+Every posture is validated; failures are joined into a single
+error so CI shows the whole picture at once instead of
+one-per-rerun. Each error line is prefixed with `[<name>] ` so
+you can tell which posture produced which failure.
 
 ## How it runs
 
@@ -35,17 +91,13 @@ Exit codes:
 
 | code | meaning |
 |---|---|
-| 0 | gate skipped (`M3_AI_ENABLED` not `true`), OR posture file is valid |
-| 1 | posture file failed validation (missing file, bad frontmatter, expired, model_id mismatch, retention flag false, missing required field) |
-| 2 | misconfiguration: `M3_AI_ENABLED=true` but `M3_PROVIDER_POSTURE_PATH` or `M3_MODEL_ID` not set |
+| 0 | gate skipped (`M3_AI_ENABLED` not `true`), OR every posture file is valid |
+| 1 | at least one posture file failed validation (missing file, bad frontmatter, expired, model_id mismatch, retention flag false, missing required field) |
+| 2 | misconfiguration: `M3_AI_ENABLED=true` but in single-posture mode `M3_PROVIDER_POSTURE_PATH` or `M3_MODEL_ID` is unset; in multi-posture mode any required name is missing its path or model id |
 
-## Env vars
-
-| var | meaning |
-|---|---|
-| `M3_AI_ENABLED` | Must be `true` to require a posture. Any other value (including unset) skips the gate. |
-| `M3_PROVIDER_POSTURE_PATH` | Path to the markdown posture file with YAML frontmatter, e.g. `providers/openai/posture.md`. Required when the gate is active. |
-| `M3_MODEL_ID` | The model id the deployment is wired to use. The posture file's `model_id` field must equal this exactly. Required when the gate is active. |
+Exit code 2 is reserved for "the CI config is wrong"; exit code
+1 is reserved for "the postures themselves don't pass." CI
+dashboards can distinguish the two without parsing stderr.
 
 ## Posture-file contract
 
