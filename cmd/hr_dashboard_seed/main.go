@@ -30,6 +30,7 @@ import (
 
 	"offsite.com/hr-dashboard/internal/coaching"
 	"offsite.com/hr-dashboard/internal/meetings"
+	"offsite.com/hr-dashboard/internal/pulse"
 )
 
 // Deterministic UUIDs. The "5eed" prefix makes seed data easy to spot
@@ -59,6 +60,7 @@ func run() error {
 
 	migURL := os.Getenv("DATABASE_URL")
 	appURL := os.Getenv("APP_DATABASE_URL")
+	respURL := os.Getenv("PULSE_RESPONDER_DATABASE_URL")
 	encKey := os.Getenv("HR_COACHING_NOTE_KEY")
 	if migURL == "" || appURL == "" {
 		return errors.New("DATABASE_URL and APP_DATABASE_URL are required")
@@ -79,6 +81,19 @@ func run() error {
 	}
 	defer appPool.Close()
 
+	// Pulse responder pool is OPTIONAL — when missing, the seed
+	// skips the pulse fixtures (and prints a hint). Real dev
+	// environments set PULSE_RESPONDER_DATABASE_URL via .env.example
+	// after migration 019/020 land.
+	var respPool *pgxpool.Pool
+	if respURL != "" {
+		respPool, err = pgxpool.New(ctx, respURL)
+		if err != nil {
+			return fmt.Errorf("connect responder pool: %w", err)
+		}
+		defer respPool.Close()
+	}
+
 	// Idempotency: if the lead row exists already, skip everything.
 	var leadExists bool
 	if err := migPool.QueryRow(ctx,
@@ -92,6 +107,9 @@ func run() error {
 		// them even on already-seeded DBs so M3.1a fixtures land for an
 		// older personnel seed.
 		if err := seedMeetings(ctx, appPool); err != nil {
+			return err
+		}
+		if err := seedPulses(ctx, appPool, respPool, migPool, encKey); err != nil {
 			return err
 		}
 		printSummary()
@@ -188,6 +206,9 @@ func run() error {
 	if err := seedMeetings(ctx, appPool); err != nil {
 		return err
 	}
+	if err := seedPulses(ctx, appPool, respPool, migPool, encKey); err != nil {
+		return err
+	}
 
 	printSummary()
 	return nil
@@ -251,6 +272,112 @@ func seedMeetings(ctx context.Context, pool *pgxpool.Pool) error {
 		return fmt.Errorf("seed meetings: %w", err)
 	}
 	return nil
+}
+
+// seedPulses lands two pulse fixtures on Aurora's profile so the dev
+// UI has populated pulse metrics:
+//
+//  1. One responded weekly invitation: lead creates → resolves
+//     token → submits answers (likert + free text). Goes through
+//     the real services so RLS, encryption, audit all exercise.
+//  2. One expired weekly invitation: created via the app role, then
+//     bumped via the migration role so its expires_at is in the past.
+//     Surfaces in the UI as "expired" / contributes to the response-
+//     rate denominator without inflating the responded count.
+//
+// The pulse responder pool is optional. When it's missing the
+// function prints a hint and skips; this keeps `make seed` working
+// on machines that haven't picked up the PULSE_RESPONDER_DATABASE_URL
+// env yet.
+//
+// Idempotent: a marker query (looking for Aurora's existing pulse
+// invitations) short-circuits the work, so re-running the seed
+// doesn't accumulate test pulses.
+func seedPulses(ctx context.Context, appPool, respPool, migPool *pgxpool.Pool, encKey string) error {
+	if respPool == nil {
+		fmt.Println("seed: PULSE_RESPONDER_DATABASE_URL not set; skipping pulse fixtures")
+		return nil
+	}
+
+	// Idempotency check.
+	var existing int
+	if err := migPool.QueryRow(ctx,
+		`SELECT count(*) FROM pulse_invitations WHERE person_id = $1`, contractorAUUID,
+	).Scan(&existing); err != nil {
+		return fmt.Errorf("count pulses: %w", err)
+	}
+	if existing > 0 {
+		fmt.Println("seed: pulse fixtures already present, skipping")
+		return nil
+	}
+
+	mailer := &pulse.ConsoleMailer{
+		Writer: io.Discard, // silence the seed's stdout
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	inviteSvc := pulse.NewInviteService(appPool, mailer, "http://127.0.0.1:8090", true)
+	respSvc := pulse.NewRespondService(respPool, encKey)
+
+	// 1) Responded invitation. Tokens never leave the seed
+	// process — we extract from the InviteService result, hand it
+	// straight to the responder, and submit.
+	weeklyTemplate := uuid.MustParse("a17e0001-0000-0000-0000-000000000001")
+	weeklyLikertQ := uuid.MustParse("a17e0001-0000-0000-0000-00000000000a")
+	weeklyFreeTextQ := uuid.MustParse("a17e0001-0000-0000-0000-00000000000b")
+
+	respondedRes, err := inviteSvc.CreateInvitation(ctx, leadUUID, pulse.CreateInvitationInput{
+		ContractorID: contractorAUUID,
+		TemplateID:   weeklyTemplate,
+	})
+	if err != nil {
+		return fmt.Errorf("seed responded pulse: create: %w", err)
+	}
+	rawToken := extractTokenFromURL(respondedRes.PreviewURL)
+	rating := 4
+	body := "Solid week. Renewal pipeline feels under control."
+	if _, err := respSvc.Submit(ctx, rawToken, []pulse.SubmittedAnswer{
+		{QuestionID: weeklyLikertQ, IntValue: &rating},
+		{QuestionID: weeklyFreeTextQ, FreeText: &body},
+	}); err != nil {
+		return fmt.Errorf("seed responded pulse: submit: %w", err)
+	}
+
+	// 2) Expired invitation: create via app role, then nudge
+	// expires_at into the past via migration role + manually flip
+	// status='expired'. The token_hash stays untouched — the row
+	// just isn't resolvable any more.
+	expiredRes, err := inviteSvc.CreateInvitation(ctx, leadUUID, pulse.CreateInvitationInput{
+		ContractorID: contractorAUUID,
+		TemplateID:   weeklyTemplate,
+	})
+	if err != nil {
+		return fmt.Errorf("seed expired pulse: create: %w", err)
+	}
+	if _, err := migPool.Exec(ctx, `
+		UPDATE pulse_invitations
+		SET expires_at = NOW() - INTERVAL '1 day',
+		    sent_at    = NOW() - INTERVAL '8 days',
+		    status     = 'expired'
+		WHERE id = $1`,
+		expiredRes.Invitation.ID,
+	); err != nil {
+		return fmt.Errorf("seed expired pulse: backdate: %w", err)
+	}
+
+	fmt.Println("seed: 2 pulse invitations landed (1 responded, 1 expired)")
+	return nil
+}
+
+func extractTokenFromURL(u string) string {
+	if u == "" {
+		return ""
+	}
+	for i := len(u) - 1; i >= 0; i-- {
+		if u[i] == '/' {
+			return u[i+1:]
+		}
+	}
+	return u
 }
 
 // ---- inserts ----
@@ -398,5 +525,10 @@ func printSummary() {
 	fmt.Println()
 	fmt.Println("  Aurora's profile also has 3 Fireflies meeting records")
 	fmt.Println("  ingested via the meetings.Sync path (M3.1a).")
+	fmt.Println()
+	fmt.Println("  Aurora also has 2 pulse invitations (M3.2a):")
+	fmt.Println("    · 1 responded (likert=4, free-text body)")
+	fmt.Println("    · 1 expired (sent 8 days ago, never responded)")
+	fmt.Println("  Pulse fixtures need PULSE_RESPONDER_DATABASE_URL set.")
 	fmt.Println("=========================================================")
 }
