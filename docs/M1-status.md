@@ -674,3 +674,41 @@ All ten gates clear. M3.1a is accepted.
 + action items requires a signed `providers/fireflies/posture.md`
 that passes the M3.0a CI gate. Until that posture file is signed off
 outside the repo, the next product slice is M3.2 (Pulse MVP design).
+
+## Acceptance check, 2026-05-12 (M3.2a)
+
+Twelve-step reset-from-empty validation for the M3.2a Pulse MVP
+(metadata-only path, no real email). Executed against a fresh
+`db-reset → migrate → seed → serve` on 2026-05-12.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Fresh `db-reset → migrate → seed → serve`; 20 migrations apply cleanly; seed lands 1 responded + 1 expired pulse on Aurora via the production write path; server `/readyz` returns 200 | ok |
+| 2 | `GET /` serves the lead UI with the "Pulse" section ordered BETWEEN Meeting intelligence and Timeline (DOM positions: meetings@8947, pulse@10056, timeline@13284) | ok |
+| 3 | `GET /api/contractors/{Aurora}/pulse` returns descriptive-only metrics: exactly 5 keys (`latestAverageRating`, `responseRate`, `trendSeries`, `latestFreeText`, `eventFeedback`); seeded pulse → `latestAverageRating: 4`, `responseRate: {responded:1, sent:2, windowDays:90}` | ok |
+| 4 | `GET /api/contractors/{Aurora}/pulse/invitations` lists 2 invitations with statuses `[expired, responded]` — the expired pulse is present and surfaces as expired | ok |
+| 5 | `POST /api/pulse/invitations` (HR_ENV=local + ConsoleMailer wired) returns 201 with `previewUrl` populated for dev / staging use | ok |
+| 6 | `GET /pulse/{token}` returns HTTP 200 with the form page (`<h1>Pulse check-in</h1>`, `method="post"` form); no login required | ok |
+| 7 | `POST /pulse/{token}` with a likert (=5) + a free-text body stores rating as `value_int=5` cleartext and free-text as 88-byte `value_encrypted` ciphertext; the plaintext sentinel `zzz123` is NOT visible in the raw bytea (pgcrypto round-trips correctly with `HR_COACHING_NOTE_KEY`) | ok |
+| 8 | Re-POSTing the same token returns 200 with the uniform "This pulse link is no longer available" page — no oracle that the token WAS valid (Amendment 2) | ok |
+| 9 | A stranger lead (no relationship to Aurora) gets `responseRate.sent=0`, `latestAverageRating=null`, empty `trendSeries` / `latestFreeText` from the metrics endpoint; empty `invitations` from the list endpoint; HTTP 404 from the create endpoint — uniform shape, no cross-contractor signal | ok |
+| 10 | No forbidden metrics fields anywhere: DB schemas (`pulse_responses`, `pulse_invitations`) carry no `health`/`sentiment`/`risk`/`score`/`performance`/`ranking`/`percentile`/`benchmark` columns; metrics JSON contains none of `healthScore` / `sentimentLabel` / `riskTag` / `performanceLabel` / `rank` / `percentile` / `benchmark` / `cohortAverage` / `teamAverage` / `trendingDown`; the only UI mention is the JS doc comment explicitly forbidding them (the negating copy) | ok |
+| 11 | No raw pulse token in any `http_request` or panic log line — `auth.RedactSensitivePath` scrubs `/pulse/{token}` to `/pulse/[redacted]`. The only places the raw token still appears are inside the ConsoleMailer's bracketed dev-mode email-body block (the dev delivery channel), and the InviteService's preview log line uses the `response_url_redacted` form. Production has no ConsoleMailer + no previewUrl + no body-to-stdout, so the token never appears anywhere in prod logs | ok |
+| 12 | `go vet ./...` clean; `go test ./...` green across all 8 packages including the new pulse unit tests + integration tests + HTTP E2E tests + the descriptive-only metrics tripwire | ok |
+
+All twelve gates clear. M3.2a is accepted.
+
+**Next fork:** M3.2b (real SMTP / external email provider) stays
+**blocked** until a signed `providers/<email-vendor>/posture.md`
+passes the M3.0a CI gate with `M3_EMAIL_ENABLED=true`. The
+ConsoleMailer is the dev / staging delivery channel and is
+explicitly documented as dev-only (banner copy in
+`internal/pulse/mailer.go` + production previewUrl gate).
+
+With M3.2a accepted on disk, the next sensible product slice is
+**M3.3 — Lead Review Workspace** (design only): a unified
+contractor profile that combines manual coaching notes, Fireflies
+meeting intelligence, and pulse responses into a single prep /
+review surface. No new sensitive data class, no AI, no
+contractor-facing dashboard. Three existing streams already exist;
+the work is structural + UX, not pipe-building.
