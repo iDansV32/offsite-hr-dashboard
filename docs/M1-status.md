@@ -354,6 +354,30 @@ If you want to run a single package only, the flag is optional:
 Logged at acceptance time and held here so future-me sees them before
 declaring a slice "done for real."
 
+### From M3.0a posture-walkthrough (2026-05-12)
+
+1. **Rename `zero_retention_or_no_training` for honest semantics.** The
+   posture frontmatter field's name uses `OR`, but the operator
+   policy is strictly AND: Fireflies must not train on our data
+   AND must have documented retention/deletion terms (true zero
+   retention preferred; bounded contractual retention acceptable
+   only if explicit in the signed DPA/order form; indefinite
+   retention not acceptable). Reading the field name literally
+   permits a loophole interpretation that the policy forbids. The
+   `notes:` field is the load-bearing audit trail (must state
+   Template A "true zero retention" or Template B "bounded
+   retention + no-training"), but the boolean's name should match
+   the standard. Renaming requires:
+     - Code in `cmd/m3_posture_check` + `internal/m3posture`
+     - Doc updates in `docs/m3-posture-check.md` +
+       `docs/m3-provider-posture-template.md`
+     - Migration of any existing posture files
+       (currently `providers/fireflies/posture.md` +
+       `providers/_llm_vendor_/posture.md`, both fail-closed
+       drafts)
+   Better as a doc-and-rename slice (call it M3.0a.1) after
+   Stage 2/3 ship — not blocking the real Fireflies-unlocked work.
+
 ### From M3.2a build (2026-05-12)
 
 1. **Per-invitation send audit row.** Pulse send currently has
