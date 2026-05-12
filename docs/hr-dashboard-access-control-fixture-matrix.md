@@ -1,6 +1,6 @@
 # HR/Coaching Dashboard — Access-Control Fixture Matrix
 
-*v2.2 — 2026-05-12 (M3.2a pulse sections added). Interim policy owner: Ivan. Review date: 2026-06-11 or before Milestone 1 launch.*
+*v2.3 — 2026-05-12 (M3.4.1 Stage 4 lead-prep sections added). Interim policy owner: Ivan. Review date: 2026-06-11 or before Milestone 1 launch.*
 
 > **Provenance.** This is the canonical M2 version of the matrix. The
 > Phase 0 v1.0 (2026-05-11) original lives at
@@ -8,6 +8,16 @@
 > and is preserved as the historical Phase 0 design output. From M2.5
 > forward, this file is the source of truth and the Phase 0 file is
 > not edited.
+>
+> **Changes from v2.2 → v2.3** (M3.4.1 Stage 4 — lead-prep):
+> - Added purposes: `call_review_generate` (lead triggers an LLM-drafted lead-prep review for a meeting), `call_review_view` (lead reads a previously generated lead-prep review).
+> - Added record fixture `meeting_call_review`: persisted, pgcrypto-encrypted JSON artifact with a 7-day calendar TTL. One row per (meeting, lead) generation. Latest non-expired row wins the read path.
+> - Added migrations 024 (record_type enum value + purpose seed) and 025 (meeting_call_reviews table + RLS + sibling meeting_records SELECT policy for the new purposes).
+> - Added the "Lead Prep (M3.4.1 Stage 4) — Read Visibility" section + the "Lead Prep Lifecycle (M3.4.1 Stage 4)" write section.
+> - Added rows covering: lead generates a review (POST), lead reads the latest non-expired review (GET), cross-lead deny, route-cid-mismatch uniform 404, generation refused on unavailable meeting, banned-vocabulary response triggers uniform validation failure + `create_failed` audit row.
+> - The endpoint stacks four gates: (1) BOTH posture gates configured (Fireflies AND LLM, via `M3_POSTURE_FIREFLIES_*` AND `M3_POSTURE_LLM_*` env vars); (2) BOTH clients wired at boot (`HR_FIREFLIES_API_KEY` AND `KIMI_API_KEY`); (3) route-level cid==subject_person_id assertion (M3.4.1 §6a); (4) service-level RLS + availability + validation. Any gate failure collapses to uniform 404; validation failure returns 422 (transient, retryable) and writes a 'create_failed' audit row.
+> - The locked-label contract (M3.4.1 §5d.i) is pinned at three layers: service-side `LeadPrepLockedLabels` constant + Go API response struct + JS `LEAD_PREP_LOCKED_LABELS` constant + a static-file tripwire that asserts the JS constant is exactly the six service-layer labels in the expected order.
+> - The banned-vocabulary contract (M3.4.1 §5d.ii) is pinned at four layers: service-side `LeadPrepBannedTokens` whole-word case-insensitive scan rejecting the entire model response on match; Go API response struct's static JSON keys; JS panel renderer that consumes ONLY `LEAD_PREP_LOCKED_LABELS`; a static-file tripwire scanning the served HTML+JS lead-prep section (after stripping documentation comments) for the seven banned tokens.
 >
 > **Changes from v2.1 → v2.2** (M3.2a):
 > - Added purposes: `pulse_send`, `pulse_view`, `pulse_view_content`, `pulse_submit`, `pulse_intake_review`.
@@ -94,6 +104,9 @@ This matrix is the canonical test input for RLS policies, the `read_record` serv
 | PI-responded-A | pulse_response | A | weekly invitation submitted by A; one likert (=4) + one free-text answer (encrypted at rest); single-use token consumed |
 | PI-expired-A   | pulse_response | A | weekly invitation that timed out; `responded_at IS NULL`, `expires_at` < now(), `status='expired'`; contributes to response-rate denominator |
 | PI-event-A     | pulse_response | A | event-based invitation with `event_label` + `event_date` populated; surfaces under "Event-specific feedback" |
+| CR-A | meeting_call_review | A | lead L1 generated a lead-prep review against M-matched-A; status='ready', body pgcrypto-encrypted with HR_COACHING_NOTE_KEY, expires_at = generated_at + 7 days |
+| CR-expired-A | meeting_call_review | A | same generation as CR-A but with expires_at < NOW(); read path filters it out (TTL boundary) |
+| CR-failed-A | meeting_call_review | A | model returned a banned-vocabulary response; row has status='failed', body_encrypted=NULL; audit row outcome='create_failed' lands inside the generate path |
 | D-A   | draft_artifact   | A | reserved fixture, drafts are **Later** |
 | K-A   | compiled_packet  | A | reserved fixture, packets are **Later** |
 
@@ -118,6 +131,8 @@ This matrix is the canonical test input for RLS policies, the `read_record` serv
 **M3.1a (live):** `fireflies_ingest` (service principal writes meeting metadata), `meeting_view` (lead reads meeting metadata + audited detail), `meeting_intake_review` (policy_owner reviews ambiguous / unmatched meetings; SELECT policy in place; UI deferred).
 
 **M3.2a (live):** `pulse_send` (lead creates a pulse invitation; service executes email send under the same purpose), `pulse_view` (lead reads pulse metric list + invitation list), `pulse_view_content` (lead reads a single decrypted free-text body; audited via `audit.ReadRecord`), `pulse_submit` (pulse-token-verifier service principal consumes a single-use token, writes responses), `pulse_intake_review` (policy_owner reviews / redacts pulse data; SELECT/UPDATE policy in place; UI deferred).
+
+**M3.4.1 Stage 4 (live):** `call_review_generate` (lead triggers a structured lead-prep review generation; one row per click; INSERT-only under this purpose), `call_review_view` (lead reads the latest non-expired non-redacted review for a meeting; audited via `audit.ReadRecord` against `meeting_call_reviews`).
 
 **Later:** `packet_view`, `packet_compile`, `draft_promote`.
 
@@ -242,6 +257,23 @@ conclusion (Amendment 1).
 | Anyone with token | pulse_submit (token-validating service path) | GET /pulse/{token} renders the form when valid; uniform invalid-link copy on any "not a live pulse" state | (no oracle on valid vs invalid; uniform 200 HTML in both cases) | n/a (no DB write on GET) | M3 | `TestPulse_PublicHeaders`; `TestPulse_TokenSingleUse` (re-resolve after submit → uniform invalid) |
 | P | pulse_intake_review | PI-responded-A | read (RLS allows; no UI in M3.2a) | allow (policy in place; review UI deferred to a later slice) | M3 future | gap (UI deferred; SELECT policy exists in migration 020) |
 
+### Lead Prep (M3.4.1 Stage 4) — Read Visibility
+
+Lead-prep reviews are LLM-drafted from the meeting transcript and persisted with a 7-day calendar TTL (pgcrypto-encrypted body, HR_COACHING_NOTE_KEY). Rule Zero binding: the persisted artifact is a draft, never an HR record. The Read path filters on `status='ready' AND expires_at > NOW()` so expired and failed rows are structurally invisible to the lead.
+
+| Viewer | Purpose | Record / Surface | External | Audit | Scope | Test Coverage |
+|---|---|---|---|---|---|---|
+| L1 | call_review_view | CR-A (GET /api/contractors/{contractorA}/meetings/{matchedID}/lead-prep) | 200 with six locked-label arrays (`clientSignals`, `winsToReinforce`, `followUpQuestions`, `possibleFriction`, `unansweredItems`, `next11Prompts`) + provenance (`provider`, `modelId`, `generatedAt`, `expiresAt`). `Cache-Control: no-store`. | allow + delivery row (audited via `audit.ReadRecord` against `meeting_call_reviews`; one auth + one delivery row per call) | M3 | `TestReadLatestLeadPrep_HappyPath` (service); `TestMeetings_LeadPrep_RouteAssertionEnforced` (API tripwire pin) |
+| L1 | call_review_view | CR-expired-A (any meeting with only expired reviews) | uniform_not_found | (`audit.ReadRecord` writes the auth row with `deny_no_grant`; no delivery row) | M3 | `TestReadLatestLeadPrep_ExpiredFilteredOut` (service) |
+| L1 | call_review_view | CR-failed-A (no successful generations yet for this meeting) | uniform_not_found | (auth row with `deny_no_grant`; no delivery row) | M3 | covered structurally by the expired test (same `WHERE status='ready' AND expires_at > NOW()` predicate) |
+| L1 | call_review_view | CR-A when L1.auth_active=false | uniform_not_found | `deny_inactive_auth` | M3 | covered structurally by the meeting-read inactive-auth test (`ReadLatestLeadPrep` checks `people.auth_active` inside the same tx; mirrors `ReadMeeting`) |
+| L2 | call_review_view | CR-A (cross-lead; lead2 has no relationship to contractorA) | uniform_not_found | `deny_no_grant` (RLS predicate fails the relationship join) | M3 | `TestReadLatestLeadPrep_NotFoundForUnauthorisedLead` (service) |
+| L1 | call_review_view | CR-A when meeting is M3.6-tombstoned (availability='unavailable') | 200 with the existing review body (tombstone visibility — prior reviews remain readable) | allow | M3 | structural (the lead SELECT policy on `meeting_call_reviews` accepts both available + unavailable rows under `call_review_view`, mirroring the M3.6 meeting-detail tombstone-visibility shape) |
+| L1 | call_review_view | CR-A when the URL's cid != meeting.subject_person_id (M3.4.1 §6a route assertion) | uniform_not_found — route check rejects after ReadMeeting would otherwise allow | allow on the underlying ReadMeeting audit pair; the route-level cid check writes a uniform 404 | M3 | `TestMeetings_LeadPrep_RouteAssertionEnforced` |
+| L1 | call_review_view | GET when LLM posture is NOT configured | uniform_not_found (gate-level refusal — runtime gate inspects `M3_POSTURE_LLM_*` env vars) | none (refusal happens before any DB or LLM call) | M3 | `TestMeetings_LeadPrep_RefusedWithOnlyFirefliesPosture` |
+| L1 | call_review_view | GET when Fireflies posture is NOT configured | uniform_not_found (both postures required) | none | M3 | `TestMeetings_LeadPrep_RefusedWithOnlyLLMPosture` |
+| L1 | call_review_view | GET when LLM client is not wired (`KIMI_API_KEY` empty) | uniform_not_found (fail-closed misconfigured deploy) | none | M3 | `TestMeetings_LeadPrep_RefusedWhenClientsNotWired` |
+
 ### Redaction Queue (M2.1) — Read Visibility
 
 | Viewer | Purpose | Record | External | Audit | Scope | Test Coverage |
@@ -317,6 +349,23 @@ cannot blast-radius the responder, and vice versa.
 | Any non-responder role | pulse_submit | any pulse write | denied at the table-grant + RLS layer | n/a | M3 | (only the dedicated `hr_dashboard_pulse_responder` Postgres role has INSERT on pulse_responses + UPDATE on pulse_invitations) |
 | Any actor | URL path / request log | `/pulse/{token}` GET or POST | path appears in structured logs as `/pulse/[redacted]` (never the raw token) | n/a | M3 | `TestRedactSensitivePath`; `TestRequestLogMiddleware_RedactsPulseToken`; `TestPulse_RequestLogRedactsToken` |
 
+### Lead Prep Lifecycle (M3.4.1 Stage 4)
+
+Lead-prep generation is lead-triggered ONLY (no auto-generate, no scheduler path). One click → one POST → one new row (idempotency / single-flight is NOT enforced in v1; re-clicks generate new rows and the latest non-expired one wins the read path). Both transcript fetch + LLM call happen inside the generate handler; transcript content NEVER lands in the persisted row or any audit row (M3.4 v1.2 invariant).
+
+| Viewer | Purpose | Operation | External | Audit | Scope | Test Coverage |
+|---|---|---|---|---|---|---|
+| L1 | call_review_generate | POST /api/contractors/{contractorA}/meetings/{matchedID}/lead-prep — happy path (matched meeting, both postures, both clients wired) | 200 with the just-generated artifact in the same JSON shape as the GET response; `Cache-Control: no-store` | allow + outcome='created' on `audit.write_attempts` (same tx as the `meeting_call_reviews` INSERT). The handler ALSO writes one `meetings.ReadMeeting` audit pair on the route-assertion path; total = 1 read-auth + 1 read-delivery + 1 write-attempt + 1 transcript-fetches row | M3 | `TestGenerateLeadPrep_HappyPath` (service-level happy path through the LLM/persist/audit chain) |
+| L1 | call_review_generate | POST when meeting is M3.6-tombstoned (availability='unavailable') | uniform_not_found — generate refuses on tombstoned meetings | none on `meeting_call_reviews` (RLS WITH CHECK requires `availability_status='available'`); the ReadMeeting audit pair still lands | M3 | `TestGenerateLeadPrep_RejectsUnavailableMeeting` |
+| L1 | call_review_generate | POST when LLM returns banned vocabulary (sentiment / score / risk / ranking / performance / evaluation / negatives) | 422 with `code='lead_prep_generation_failed'` — uniform retryable-error shape (NOT a deny: the lead's request triggered the work; an error is transient) | outcome='create_failed' on `audit.write_attempts` (best-effort; written in a separate tx after the validation failure) | M3 | `TestGenerateLeadPrep_RejectsBannedVocabResponse` |
+| L1 | call_review_generate | POST when LLM emits an item with no evidence (claim without quote anchor) | 422 with `code='lead_prep_generation_failed'` (no-evidence-no-item rule binding, M3.4.1 §5d.iii) | outcome='create_failed' | M3 | `TestGenerateLeadPrep_RejectsNoEvidenceItem` |
+| L1 | call_review_generate | POST when the URL's cid != meeting.subject_person_id | uniform_not_found — route check rejects BEFORE any LLM call | allow on the underlying ReadMeeting audit pair; no `meeting_call_reviews` row; no `create_failed` audit row | M3 | `TestMeetings_LeadPrep_RouteAssertionEnforced` |
+| L2 | call_review_generate | POST against a meeting whose subject is on L1's crew (cross-lead) | uniform_not_found | `deny_no_grant` on the underlying ReadMeeting (the RLS predicate on `meeting_records` fails the relationship join) | M3 | `TestGenerateLeadPrep_CrossLeadDenied` |
+| L1 | call_review_generate | POST when LLM posture is NOT configured | uniform_not_found (gate-level refusal) | none | M3 | `TestMeetings_LeadPrep_RefusedWithOnlyFirefliesPosture` |
+| L1 | call_review_generate | POST when Fireflies posture is NOT configured | uniform_not_found (both postures required) | none | M3 | `TestMeetings_LeadPrep_RefusedWithOnlyLLMPosture` |
+| L1 | call_review_generate | POST when LLM client not wired at boot (`KIMI_API_KEY` empty) | uniform_not_found | none | M3 | `TestMeetings_LeadPrep_RefusedWhenClientsNotWired` |
+| Any non-lead role | call_review_generate | POST (admin, policy_owner, contractor) | uniform_not_found | (RLS WITH CHECK predicate requires `actor.role='lead'`) | M3 | structural (no UI surface; the route is in the same authenticated chain as the meeting-view path) |
+
 ### Source Lifecycle (M2.3 / M2.4)
 
 | Viewer | Purpose | Operation | External | Audit | Scope | Test Coverage |
@@ -365,6 +414,13 @@ cannot blast-radius the responder, and vice versa.
 - **(M3.2a) Descriptive metrics only (Amendment 4 tripwire).** The `/api/contractors/{id}/pulse` JSON shape has an EXHAUSTIVE field list: `latestAverageRating`, `responseRate`, `trendSeries`, `latestFreeText`, `eventFeedback`. Adding any field whose semantics cross into evaluation (health score, performance label, risk tag, sentiment, rank, percentile, benchmark, cohort average) requires a separate amendment AND fails the tripwire test `TestPulse_LeadOnAssignedContractor_HappyPathMetrics`, which asserts both the allowed key set AND the absence of every forbidden substring.
 - **(M3.2a) Event-based invitations require both `event_label` and `event_date` (Amendment 5).** Enforced at the service-input layer AND by a DB-level CHECK on `pulse_invitations`. Non-event cadences must have both fields NULL. No calendar / external-event integration in MVP — the lead types both fields.
 - **(M3.2a) Non-response is participation data, not performance data.** The contractor-facing email copy includes: "You can ignore this email if you don't want to respond. Nothing in our system flags non-response." This is binding on the product: response rate appears as a participation indicator (`X/Y`), never as a percentage with a colour-banded threshold, never as a "trending down" arrow, never weighted into any future score.
+- **(M3.4.1 Stage 4) Lead prep is a draft, not an HR record.** The persisted artifact lives in `meeting_call_reviews` — a NEW table, NOT `timeline_entries`. The Rule Zero invariant from M3.2a applies: a generated review can never be confused with a human-authored coaching note. The UI renders the panel with a `7-day window` pill + a `Generated by <provider> · <model_id> · expires in N days` provenance footer (M3.4 v1.2 §3 binding). Promoting any span of the review into a coaching note happens via the existing M2.3 composer path under the lead's authorship — the staging `Use in note` button caps each excerpt at 200 chars and surfaces the same locked nudge as transcript / summary staging ("Review and rewrite in your own words before saving"). No auto-save, no "promote to note" shortcut.
+- **(M3.4.1 Stage 4) Both posture gates required.** The lead-prep endpoints refuse with uniform 404 unless BOTH `M3_POSTURE_FIREFLIES_*` AND `M3_POSTURE_LLM_*` env vars are set AND both vendor clients are wired at boot (`HR_FIREFLIES_API_KEY` AND `KIMI_API_KEY`). A deploy that signed only the Fireflies posture lights up Stages 2 + 3 but NOT Stage 4. A deploy that wired only the LLM client but didn't sign the LLM posture refuses Stage 4 the same way. Either-but-not-both is the SAME refusal shape as both-missing; no oracle.
+- **(M3.4.1 Stage 4) Locked-label contract is pinned at four layers.** The six review categories (`client_signals`, `wins_to_reinforce`, `follow_up_questions`, `possible_friction`, `unanswered_items`, `next_1_1_prompts`) are encoded as (a) the service-side `LeadPrepLockedLabels` constant + JSON struct tags; (b) the Go API response struct's static JSON keys (`meetingLeadPrepResponse`); (c) the JS panel renderer's `LEAD_PREP_LOCKED_LABELS` array, frozen client-side constant; (d) a static-file tripwire (`TestMeetings_LeadPrep_StaticFiles_LockedLabels`) asserting the JS constant is EXACTLY the six service-layer labels in EXACTLY the expected order. Adding a seventh category or renaming one requires coordinated changes across all four layers; any drift fails the tripwire.
+- **(M3.4.1 Stage 4) Banned-vocabulary contract is service-side AND surface-side.** The service-side validator (`ParseAndValidateLeadPrep`) does a whole-word case-insensitive scan for `sentiment`, `score`, `risk`, `ranking`, `performance`, `evaluation`, `negatives` in the model response and rejects the ENTIRE response on any match (no per-item dropping — the model failed to produce coachable output, so the lead retries). The static-file tripwire (`TestMeetings_LeadPrep_StaticFiles_NoBannedVocabInUI`) strips HTML/JS comments from the lead-prep section then scans for the same seven tokens — catches a UI label drift that the JSON-shape tripwire can't see. Comments documenting WHY each word is banned are allowed (they're stripped before the scan); bare occurrences anywhere user-visible fail.
+- **(M3.4.1 Stage 4) Encryption-at-rest reuses HR_COACHING_NOTE_KEY.** The persisted body (JSON-serialized validated review) is pgcrypto-`pgp_sym_encrypt`-ed at the service layer using `HR_COACHING_NOTE_KEY` — the SAME key that protects coaching note bodies (M1) and pulse free-text bodies (M3.2a). One key, three encrypted surfaces. Per-purpose subkeys remain on the post-M2 hardening list (same item M3.0 logged). The migration role can SELECT + UPDATE encrypted rows for ops + test-fixture mutations (e.g. backdating `expires_at`) but NOT decrypt the body — `pgp_sym_decrypt` lives in the service layer with the key.
+- **(M3.4.1 Stage 4) Expiry is a calendar window, not a status value.** `expires_at` is the SOLE source of truth for the TTL. There is NO `status='expired'` value and NO sweeper job. The read path filters `WHERE status='ready' AND expires_at > NOW()`; expired rows become structurally invisible. Status remains `'ready'` even past the TTL boundary so a future analytics surface that needs to count "leads who generated prep" can do so without joining against a derived expiry flag. Future M3.4.6 may add a sweeper if needed.
+- **(M3.4.1 Stage 4) Strict read / write purpose separation.** The lead has SELECT only under `call_review_view` and INSERT only under `call_review_generate`. The two RLS policies do NOT overlap on action — a writer cannot SELECT its own row back through `RETURNING id` (the INSERT in the service handler pre-generates the UUID client-side and omits `RETURNING` for this reason). The handler returns the just-generated artifact directly from in-memory state; a subsequent GET issues a separate audited read pair. Caching the POST response client-side is forbidden (`Cache-Control: no-store`).
 
 ## Test Contract
 

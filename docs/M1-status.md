@@ -1,6 +1,6 @@
 # M1 status — functional prototype
 
-_Last updated: 2026-05-12._
+_Last updated: 2026-05-12 (M3.4.1 Stage 4 — lead-prep — landed)._
 
 _Hardening since M1 acceptance:_
 * **M2.0a — production safety rails:** `api.NewServer` refuses to boot
@@ -844,3 +844,200 @@ The Rule Zero principle holds end-to-end: every record in
 the system is human-authored or contractor-submitted, and
 the surfaces that aggregate them keep that separation
 visible.
+
+## Acceptance check, 2026-05-12 (M3.4.1 Stages 1–4)
+
+The M3.4.1 meeting detail page ships in full. The four-stage
+plan in
+[`docs/M3.4.1-meeting-detail-page-design.md`](M3.4.1-meeting-detail-page-design.md)
+§9 maps to the landed surfaces:
+
+| Stage | Surface | Status |
+|---|---|---|
+| 1 (metadata) | `GET /api/contractors/{cid}/meetings/{mid}` + frontend route | shipped (M3.4.1 Stage 1, 2026-05) |
+| 2 (Fireflies summary) | `GET /api/contractors/{cid}/meetings/{mid}/summary` | shipped (M3.4.1 Stage 2, 2026-05) |
+| 3 (Transcript) | `GET /api/contractors/{cid}/meetings/{mid}/transcript` | shipped (M3.4.1 Stage 3, 2026-05) |
+| 4 (Lead prep) | `POST` + `GET /api/contractors/{cid}/meetings/{mid}/lead-prep` | shipped (M3.4.1 Stage 4, 2026-05-12) |
+
+**Posture state (Template C, owner/operator risk-accepted):**
+
+- `providers/fireflies/posture.md` — signed off 2026-05;
+  Fireflies-native surfaces (transcript + summary) authorised
+  to ship in single-posture mode AND in the multi-posture
+  combo below.
+- `providers/moonshot/posture.md` — signed off 2026-05-12;
+  Template C (mirrors Fireflies posture shape). Model id
+  `kimi-k2.5` pinned; same posture file referenced by the
+  runtime gate's `M3_POSTURE_LLM_MODEL_ID` env var.
+- M3.0a multi-posture CI gate runs green with
+  `M3_REQUIRED_POSTURES=fireflies,llm`.
+
+**Stage 4 additions (this slice; full design in `M3.4-call-review-design.md` v1.2 + `M3.4.1-meeting-detail-page-design.md` §5d):**
+
+- **New record class:** `meeting_call_reviews` (migration 025).
+  pgcrypto-encrypted body, 7-day calendar TTL via
+  `expires_at`, status orthogonal to expiry (read path
+  filters expired rows; no sweeper). Redaction triple
+  (`redacted_at`, `redacted_by`, `redacted_reason`) is
+  forward-compat for the deferred policy_owner UI; no v1 UI
+  emits redactions.
+- **New record_type enum value:** `meeting_call_review`
+  (migration 024).
+- **New purposes:** `call_review_generate` (lead-triggered
+  generate; INSERT-only), `call_review_view` (audited read
+  via `audit.ReadRecord`; mirrors the `pulse_view_content`
+  shape).
+- **New endpoints:**
+  - `POST /api/contractors/{cid}/meetings/{mid}/lead-prep` —
+    lead-triggered generation. Four-gate stack: BOTH postures
+    (Fireflies + LLM) configured, BOTH clients wired, route
+    `cid==subject_person_id` assertion (§6a), service-level
+    RLS + availability + validation. Refusal → uniform 404;
+    validation/LLM failure → 422 (transient retryable shape).
+  - `GET /api/contractors/{cid}/meetings/{mid}/lead-prep` —
+    reads the latest non-expired non-redacted review for
+    `(lead, meeting)`. Same four-gate stack; tombstones
+    visible (M3.6 parallel) so prior reviews remain readable
+    on a tombstoned meeting.
+- **New LLM transport package:** `internal/llm` with a
+  Moonshot/Kimi OpenAI-compatible client + sentinel error
+  model (`ErrAuth`, `ErrRateLimit`, `ErrTimeout`,
+  `ErrEmptyResponse`) + a `FakeClient` for tests. Single
+  method interface (`ChatComplete`); the lead-prep service
+  is the only consumer in v1.
+- **New service:** `meetings.GenerateLeadPrep` +
+  `meetings.ReadLatestLeadPrep`. Six locked labels
+  (`LeadPrepLockedLabels`), seven banned tokens
+  (`LeadPrepBannedTokens`), 200-char quote cap, "no
+  evidence, no item" rule. Validator rejects the ENTIRE
+  model response on any banned-vocab match — no per-item
+  repair path.
+- **New UI panel:** "Lead prep" section on the meeting detail
+  page. Lead-triggered "Generate lead prep" button (no
+  auto-generate); silent GET on panel reveal surfaces an
+  existing non-expired review without re-calling the LLM.
+  Per-item "Use in note" delegates to the existing
+  `stageTranscriptText` so the staging contract (200-char
+  cap + locked nudge "Review and rewrite in your own words
+  before saving") is single-implementation across all three
+  Stage 2/3/4 surfaces.
+
+**Required env (production deploys; .env.example fully documents):**
+
+- `M3_AI_ENABLED=true`
+- `M3_REQUIRED_POSTURES=fireflies,llm`
+- `M3_POSTURE_FIREFLIES_PATH` + `M3_POSTURE_FIREFLIES_MODEL_ID`
+- `M3_POSTURE_LLM_PATH=providers/moonshot/posture.md`
+- `M3_POSTURE_LLM_MODEL_ID=kimi-k2.5`
+- `HR_FIREFLIES_API_KEY=<key>`
+- `KIMI_API_KEY=<key>`, `KIMI_API_BASE=https://api.moonshot.ai/v1`,
+  `KIMI_MODEL=kimi-k2.5`, `KIMI_TIMEOUT_S=40`
+
+Missing any of the above → the lead-prep panel refuses with
+uniform 404; the rest of the page (metadata + transcript +
+summary, when those gates pass) continues to render.
+
+**Tests + vet green (full `go test -p 1 ./...` + `go vet ./...` clean):**
+
+- Validator: 12 sub-tests in `internal/meetings/lead_prep_test.go`
+  cover the strict JSON contract, no-evidence-no-item rule,
+  per-banned-token whole-word case-insensitive scan,
+  exact-200 quote-cap boundary, empty-categories-accepted,
+  and the locked-labels constant.
+- Service: 7 DB tests cover the happy path (encrypted body
+  round-trips through `pgp_sym_decrypt`), cross-lead deny,
+  tombstoned-meeting refusal, banned-vocab response
+  rejection (with `create_failed` audit row), no-evidence
+  rejection, TTL-filter on read, and the prompt-shape
+  integration with the LLM client.
+- API: 8 tripwires in `internal/api/meetings_test.go` cover
+  each refusal class (no postures / only-fireflies /
+  only-llm / no-clients / route-cid-mismatch / unauthenticated)
+  + a static-file tripwire asserting `LEAD_PREP_LOCKED_LABELS`
+  in `app.js` is exactly the six service-layer labels in
+  order + a static-file scan for banned vocabulary in the
+  rendered lead-prep section.
+- Workspace-wide banned-vocab + Stage 2 forbidden-label
+  scans extended with the new negating-copy strips; the
+  `personnel_schema_test` updated for the new record_type
+  value + 2 new purposes.
+
+**Acceptance criteria (M3.4.1 §11 + §9 per stage):**
+
+- §3 hard constraints (1–10) ↔ implementation:
+  - 1, 2 (verified-email match; ambiguous/unmatched
+    invisible) — covered by M3.1a + the `mapping_status='matched'`
+    predicate in both the INSERT and SELECT policies.
+  - 1 route-corollary — covered by the §6a route assertion
+    in both the GET and POST handlers; tripwire
+    `TestMeetings_LeadPrep_RouteAssertionEnforced`.
+  - 3, 4, 5 (posture gates) — covered by the dual-posture
+    runtime gate in `gateStatus()`; tripwires
+    `TestMeetings_LeadPrep_RefusedWithOnly{Fireflies,LLM}Posture`.
+  - 6 (no auto-coaching-note write) — covered structurally;
+    the lead-prep service writes ONLY `meeting_call_reviews`
+    and an `audit.write_attempts` row. The "Use in note"
+    button stages text in sessionStorage; nothing writes
+    `timeline_entries` from this path.
+  - 7 ("Use in note" stages only) — covered by reusing
+    `stageTranscriptText` (the lead presses Save in the
+    composer to actually write).
+  - 8 (header label) — covered by the
+    `AI-drafted · 7-day window` pill on the panel header +
+    the existing footer copy.
+  - 9 (no scoring / risk / ranking / sentiment) — covered
+    at four layers (validator + Go struct + JS constant +
+    static-file tripwire).
+  - 10 (no default transcript persistence) — covered
+    structurally; the transcript is fetched live during
+    each generate call, used in-memory to build the LLM
+    prompt, then discarded. The persisted body is the
+    structured review, NOT the transcript text.
+- §5d.i locked label list — pinned at four layers (see
+  edge-case bullet in the access-control matrix).
+- §5d.ii banned vocabulary — pinned at four layers.
+- §5d.iii evidence discipline — covered by the validator's
+  `ParseAndValidateLeadPrep` (rejects items with empty
+  evidence).
+- §10 four-stage gate matrix — implementation matches:
+  Stages 1–3 need Fireflies only; Stage 4 needs both.
+- §11 per-stage build authorisation — Stages 1–3 shipped
+  earlier; Stage 4's build authorisation was issued in this
+  slice's commit 1 (`providers/moonshot/posture.md` signed
+  Template C; M3.0a multi-posture CI gate green).
+
+**Open follow-ups (specific to Stage 4; queued, not blocking):**
+
+1. **Single-flight on the generate POST.** A lead who
+   double-clicks gets two rows. Both audit. The read path
+   returns the latest. Adding a single-flight server-side
+   guard is on the M3.4.6 list if the audit-noise turns
+   out to matter in practice.
+2. **Policy-owner redaction UI for `meeting_call_reviews`.**
+   The redaction triple columns are present and the RLS
+   policy slot exists; the policy-owner-side flow is
+   deferred. M1-status §"Governance & policy" #4 captures
+   this as a tracked deferral.
+3. **No sweeper for the 7-day TTL.** The read-path filter
+   is the sole expiry surface. Future M3.4.6 may add a
+   sweeper for ops + storage hygiene.
+4. **Posture-revoked-mid-session behaviour.** The deploy
+   restarts on posture file changes; mid-session revocation
+   is out of scope per design §5e. If a runtime revocation
+   path lands later (cron checking posture freshness, etc.),
+   the lead-prep generate path needs to inherit the same
+   fail-closed shape.
+
+M3.4.1 (all four stages) is accepted.
+
+The product now includes the locked decisions from
+[`M3.4-call-review-design.md`](M3.4-call-review-design.md)
+v1.2 — TTL=7 days, lead-triggered generation only, model
+visibility shown, ≤200-char quote cap, six locked labels,
+seven banned tokens. Coupled with the Stage 1–3 surfaces, a
+lead can now click a Fireflies meeting card → land on the
+detail page → load the Fireflies-native transcript + summary
+→ generate an LLM-drafted lead prep → stage spans into the
+composer → press Save (the human-authored coaching note path
+from M1) — all in a coherent dashboard surface where no
+record is mistaken for an HR-of-record by construction.
