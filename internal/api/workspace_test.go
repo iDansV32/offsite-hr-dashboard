@@ -1,0 +1,291 @@
+package api_test
+
+import (
+	"io"
+	"net/http"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// fetchEmbed gets a static file from the embedded UI served by the
+// test server. Returns the body as a string for substring assertions.
+// Reuses newTestServer to spin up the same handler chain real
+// production runs use.
+func fetchEmbed(t *testing.T, path string) string {
+	t.Helper()
+	srv, _ := newTestServer(t)
+	defer srv.Close()
+	resp, err := http.Get(srv.URL + path)
+	if err != nil {
+		t.Fatalf("get %s: %v", path, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get %s: status %d", path, resp.StatusCode)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	return string(body)
+}
+
+// TestWorkspaceStructure (M3.3 tripwire): the lead review workspace
+// renders six sections in a fixed order. A future refactor that
+// silently reorders them — or quietly drops the review-summary
+// strip back to a separate widget — fails this test.
+//
+// The ordering is canonical:
+//
+//	profile header → review summary → meetings → pulse → timeline → composer
+//
+// The strip's existence is part of the workspace identity (per
+// design v1.0 §"Review summary strip"); an empty contractor still
+// renders the strip with "—" chips.
+func TestWorkspaceStructure(t *testing.T) {
+	html := fetchEmbed(t, "/")
+
+	wantInOrder := []string{
+		`id="profile"`,
+		`id="review-summary"`,
+		`id="meetings"`,
+		`id="pulse"`,
+		`id="timeline"`,
+		`id="composer"`,
+	}
+	lastIdx := -1
+	for _, marker := range wantInOrder {
+		i := strings.Index(html, marker)
+		if i < 0 {
+			t.Errorf("M3.3 workspace structure: missing %s in /index.html", marker)
+			continue
+		}
+		if i <= lastIdx {
+			t.Errorf("M3.3 workspace structure: %s appears out of order (at %d, prev at %d)", marker, i, lastIdx)
+		}
+		lastIdx = i
+	}
+
+	// The five review-summary chips must all be present so the
+	// strip's empty-state renders before any data has loaded.
+	wantChips := []string{
+		`id="review-summary-meetings-value"`,
+		`id="review-summary-pulses-value"`,
+		`id="review-summary-rating-value"`,
+		`id="review-summary-pending-value"`,
+		`id="review-summary-tombstones-value"`,
+	}
+	for _, c := range wantChips {
+		if !strings.Contains(html, c) {
+			t.Errorf("M3.3 workspace structure: missing review-summary chip %s", c)
+		}
+	}
+}
+
+// TestMeetingsSection_StaysMetadataOnly (M3.3 tripwire): the
+// Meeting intelligence section's served markup contains the
+// "Fireflies metadata" pill copy AND does NOT contain any AI /
+// summary / transcript-body string. Future regressions that quietly
+// leak `actionItems`, `summary`, `sentimentLabel`, `transcriptBody`,
+// etc. into the section's markup will fail here.
+//
+// The negating copy on the section's pill ("no summaries or action
+// items in this view") is the deliberate exception — it READS
+// like the strings we're forbidding but it documents their
+// absence. To allow that single exception while still catching
+// real leaks, we scan only the part of the index.html INSIDE the
+// meetings section's tag, with the negating-copy line removed.
+func TestMeetingsSection_StaysMetadataOnly(t *testing.T) {
+	html := fetchEmbed(t, "/")
+
+	// Slice from the meetings section's opening to its closing
+	// </section>. The next sibling section is the pulse section.
+	start := strings.Index(html, `id="meetings"`)
+	if start < 0 {
+		t.Fatal("meetings section not found")
+	}
+	end := strings.Index(html[start:], `id="pulse"`)
+	if end < 0 {
+		t.Fatal("pulse section not found after meetings (expected M3.3 ordering)")
+	}
+	section := html[start : start+end]
+
+	// The "Fireflies metadata" pill must be present — it's the
+	// load-bearing copy that names the surface.
+	if !strings.Contains(section, "Fireflies metadata") {
+		t.Errorf("meetings section missing 'Fireflies metadata' pill copy")
+	}
+
+	// Forbidden substrings that imply AI-derived content or
+	// transcript body landed in the section.
+	forbidden := []string{
+		"actionItems", "action_items",
+		"sentimentLabel", "sentiment_label",
+		"riskTag", "risk_tag",
+		"transcriptBody", "transcript_body",
+		"keyFindings", "key_findings",
+		"summary_overview", "ai_summary",
+	}
+	// The negating-copy line in the section explicitly forbids
+	// "summaries or action items" — that's the exception. We
+	// strip it before scanning for the lower-case "summary" word.
+	stripped := section
+	for _, neg := range []string{
+		`title="Synced from Fireflies. Metadata only — no summaries or action items in this view."`,
+		`Meetings synced from Fireflies where this contractor appears.`,
+		`Open a meeting to view it in Fireflies (audited).`,
+		`No Fireflies meetings ingested for this contractor.`,
+		`<!-- Meeting intelligence (M3.1a). Visually distinct from the`,
+		`coaching timeline below so the lead never confuses what`,
+		`they wrote with what Fireflies ingested. Metadata only:`,
+		`no AI summaries, no action items, no transcript bodies. -->`,
+	} {
+		stripped = strings.ReplaceAll(stripped, neg, "")
+	}
+	for _, bad := range forbidden {
+		if strings.Contains(stripped, bad) {
+			t.Errorf("M3.3 metadata-only invariant: meetings section contains forbidden token %q (section excerpt with neg-copy stripped)", bad)
+		}
+	}
+	// Generic "summary" word: case-insensitive scan with the
+	// negating copy stripped. Any real surfacing of an AI summary
+	// would land here.
+	if regexp.MustCompile(`(?i)\bsummary\b`).MatchString(stripped) {
+		t.Errorf("M3.3 metadata-only invariant: meetings section still mentions 'summary' after stripping known negating copy")
+	}
+}
+
+// TestPulseSection_NoForbiddenKeys (M3.3 tripwire): the served
+// /index.html + /app.js carry no forbidden metric keys / labels.
+// Mirrors the M3.2a Amendment-4 tripwire at the static-file level
+// so a future commit that introduces e.g. `healthScore` as a JS
+// field or a UI label fails here without needing the full E2E
+// chain.
+//
+// The Amendment-4 doc comment in app.js IS allowed — that's the
+// negating copy. We strip it before scanning.
+func TestPulseSection_NoForbiddenKeys(t *testing.T) {
+	html := fetchEmbed(t, "/")
+	js := fetchEmbed(t, "/app.js")
+
+	forbidden := []string{
+		"healthScore", "health_score",
+		"sentimentLabel", "sentiment_label",
+		"riskTag", "risk_tag",
+		"performanceLabel", "performance_label",
+		"percentile",
+		"cohortAverage", "cohort_average",
+		"teamAverage", "team_average",
+		"trendingDown", "trending_down",
+		"benchmarkScore", "benchmark_score",
+	}
+
+	// HTML: scan the WHOLE document. There's no negating-copy
+	// exception expected here.
+	for _, bad := range forbidden {
+		if strings.Contains(html, bad) {
+			t.Errorf("M3.3 pulse invariant: /index.html contains forbidden token %q", bad)
+		}
+	}
+
+	// JS: strip the explicit Amendment-4 doc-comment block before
+	// scanning. That block reads like the forbidden list because
+	// it's documenting their forbidden-ness; an actual surface
+	// would land outside the comment.
+	jsStripped := js
+	for _, neg := range []string{
+		`// Descriptive-only metrics per Amendment 4 — no score / sentiment /`,
+		`// risk / benchmark surface. The renderer is intentionally a`,
+		`// numbers-and-text affair; if a future change adds a colour-banded`,
+		`// "health" pill here, that's the regression to catch in code review.`,
+	} {
+		jsStripped = strings.ReplaceAll(jsStripped, neg, "")
+	}
+	for _, bad := range forbidden {
+		if strings.Contains(jsStripped, bad) {
+			t.Errorf("M3.3 pulse invariant: /app.js contains forbidden token %q (Amendment-4 doc comment stripped)", bad)
+		}
+	}
+}
+
+// TestComposer_NoCitationControls (M3.3 tripwire): the composer's
+// served markup contains no control whose id / name implies a
+// pulse-to-note or note-to-note citation. The composer's ONLY
+// attach affordance is the existing M2.3 source attachment, which
+// is opened from the per-note "+ Add source" button on the
+// timeline — not from inside the composer panel.
+//
+// The composer's M3.3 contextual reminders panel is allowed and
+// expected (it's a read-only chip surface). But it must NOT
+// expose anything that looks like:
+//
+//   * <button>Attach this pulse</button>
+//   * <input name="pulse-response-id">
+//   * <a href="...">Cite note X</a>
+//   * Any control with class / id matching cite-*, attach-pulse,
+//     link-meeting, pulse-response-id, etc.
+//
+// Removing the M3.3 panel must not change any data the system
+// collects.
+func TestComposer_NoCitationControls(t *testing.T) {
+	html := fetchEmbed(t, "/")
+
+	// Slice the composer section.
+	start := strings.Index(html, `id="composer"`)
+	if start < 0 {
+		t.Fatal("composer section not found")
+	}
+	// The composer is the last section before </article>; slice
+	// to the closing </section> at the end of the composer.
+	end := strings.Index(html[start:], `</section>`)
+	if end < 0 {
+		t.Fatal("composer </section> close not found")
+	}
+	composer := html[start : start+end]
+
+	// Forbidden id/name fragments — anything that would imply a
+	// citation/attach affordance for pulses or other notes.
+	forbidden := []string{
+		`cite-pulse`,
+		`cite-note`,
+		`citation-pulse`,
+		`citation-note`,
+		`attach-pulse`,
+		`attach-note`,
+		`link-meeting`,
+		`link-pulse`,
+		`pulse-response-id`,
+		`pulseResponseId`,
+		`pulse_response_id`,
+		`note-reference-id`,
+		`note_reference_id`,
+	}
+	for _, bad := range forbidden {
+		if strings.Contains(composer, bad) {
+			t.Errorf("M3.3 composer invariant: composer markup contains forbidden citation token %q", bad)
+		}
+	}
+
+	// Sanity: the composer DOES still have the existing M1
+	// correction affordance + the M3.3 read-only context panel.
+	for _, expected := range []string{
+		`id="composer-body"`,
+		`id="composer-correction"`,
+		`id="composer-context"`,
+		`Context (read-only)`,
+	} {
+		if !strings.Contains(composer, expected) {
+			t.Errorf("M3.3 composer invariant: expected %q in composer markup", expected)
+		}
+	}
+
+	// Sanity: no button inside the composer references "Attach" or
+	// "Cite" anything (the M2.3 attach is on the timeline, not
+	// inside the composer). We allow the "Clear" correction button
+	// + the existing "Save note" submit button.
+	buttonRe := regexp.MustCompile(`<button[^>]*>([^<]*)</button>`)
+	for _, m := range buttonRe.FindAllStringSubmatch(composer, -1) {
+		label := strings.ToLower(strings.TrimSpace(m[1]))
+		if strings.Contains(label, "attach") || strings.Contains(label, "cite") || strings.Contains(label, "link") {
+			t.Errorf("M3.3 composer invariant: composer contains attach/cite/link button %q", m[0])
+		}
+	}
+}

@@ -164,6 +164,42 @@
           <p class="disclosure-strip">Write as if eventually disclosed. Notes are encrypted at rest, retained, and may be surfaced to the subject through policy review.</p>
         </header>
 
+        <!-- Review summary strip (M3.3). Counts-only descriptive
+             chips computed client-side from already-fetched data
+             (timeline / meetings / pulse / pulse-metrics). The
+             strip has no qualitative labels, no thresholds, no
+             colour bands, no rank or benchmark. It is a memory
+             aid for the lead, not a dashboard. Each chip's value
+             is identical in styling across the full range of
+             possible values. Empty data renders as "—". -->
+        <section class="review-summary" id="review-summary" aria-label="Review summary">
+          <button type="button" class="review-summary__chip" id="review-summary-meetings"
+                  aria-label="Recent meetings count">
+            <span class="review-summary__chip-label">Meetings (14d)</span>
+            <span class="review-summary__chip-value" id="review-summary-meetings-value">—</span>
+          </button>
+          <button type="button" class="review-summary__chip" id="review-summary-pulses"
+                  aria-label="Recent pulses count">
+            <span class="review-summary__chip-label">Pulses (30d)</span>
+            <span class="review-summary__chip-value" id="review-summary-pulses-value">—</span>
+          </button>
+          <div class="review-summary__chip review-summary__chip--static"
+               aria-label="Latest pulse rating value (no qualitative label)">
+            <span class="review-summary__chip-label">Latest rating</span>
+            <span class="review-summary__chip-value" id="review-summary-rating-value">—</span>
+          </div>
+          <button type="button" class="review-summary__chip" id="review-summary-pending"
+                  aria-label="Pending redaction count">
+            <span class="review-summary__chip-label">Pending redactions</span>
+            <span class="review-summary__chip-value" id="review-summary-pending-value">—</span>
+          </button>
+          <button type="button" class="review-summary__chip" id="review-summary-tombstones"
+                  aria-label="Redacted source tombstone count">
+            <span class="review-summary__chip-label">Source tombstones</span>
+            <span class="review-summary__chip-value" id="review-summary-tombstones-value">—</span>
+          </button>
+        </section>
+
         <!-- Meeting intelligence (M3.1a). Visually distinct from the
              coaching timeline below so the lead never confuses what
              they wrote with what Fireflies ingested. Metadata only:
@@ -248,6 +284,27 @@
 
         <section class="composer" id="composer">
           <h2 class="composer__heading">Add to the record</h2>
+
+          <!-- M3.3 contextual reminders panel. READ-ONLY chips that
+               surface the most recent meeting + most recent pulse +
+               (optional) pending-redaction state for the note being
+               corrected. The panel is a memory aid only:
+
+               * No "attach this meeting" / "attach this pulse" button.
+                 The composer's only attach affordance remains the
+                 existing M2.3 source attachment.
+               * No autofill from any chip into the note text.
+               * No id of a pulse response or another note copied
+                 into the note body. The lead types every word.
+
+               Removing this panel must not change any data the
+               system collects. -->
+          <aside class="composer__context" id="composer-context"
+                 aria-label="Contextual reminders (read-only)">
+            <p class="composer__context-label">Context (read-only)</p>
+            <div class="composer__context-chips" id="composer-context-chips"></div>
+          </aside>
+
           <div class="composer__kind-group" role="radiogroup" aria-label="Note kind">
             <label class="composer__kind">
               <input type="radio" name="kind" value="shared" checked>

@@ -569,6 +569,107 @@ input:disabled, textarea:disabled, select:disabled, button:disabled {
   border-radius: 0 4px 4px 0;
 }
 
+/* ---- Review summary strip (M3.3) ----
+   Counts-only chips computed client-side from already-loaded data.
+   No threshold colour bands, no rank, no qualitative wording.
+   Every chip's styling is identical regardless of its value — a
+   "0" chip and a "5" chip look the same. The strip is a memory
+   aid, not a dashboard. The clickable chips simply scroll to the
+   relevant section; the rating chip is a static <div> (no
+   action). */
+.review-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 16px 0 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.review-summary__chip {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px 12px;
+  font-family: var(--sans);
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--cream-soft);
+  border: 1px solid var(--clay-line);
+  border-radius: 6px;
+  cursor: pointer;
+  text-align: left;
+  min-width: 110px;
+}
+.review-summary__chip:hover { background: var(--cream); }
+.review-summary__chip:focus-visible {
+  outline: 2px solid var(--coral);
+  outline-offset: 2px;
+}
+.review-summary__chip--static {
+  cursor: default;
+}
+.review-summary__chip--static:hover { background: var(--cream-soft); }
+.review-summary__chip-label {
+  font-size: 11px;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+.review-summary__chip-value {
+  font-family: var(--mono);
+  font-size: 15px;
+  color: var(--ink);
+}
+
+/* ---- Composer contextual reminders (M3.3) ----
+   READ-ONLY chips above the textarea. Same intentionally neutral
+   styling as the review summary chips. The panel renders as
+   chips-with-text — no buttons that look like attach affordances,
+   no underline that suggests a link to a record. */
+.composer__context {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border: 1px dashed var(--clay-line);
+  border-radius: 4px;
+  background: var(--cream-soft);
+}
+.composer__context-label {
+  margin: 0 0 6px;
+  font-size: 11px;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+.composer__context-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.composer__context-chip {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 4px 10px;
+  border: 1px solid var(--clay-line);
+  border-radius: 4px;
+  background: var(--cream);
+}
+.composer__context-chip-label {
+  font-size: 10px;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+.composer__context-chip-value {
+  font-family: var(--sans);
+  font-size: 12px;
+  color: var(--ink);
+}
+.composer__context:empty,
+.composer__context-chips:empty + .composer__context-label { display: none; }
+
 /* ---- Meeting intelligence (M3.1a) ----
    Visually distinct from coaching notes so leads never confuse what
    they wrote (timeline) with what Fireflies ingested (here). The

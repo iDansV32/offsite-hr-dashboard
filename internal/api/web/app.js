@@ -517,6 +517,8 @@ async function refreshTimeline() {
     renderProfile();
     renderTimeline();
     renderComposerState();
+    renderReviewSummary();     // M3.3 — recompute counts after the timeline refresh
+    renderComposerContext();   // M3.3 — read-only chips above the textarea
     // Meetings + pulses load in parallel — they're sibling
     // surfaces, not part of the timeline response shape. A failure
     // in either should NOT take the timeline down with it, so we
@@ -557,6 +559,9 @@ async function refreshMeetings() {
   }
   renderMeetings();
   emptyEl.hidden = state.meetings.length > 0;
+  // M3.3 — recompute the review summary now that meetings are loaded.
+  renderReviewSummary();
+  renderComposerContext();
 }
 
 function renderMeetings() {
@@ -656,6 +661,16 @@ async function refreshPulses() {
     console.error('refreshPulses failed:', err);
     state.pulseMetrics = null;
   }
+  // M3.3 — also load the invitation list so the strip's "recent
+  // pulses" count knows the denominator. List fetch failure is
+  // isolated; the metrics card is still rendered.
+  try {
+    const resp = await api('GET', `/api/contractors/${state.currentContractorId}/pulse/invitations`);
+    state.pulseInvitations = (resp && resp.invitations) || [];
+  } catch (err) {
+    console.error('refreshPulses (invitations) failed:', err);
+    state.pulseInvitations = [];
+  }
   renderPulses();
   const m = state.pulseMetrics || {};
   const hasAny =
@@ -664,6 +679,10 @@ async function refreshPulses() {
     (m.latestFreeText && m.latestFreeText.length) ||
     (m.eventFeedback && m.eventFeedback.length);
   empty.hidden = !!hasAny;
+  // M3.3 — recompute the review summary + composer context now that
+  // pulse data is loaded.
+  renderReviewSummary();
+  renderComposerContext();
 }
 
 function renderPulses() {
@@ -750,6 +769,165 @@ function renderPulseFreeText(entry) {
   ));
   item.appendChild(el('p', { className: 'pulse__entry-body' }, entry.body || ''));
   return item;
+}
+
+// --- Review summary strip (M3.3) -----------------------------------
+//
+// Counts-only, descriptive-only. The strip's value is to surface
+// "what changed recently" without forcing the lead to scan the
+// whole profile. It is NEVER a dashboard:
+//
+//   * No qualitative labels.
+//   * No threshold colour bands.
+//   * No rank / cohort comparison.
+//   * No computed health flag.
+//
+// Every chip's styling is identical across the full value range.
+// "—" renders when the underlying data is missing.
+
+function renderReviewSummary() {
+  const meetingsEl = $('#review-summary-meetings-value');
+  const pulsesEl = $('#review-summary-pulses-value');
+  const ratingEl = $('#review-summary-rating-value');
+  const pendingEl = $('#review-summary-pending-value');
+  const tombstonesEl = $('#review-summary-tombstones-value');
+  if (!meetingsEl) return; // strip not in DOM yet
+
+  // Recent meetings: 14d window over state.meetings (already
+  // loaded by refreshMeetings). The API returns startedAt as
+  // ISO-8601 UTC; compare against now() minus 14 days.
+  const meetings = Array.isArray(state.meetings) ? state.meetings : null;
+  if (meetings === null) {
+    meetingsEl.textContent = '—';
+  } else {
+    const cutoff = Date.now() - 14 * 24 * 60 * 60 * 1000;
+    let n = 0;
+    for (const m of meetings) {
+      const t = Date.parse(m.startedAt || '');
+      if (!isNaN(t) && t >= cutoff) n++;
+    }
+    meetingsEl.textContent = String(n);
+  }
+
+  // Recent pulses: 30d window over the pulse invitations list.
+  // We count both responded and sent — non-response is participation
+  // data, not performance data (M3.2 Amendment), but it IS still
+  // "a pulse was sent in the window."
+  const invitations = Array.isArray(state.pulseInvitations) ? state.pulseInvitations : null;
+  if (invitations === null) {
+    pulsesEl.textContent = '—';
+  } else {
+    const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    let n = 0;
+    for (const i of invitations) {
+      const t = Date.parse(i.sentAt || '');
+      if (!isNaN(t) && t >= cutoff) n++;
+    }
+    pulsesEl.textContent = String(n);
+  }
+
+  // Latest pulse rating: pulled straight from the metrics endpoint.
+  // One decimal. Never labelled. Identical styling at any value.
+  const m = state.pulseMetrics;
+  if (m && (m.latestAverageRating !== null && m.latestAverageRating !== undefined)) {
+    ratingEl.textContent = Number(m.latestAverageRating).toFixed(1);
+  } else {
+    ratingEl.textContent = '—';
+  }
+
+  // Pending redaction count + redacted source tombstone count
+  // are both derived from the already-loaded timeline.
+  const notes = Array.isArray(state.notes) ? state.notes : null;
+  if (notes === null) {
+    pendingEl.textContent = '—';
+    tombstonesEl.textContent = '—';
+  } else {
+    let pending = 0;
+    let tombstones = 0;
+    for (const n of notes) {
+      if (n.pendingRedaction) pending++;
+      for (const s of (n.sources || [])) {
+        if (s.redacted) tombstones++;
+      }
+    }
+    pendingEl.textContent = String(pending);
+    tombstonesEl.textContent = String(tombstones);
+  }
+}
+
+// --- Composer contextual reminders (M3.3) --------------------------
+//
+// READ-ONLY chips above the textarea showing the most recent
+// meeting + most recent pulse. The panel is a memory aid:
+//
+//   * No "attach" / "cite" / "link" affordance. The composer's
+//     only attach surface remains the existing M2.3 source modal
+//     (the "+ Add source" button on each note in the timeline).
+//   * No autofill from any chip into the note text.
+//   * No URL or id of a pulse response or another note copied
+//     into the composer body.
+//
+// Removing this panel must not change any data the system
+// collects — it is purely a UI nudge.
+
+function renderComposerContext() {
+  const wrap = $('#composer-context-chips');
+  if (!wrap) return;
+  wrap.innerHTML = '';
+
+  // Most recent meeting.
+  const meeting = mostRecentMeeting();
+  if (meeting) {
+    wrap.appendChild(renderContextChip(
+      'Recent meeting',
+      `${formatDate(meeting.startedAt)} · ${meeting.title || '(untitled)'}`,
+    ));
+  }
+
+  // Most recent pulse — sent or responded.
+  const pulse = mostRecentPulseInvitation();
+  if (pulse) {
+    wrap.appendChild(renderContextChip(
+      'Recent pulse',
+      `${formatDate(pulse.sentAt)} · ${pulse.status || 'sent'}`,
+    ));
+  }
+
+  // Pending-redaction reminder when the composer is in
+  // correction mode for a note that's already in pending state.
+  if (state.correctionTargetId) {
+    const target = (state.notes || []).find(n => n.id === state.correctionTargetId);
+    if (target && target.pendingRedaction) {
+      wrap.appendChild(renderContextChip(
+        'Note state',
+        'Pending redaction request',
+      ));
+    }
+  }
+}
+
+function renderContextChip(label, value) {
+  const chip = el('div', {
+    className: 'composer__context-chip',
+    'aria-readonly': 'true',
+  });
+  chip.appendChild(el('span', { className: 'composer__context-chip-label' }, label));
+  chip.appendChild(el('span', { className: 'composer__context-chip-value' }, value));
+  return chip;
+}
+
+function mostRecentMeeting() {
+  const ms = state.meetings;
+  if (!Array.isArray(ms) || ms.length === 0) return null;
+  // The API already orders meetings most-recent first.
+  return ms[0];
+}
+
+function mostRecentPulseInvitation() {
+  const is = state.pulseInvitations;
+  if (!Array.isArray(is) || is.length === 0) return null;
+  // The API already orders invitations most-recent first.
+  return is[0];
 }
 
 // --- Pulse send modal ---
@@ -1540,6 +1718,23 @@ async function init() {
   $$('[data-close-pulse-send]').forEach(b => b.addEventListener('click', closePulseSendModal));
   $('#pulse-send-submit').addEventListener('click', submitPulseSend);
   $('#pulse-send-template').addEventListener('change', updatePulseSendEventFieldsVisibility);
+
+  // Review summary strip (M3.3). Click-to-scroll to the relevant
+  // section. Pure UI navigation; no data fetch, no API call.
+  const scrollChip = (chipId, targetId) => {
+    const chip = document.getElementById(chipId);
+    if (!chip) return;
+    chip.addEventListener('click', () => {
+      const target = document.getElementById(targetId);
+      if (target && typeof target.scrollIntoView === 'function') {
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
+  };
+  scrollChip('review-summary-meetings', 'meetings');
+  scrollChip('review-summary-pulses', 'pulse');
+  scrollChip('review-summary-pending', 'timeline');
+  scrollChip('review-summary-tombstones', 'timeline');
 
   // Auth info has to load before we hit /api/me — the latter may
   // attach the dev header, and the sign-in view's affordances depend
