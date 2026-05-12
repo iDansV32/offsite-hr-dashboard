@@ -1,4 +1,4 @@
-.PHONY: db-up db-down db-reset build migrate seed serve clean m3-posture-check
+.PHONY: db-up db-down db-reset build migrate seed serve scheduler clean m3-posture-check
 
 db-up:
 	docker-compose up -d
@@ -16,6 +16,7 @@ build:
 	go build -o bin/hr_dashboard_server ./cmd/hr_dashboard_server
 	go build -o bin/m3_posture_check ./cmd/m3_posture_check
 	go build -o bin/hr_dashboard_fireflies_sync ./cmd/hr_dashboard_fireflies_sync
+	go build -o bin/hr_dashboard_scheduler ./cmd/hr_dashboard_scheduler
 
 migrate: build
 	./bin/hr_dashboard_migrate
@@ -28,6 +29,15 @@ seed: build
 # and HR_ENV != production/prod.
 serve: build
 	./bin/hr_dashboard_server
+
+# M3.7 — automatic Fireflies sync worker. Runs the existing
+# meetings.Sync on a fixed interval (default 15m). Refuses to
+# boot without HR_FIREFLIES_API_KEY + APP_DATABASE_URL. Stops
+# cleanly on SIGINT/SIGTERM. SINGLE REPLICA PER ENVIRONMENT —
+# multi-replica deploys are not supported in v1 (design §9).
+# See docs/M3.7-automatic-fireflies-sync-design.md.
+scheduler: build
+	./bin/hr_dashboard_scheduler
 
 # M3.0 provider-posture CI gate. No-op unless M3_AI_ENABLED=true.
 # When the env is set, refuses to pass unless M3_PROVIDER_POSTURE_PATH
