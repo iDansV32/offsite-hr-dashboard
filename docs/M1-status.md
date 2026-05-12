@@ -336,6 +336,19 @@ _Hardening since M1 acceptance:_
   invisible to them. UI branches on `/api/me` role: policy_owners
   land directly on the queue view.
 
+## Running tests locally
+
+`go test -p 1 ./internal/...` (with `DATABASE_URL` + `APP_DATABASE_URL`
+set per `.env.example`). The `-p 1` is binding since M3.6: the
+mirror-on-deletion sweep is a GLOBAL counter on `meeting_records`, so
+parallel-package execution can contend on the shared dev DB. Tests
+inside each package still run sequentially (no `t.Parallel()`); only
+inter-package parallelism is disabled. CI uses the same flag (see
+`.github/workflows/ci.yml`).
+
+If you want to run a single package only, the flag is optional:
+`go test ./internal/meetings/` is fine on its own.
+
 ## Open follow-ups
 
 Logged at acceptance time and held here so future-me sees them before

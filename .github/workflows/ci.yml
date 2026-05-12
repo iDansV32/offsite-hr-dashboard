@@ -82,4 +82,14 @@ jobs:
         env:
           DATABASE_URL: postgres://hr_dashboard_migration:migration_dev_password@127.0.0.1:5435/hr_dashboard?sslmode=disable
           APP_DATABASE_URL: postgres://hr_dashboard_app:app_dev_password@127.0.0.1:5435/hr_dashboard?sslmode=disable
-        run: go test ./internal/...
+        # -p 1 (M3.6): the mirror-on-deletion sweep is a GLOBAL counter
+        # on meeting_records, so parallel-package test execution can
+        # contend on the shared DB (internal/meetings tests TRUNCATE
+        # meeting_records as their isolation contract; internal/api tests
+        # seed their own rows). Serial package execution keeps the
+        # sweep tests honest without weakening the existing per-package
+        # parallelism inside each package's tests. The trade-off is a
+        # modestly slower CI run; in exchange the sanity-gate boundary
+        # tests run against real corpus state, not noise from another
+        # package's seed data.
+        run: go test -p 1 ./internal/...
