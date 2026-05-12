@@ -565,8 +565,21 @@ input:disabled, textarea:disabled, select:disabled, button:disabled {
   padding: 32px 40px 80px;
   overflow-y: auto;
   position: relative;
+  /* Soft top-of-dashboard wash. Three layered backgrounds, all
+   * low-opacity (3-8%), stacked to give a smooth integrated feel
+   * rather than the original floating diagonal blob:
+   *   1. Vertical indigo wash that fades to transparent by ~220px,
+   *      so the indigo never reaches the meta bar / first card.
+   *   2. Subtle pink accent in the top-right corner.
+   *   3. Faint sky tint in the top-left corner.
+   * The gradient is constrained to .content (already inside the
+   * right column of .layout) so it never bleeds into the sidebar.
+   * Content sits on top via normal stacking — no z-index needed
+   * because backgrounds are below the element box. */
   background:
-    linear-gradient(135deg, rgba(0, 212, 255, 0.14), rgba(99, 91, 255, 0.12) 36%, rgba(255, 128, 191, 0.10) 62%, transparent 63%) top right / min(760px, 58vw) 220px no-repeat,
+    radial-gradient(ellipse 600px 200px at 100% 0%, rgba(255, 128, 191, 0.06), transparent 60%),
+    radial-gradient(ellipse 500px 200px at 0% 0%, rgba(0, 163, 255, 0.05), transparent 60%),
+    linear-gradient(180deg, rgba(99, 91, 255, 0.06) 0%, rgba(99, 91, 255, 0.03) 50%, transparent 220px),
     var(--cream);
 }
 .placeholder {
