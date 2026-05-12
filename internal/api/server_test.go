@@ -90,6 +90,9 @@ func prodSafeConfig() api.Config {
 		},
 		AppDBURL:       "postgres://app_user:realpw@db.internal:5432/hr",
 		MigrationDBURL: "postgres://mig_user:realpw@db.internal:5432/hr",
+		// M3.2a — production requires a real https public base URL
+		// so /pulse/{token} links don't default to http://<addr>.
+		PublicBaseURL: "https://hr.example.com",
 	}
 }
 
@@ -199,6 +202,18 @@ func TestStartup_ProdRefusals(t *testing.T) {
 			name:      "Env=prod (short form) still triggers refusals",
 			mutate:    func(c *api.Config) { c.Env = "prod"; c.AuthConfig.GoogleHostedDomain = "" },
 			wantInErr: "GOOGLE_OAUTH_HOSTED_DOMAIN",
+		},
+		// M3.2a — PublicBaseURL is required in production for the
+		// contractor-facing /pulse/{token} links.
+		{
+			name:      "public base url empty in prod",
+			mutate:    func(c *api.Config) { c.PublicBaseURL = "" },
+			wantInErr: "HR_DASHBOARD_PUBLIC_URL",
+		},
+		{
+			name:      "public base url not https in prod",
+			mutate:    func(c *api.Config) { c.PublicBaseURL = "http://hr.example.com" },
+			wantInErr: "https://",
 		},
 	}
 	for _, tc := range cases {

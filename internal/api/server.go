@@ -46,6 +46,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"offsite.com/hr-dashboard/internal/auth"
+	"offsite.com/hr-dashboard/internal/pulse"
 )
 
 // staticFiles embeds the /web directory at the repo root into the
@@ -71,12 +72,19 @@ type Config struct {
 	// MigrationDBURL is optional; AppDBURL is required in production.
 	AppDBURL       string // value of APP_DATABASE_URL env var
 	MigrationDBURL string // value of DATABASE_URL env var
+
+	// PublicBaseURL is the externally-reachable origin used when
+	// constructing the contractor-facing /pulse/{token} URL. Set via
+	// HR_DASHBOARD_PUBLIC_URL. When empty, defaults to "http://"+Addr
+	// (acceptable for local dev). Production runs must set this.
+	PublicBaseURL string
 }
 
 type Server struct {
 	pool          *pgxpool.Pool
 	addr          string
 	encryptionKey string
+	env           string // HR_ENV, used by pulsePreviewURLAllowed
 
 	auth      *auth.Handlers
 	devAuthOn bool
@@ -87,6 +95,16 @@ type Server struct {
 	loginLimiter  *auth.Limiter // per-IP for /auth/login + /auth/callback
 	writeLimiter  *auth.Limiter // per-actor for /api/* writes
 	logoutLimiter *auth.Limiter // per-actor for POST /auth/logout
+	pulseLimiter  *auth.Limiter // per-IP for the unauthenticated /pulse/{token} GET+POST
+
+	// Pulse (M3.2a). Optional — wired by WithPulse. When nil, the
+	// /api/pulse/... + /pulse/{token} routes return 503 so a
+	// misconfigured deploy fails closed.
+	pulseInvite      *pulse.InviteService
+	pulseRead        *pulse.ReadService
+	pulseRespond     *pulse.RespondService
+	pulseMailer      pulse.Mailer
+	pulsePublicURL   string // base URL used to construct /pulse/{token} links
 }
 
 func NewServer(pool *pgxpool.Pool, cfg Config) (*Server, error) {
@@ -105,10 +123,19 @@ func NewServer(pool *pgxpool.Pool, cfg Config) (*Server, error) {
 	handlers := auth.NewHandlers(pool, &cfg.AuthConfig, verifier)
 	handlers.DevAuthEnabled = devAuthOn
 
+	publicBaseURL := strings.TrimRight(cfg.PublicBaseURL, "/")
+	if publicBaseURL == "" {
+		// Local-dev default. validateProdHasPublicBaseURL would refuse
+		// a production deploy missing this; for local + test it falls
+		// back to http://<listen-addr>.
+		publicBaseURL = "http://" + cfg.Addr
+	}
+
 	return &Server{
 		pool:          pool,
 		addr:          cfg.Addr,
 		encryptionKey: cfg.EncryptionKey,
+		env:           cfg.Env,
 		auth:          handlers,
 		devAuthOn:     devAuthOn,
 
@@ -119,13 +146,57 @@ func NewServer(pool *pgxpool.Pool, cfg Config) (*Server, error) {
 		//   /auth/login + /auth/callback: 20/min per IP, burst 20.
 		//   /api/* writes (per actor):   60/min, burst 30.
 		//   POST /auth/logout (per actor): 10/min, burst 5.
+		//   /pulse/{token} GET+POST (per IP): 30/min, burst 10.
 		//
 		// idleTTL is the inactivity window after which a bucket is
 		// evicted from the in-memory map.
 		loginLimiter:  auth.NewLimiter(20.0/60.0, 20, 10*time.Minute),
 		writeLimiter:  auth.NewLimiter(60.0/60.0, 30, 10*time.Minute),
 		logoutLimiter: auth.NewLimiter(10.0/60.0, 5, 10*time.Minute),
+		pulseLimiter:  auth.NewLimiter(30.0/60.0, 10, 10*time.Minute),
+
+		pulsePublicURL: publicBaseURL,
 	}, nil
+}
+
+// WithPulse wires the M3.2a pulse plumbing. Callers pass the
+// service objects (constructed by main.go with the right pools +
+// encryption key) and the Mailer instance. The Server stores them
+// and registers the pulse routes inside Handler().
+//
+// Callers should pass nil pulseRespond when no pulse_responder pool
+// is configured — the contractor /pulse/{token} surface then 503s
+// rather than returning 200 on a deny (uniform "service unavailable"
+// is the right shape when the responder pool is missing entirely).
+func (s *Server) WithPulse(invite *pulse.InviteService, read *pulse.ReadService, respond *pulse.RespondService, mailer pulse.Mailer) *Server {
+	s.pulseInvite = invite
+	s.pulseRead = read
+	s.pulseRespond = respond
+	s.pulseMailer = mailer
+	return s
+}
+
+// pulsePreviewURLAllowed reports whether the API may surface the
+// contractor-facing /pulse/{token} URL back to the lead in the
+// invitation-creation response. Returns true only when both:
+//
+//  1. HR_ENV is NOT production/prod (so production never gets the
+//     URL via API even with a misconfigured Mailer).
+//  2. The configured Mailer is a ConsoleMailer (or any mailer that
+//     reports AllowsPreviewURL=true). The future SMTPMailer will
+//     return false.
+//
+// This is the runtime gate referenced by InviteService.AllowPreviewURL.
+// Server.handleCreatePulse calls pulsePreviewURLAllowed to decide
+// whether to echo PreviewURL in the JSON response.
+func (s *Server) pulsePreviewURLAllowed() bool {
+	if s.env == "production" || s.env == "prod" {
+		return false
+	}
+	if s.pulseMailer == nil {
+		return false
+	}
+	return s.pulseMailer.AllowsPreviewURL()
 }
 
 // validate enforces the startup invariants. Returns the most specific
@@ -202,6 +273,16 @@ func validate(cfg *Config) error {
 			if err := validateProdDBURL("DATABASE_URL", cfg.MigrationDBURL, migrationDevPasswordSubstring); err != nil {
 				return err
 			}
+		}
+		// HR_DASHBOARD_PUBLIC_URL must be an explicit https URL in
+		// production. Without it the /pulse/{token} links would
+		// default to "http://"+Addr, which is unusable (and a
+		// security regression) for real contractor emails.
+		if cfg.PublicBaseURL == "" {
+			return errors.New("HR_ENV=production requires HR_DASHBOARD_PUBLIC_URL")
+		}
+		if !strings.HasPrefix(cfg.PublicBaseURL, "https://") {
+			return errors.New("HR_ENV=production requires HR_DASHBOARD_PUBLIC_URL to start with https://")
 		}
 	}
 
@@ -327,10 +408,35 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("GET /api/meetings/{id}/open", s.handleOpenMeeting)
 	apiMux.HandleFunc("GET /api/meetings/{id}", s.handleReadMeeting)
 
+	// Pulse (M3.2a) — lead-side. Authenticated routes inside the
+	// /api/ chain (RequireSession + CSRF + per-actor rate limit).
+	apiMux.HandleFunc("POST /api/pulse/invitations", s.handleCreatePulse)
+	apiMux.HandleFunc("GET /api/contractors/{id}/pulse", s.handlePulseMetrics)
+	apiMux.HandleFunc("GET /api/contractors/{id}/pulse/invitations", s.handleListPulseInvitations)
+	apiMux.HandleFunc("GET /api/pulse/responses/{id}", s.handleReadPulseFreeText)
+
 	apiChain := s.auth.RequireSession(s.devAuthOn)(
 		s.auth.RequireCSRFForWrites(
 			s.writeLimiter.RateLimitByActor(apiMux)))
 	mux.Handle("/api/", apiChain)
+
+	// Pulse (M3.2a) — UNAUTHENTICATED contractor surface. Outside
+	// the /api/ chain because contractors have no session. Per-IP
+	// rate-limited; the CSRF middleware deliberately does NOT apply
+	// (contractors can't supply a session-bound CSRF token).
+	//
+	// The handler itself enforces the security boundary: token
+	// hashing happens server-side, the responder Postgres role is
+	// the only path to the underlying rows, and every "invalid /
+	// expired / consumed" case collapses to the same uniform copy.
+	//
+	// IMPORTANT: r.URL.Path includes the raw token. The request log
+	// middleware uses auth.RedactSensitivePath so /pulse/{token}
+	// renders as /pulse/[redacted] in structured logs. Panic
+	// recovery uses the same scrubber.
+	pulseChain := s.pulseLimiter.RateLimitByIP(http.HandlerFunc(s.handlePulseTokenRoute))
+	mux.Handle("GET /pulse/{token}", pulseChain)
+	mux.Handle("POST /pulse/{token}", pulseChain)
 
 	// Static files (lead UI). Strip the "web/" prefix from the embed
 	// path so /index.html etc. resolve to the right files.
@@ -416,6 +522,7 @@ func EnvConfig() Config {
 		AuthConfig:     authCfg,
 		AppDBURL:       os.Getenv("APP_DATABASE_URL"),
 		MigrationDBURL: os.Getenv("DATABASE_URL"),
+		PublicBaseURL:  os.Getenv("HR_DASHBOARD_PUBLIC_URL"),
 	}
 }
 

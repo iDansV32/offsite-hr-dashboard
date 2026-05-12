@@ -33,7 +33,10 @@ func recoveryMiddleware(next http.Handler) http.Handler {
 				}
 				slog.Error("panic in handler",
 					"request_id", requestID,
-					"path", r.URL.Path,
+					// Same scrubbing as the request log middleware:
+					// /pulse/{token} and any other bearer-token URL
+					// surface gets its credential segment redacted.
+					"path", auth.RedactSensitivePath(r.URL.Path),
 					"method", r.Method,
 					"panic", fmt.Sprintf("%v", rec),
 				)

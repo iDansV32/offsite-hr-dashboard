@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"offsite.com/hr-dashboard/internal/api"
+	"offsite.com/hr-dashboard/internal/pulse"
 )
 
 func main() {
@@ -62,6 +63,43 @@ func run() error {
 	server, err := api.NewServer(pool, cfg)
 	if err != nil {
 		return err
+	}
+
+	// M3.2a — wire the pulse plumbing if a responder pool is
+	// configured. Without a responder pool, the contractor
+	// /pulse/{token} surface returns 503 by design; the lead-side
+	// /api/pulse/... routes return 500 (misconfigured deploy).
+	if responderURL := os.Getenv("PULSE_RESPONDER_DATABASE_URL"); responderURL != "" {
+		responderPool, err := pgxpool.New(ctx, responderURL)
+		if err != nil {
+			return err
+		}
+		defer responderPool.Close()
+
+		// ConsoleMailer is the M3.2a dev / preview channel. M3.2b
+		// (real SMTP / provider) will switch this for the gated
+		// implementation behind the email posture file.
+		mailer := pulse.NewConsoleMailer()
+
+		// AllowPreviewURL is a placeholder; the Server toggles it
+		// per-request from pulsePreviewURLAllowed() before each
+		// CreateInvitation call.
+		//
+		// Public base URL: same fallback the Server applies for
+		// local dev (when HR_DASHBOARD_PUBLIC_URL is empty we
+		// build URLs against the listen address). Prod runs are
+		// blocked at NewServer if PublicBaseURL is unset.
+		baseURL := cfg.PublicBaseURL
+		if baseURL == "" {
+			baseURL = "http://" + cfg.Addr
+		}
+		inviteSvc := pulse.NewInviteService(pool, mailer, baseURL, false)
+		readSvc := pulse.NewReadService(pool, cfg.EncryptionKey)
+		respondSvc := pulse.NewRespondService(responderPool, cfg.EncryptionKey)
+		server = server.WithPulse(inviteSvc, readSvc, respondSvc, mailer)
+		slog.Info("pulse: wired", "mailer", "ConsoleMailer", "public_base_url", cfg.PublicBaseURL)
+	} else {
+		slog.Info("pulse: NOT wired (PULSE_RESPONDER_DATABASE_URL is empty)")
 	}
 
 	httpServer := &http.Server{

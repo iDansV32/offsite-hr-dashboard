@@ -4,10 +4,54 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+// sensitivePathPrefixes is the registry of URL path prefixes whose
+// trailing segment is a bearer-grade credential and must never appear
+// in structured request logs, panic recovery logs, or any other
+// log sink that records r.URL.Path verbatim.
+//
+// Entries are matched as "exact-prefix followed by '/' then a
+// non-empty trailing segment." The matched segment is replaced with
+// [redacted]. Additional prefixes land here as new bearer-token URL
+// surfaces ship; today the only entry is the M3.2a pulse token path.
+var sensitivePathPrefixes = []string{
+	"/pulse",
+}
+
+// RedactSensitivePath returns path with any bearer-token trailing
+// segment scrubbed. The set of redactable prefixes is the registry
+// above. If path doesn't match any prefix, it's returned unchanged.
+//
+// This is the canonical scrubber for any log-style consumer of
+// r.URL.Path. The single source of truth lives here so a new
+// bearer-token URL surface only needs to add a prefix entry — the
+// request-log middleware and panic recovery handler both call
+// through this helper.
+func RedactSensitivePath(path string) string {
+	for _, prefix := range sensitivePathPrefixes {
+		if path == prefix || strings.HasPrefix(path, prefix+"/") {
+			rest := strings.TrimPrefix(path, prefix)
+			rest = strings.TrimPrefix(rest, "/")
+			if rest == "" {
+				return path
+			}
+			// Only the FIRST trailing segment is redacted; if a future
+			// surface adds /pulse/{token}/something, the something
+			// stays cleartext (it's not the credential).
+			idx := strings.Index(rest, "/")
+			if idx < 0 {
+				return prefix + "/[redacted]"
+			}
+			return prefix + "/[redacted]" + rest[idx:]
+		}
+	}
+	return path
+}
 
 // RequestInfo is the per-request scratchpad shared between the
 // request-log middleware (which installs it) and any inner middleware
@@ -111,7 +155,10 @@ func RequestLogMiddleware(next http.Handler) http.Handler {
 
 		slog.Info("http_request",
 			"method", r.Method,
-			"path", r.URL.Path,
+			// path is redacted for any bearer-token URL surface (see
+			// RedactSensitivePath). Without this, /pulse/{token}
+			// would land in structured logs the moment M3.2a ships.
+			"path", RedactSensitivePath(r.URL.Path),
 			"status", sr.status,
 			"duration_ms", duration.Milliseconds(),
 			"request_id", info.RequestID,
