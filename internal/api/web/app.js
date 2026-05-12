@@ -2168,6 +2168,21 @@ async function renderMeetingDetailView(params) {
       wireSummaryLoad(params.contractorId, resp.id);
     }
   }
+  // M3.4.1 Stage 4 — show the lead-prep section under the
+  // BOTH-posture gate (Fireflies + LLM) AND the availability
+  // filter. The wireLeadPrepPanel also kicks off a read-side
+  // GET on reveal so an existing non-expired review surfaces
+  // without the lead needing to click Generate again.
+  const leadPrepSection = document.getElementById('meeting-detail-lead-prep-section');
+  if (leadPrepSection) {
+    const showLeadPrep = gs.firefliesPostureSigned &&
+      gs.llmPostureSigned &&
+      resp.availabilityStatus !== 'unavailable';
+    leadPrepSection.hidden = !showLeadPrep;
+    if (showLeadPrep) {
+      wireLeadPrepPanel(params.contractorId, resp.id);
+    }
+  }
 }
 
 // M3.4.1 Stage 3 — staging contract (binding from design §7e):
@@ -2421,6 +2436,195 @@ function stageSummaryText(text, contractorId) {
   // items (M3.4.1 §7e binding). One implementation, two
   // call sites.
   stageTranscriptText(text, contractorId);
+}
+
+// --- M3.4.1 Stage 4: lead-prep panel ----------------------------
+//
+// Lead-triggered ONLY. The "Generate lead prep" button is the
+// audit + LLM-call trigger; there is no auto-generate. On page
+// load we GET the read endpoint — if a non-expired review
+// exists, render it (the latest one wins). If 404, leave the
+// Generate button in its default state.
+//
+// Locked-label contract (M3.4.1 §5d.i, binding): the six section
+// titles below are the ONLY labels rendered. No client-side
+// remapping, no derived scoring labels, no summary roll-ups, no
+// sentiment/risk/ranking surfaces. Adding a label here without
+// matching the service-side LeadPrepLockedLabels is a Rule Zero
+// violation; the tripwire test asserts the label list is
+// EXACTLY these six in this order.
+//
+// API field → display label mapping (frozen):
+//   clientSignals       → "Client signals"
+//   winsToReinforce     → "Wins to reinforce"
+//   followUpQuestions   → "Follow-up questions"
+//   possibleFriction    → "Possible friction"
+//   unansweredItems     → "Unanswered items"
+//   next11Prompts       → "Next 1:1 prompts"
+const LEAD_PREP_LOCKED_LABELS = [
+  { field: 'clientSignals',     label: 'Client signals' },
+  { field: 'winsToReinforce',   label: 'Wins to reinforce' },
+  { field: 'followUpQuestions', label: 'Follow-up questions' },
+  { field: 'possibleFriction',  label: 'Possible friction' },
+  { field: 'unansweredItems',   label: 'Unanswered items' },
+  { field: 'next11Prompts',     label: 'Next 1:1 prompts' },
+];
+
+function wireLeadPrepPanel(contractorId, meetingId) {
+  const generateBtn = document.getElementById('meeting-detail-lead-prep-generate');
+  if (!generateBtn || generateBtn._wired === meetingId) return;
+  generateBtn._wired = meetingId;
+
+  // Try to load an existing non-expired review on panel reveal.
+  // 404 is expected (no prep generated yet) and silent; any other
+  // error keeps the Generate button as the entry point.
+  loadExistingLeadPrep(contractorId, meetingId);
+
+  generateBtn.onclick = async () => {
+    generateBtn.disabled = true;
+    generateBtn.textContent = 'Generating lead prep…';
+    const errEl = document.getElementById('meeting-detail-lead-prep-error');
+    errEl.hidden = true;
+    errEl.textContent = '';
+    try {
+      const resp = await api(
+        'POST',
+        `/api/contractors/${encodeURIComponent(contractorId)}/meetings/${encodeURIComponent(meetingId)}/lead-prep`,
+      );
+      renderLeadPrepPanel(resp || {}, contractorId);
+      generateBtn.hidden = true;
+    } catch (err) {
+      console.error('lead-prep generation failed:', err);
+      errEl.textContent = 'Couldn\'t generate lead prep right now. The audit log recorded the attempt.';
+      errEl.hidden = false;
+      generateBtn.disabled = false;
+      generateBtn.textContent = 'Retry generation';
+    }
+  };
+}
+
+async function loadExistingLeadPrep(contractorId, meetingId) {
+  try {
+    const resp = await api(
+      'GET',
+      `/api/contractors/${encodeURIComponent(contractorId)}/meetings/${encodeURIComponent(meetingId)}/lead-prep`,
+    );
+    if (resp && resp.id) {
+      renderLeadPrepPanel(resp, contractorId);
+      const generateBtn = document.getElementById('meeting-detail-lead-prep-generate');
+      if (generateBtn) generateBtn.hidden = true;
+    }
+  } catch (err) {
+    // 404 is the expected "no prep yet" case — silent. Any
+    // other failure leaves the Generate button visible.
+    if (err && err.status !== 404) {
+      console.warn('lead-prep read failed:', err);
+    }
+  }
+}
+
+// renderLeadPrepPanel paints the six locked-label cards. Each
+// item is a claim + evidence quotes (timestamped). Per-claim
+// "Use in note" stages the claim text into the composer via
+// the same path as transcript/summary staging.
+//
+// Forbidden surface: this function NEVER derives or computes
+// any score / sentiment / risk / ranking / performance signal.
+// The label list comes from LEAD_PREP_LOCKED_LABELS (frozen);
+// the static-file tripwire test asserts the constant is
+// EXACTLY the six service-layer labels.
+function renderLeadPrepPanel(review, contractorId) {
+  const listEl = document.getElementById('meeting-detail-lead-prep-list');
+  const nudgeEl = document.getElementById('meeting-detail-lead-prep-nudge');
+  const provEl = document.getElementById('meeting-detail-lead-prep-provenance');
+  if (!listEl) return;
+  listEl.innerHTML = '';
+
+  // Provenance footer: "Generated by <provider> · <model_id> ·
+  // expires in N days". M3.4.1 §3 requires this rendered on every
+  // visible review. The expiry value is derived client-side from
+  // expiresAt; if the server's clock and the browser's clock
+  // drift, the rendered count may be off by a day — acceptable.
+  // The authoritative expiry is the SERVER's filter on the read
+  // path (expires_at > NOW()), so this string is informational.
+  if (provEl && review.provider && review.modelId) {
+    const expiresIn = expiresInDaysText(review.expiresAt);
+    provEl.textContent = 'Generated by ' + review.provider + ' · ' +
+      review.modelId + ' · ' + expiresIn;
+    provEl.hidden = false;
+  }
+
+  let totalRendered = 0;
+  for (const spec of LEAD_PREP_LOCKED_LABELS) {
+    const items = Array.isArray(review[spec.field]) ? review[spec.field] : [];
+    if (items.length === 0) continue;
+    totalRendered += items.length;
+    const section = document.createElement('section');
+    section.className = 'meeting-detail__lead-prep-category';
+    const heading = document.createElement('h3');
+    heading.className = 'meeting-detail__lead-prep-category-label';
+    heading.textContent = spec.label;
+    section.appendChild(heading);
+    for (const item of items) {
+      const card = document.createElement('article');
+      card.className = 'meeting-detail__lead-prep-card';
+      const claim = document.createElement('p');
+      claim.className = 'meeting-detail__lead-prep-claim';
+      claim.textContent = item.claim || '';
+      card.appendChild(claim);
+      const evList = document.createElement('ul');
+      evList.className = 'meeting-detail__lead-prep-evidence';
+      const evidence = Array.isArray(item.evidence) ? item.evidence : [];
+      for (const ev of evidence) {
+        const li = document.createElement('li');
+        li.className = 'meeting-detail__lead-prep-evidence-item';
+        const ts = document.createElement('span');
+        ts.className = 'meeting-detail__lead-prep-evidence-ts';
+        ts.textContent = formatTranscriptTimestamp(ev.startTimeSec) + ' · ';
+        const quote = document.createElement('span');
+        quote.className = 'meeting-detail__lead-prep-evidence-quote';
+        quote.textContent = '"' + (ev.quote || '') + '"';
+        li.appendChild(ts);
+        li.appendChild(quote);
+        evList.appendChild(li);
+      }
+      card.appendChild(evList);
+      const action = document.createElement('button');
+      action.type = 'button';
+      action.className = 'meeting-detail__lead-prep-use';
+      action.textContent = 'Use in note';
+      action.setAttribute('aria-label',
+        'Stage this claim into the contractor profile composer (max 200 characters)');
+      action.onclick = () => stageTranscriptText(item.claim || '', contractorId);
+      card.appendChild(action);
+      section.appendChild(card);
+    }
+    listEl.appendChild(section);
+  }
+
+  if (totalRendered === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'meeting-detail__lead-prep-empty';
+    empty.textContent = 'The lead prep returned no items for this meeting.';
+    listEl.appendChild(empty);
+  }
+  listEl.hidden = false;
+  if (nudgeEl) nudgeEl.hidden = false;
+}
+
+// expiresInDaysText returns "expires in N days" / "expires today"
+// / "expires in <1 day". The server filters expired rows on
+// read, so any rendered review has expiresAt in the future.
+function expiresInDaysText(expiresAt) {
+  if (!expiresAt) return 'expires soon';
+  const exp = new Date(expiresAt);
+  const now = new Date();
+  if (isNaN(exp.getTime())) return 'expires soon';
+  const msPerDay = 24 * 60 * 60 * 1000;
+  const diffDays = Math.floor((exp.getTime() - now.getTime()) / msPerDay);
+  if (diffDays < 1) return 'expires today';
+  if (diffDays === 1) return 'expires in 1 day';
+  return 'expires in ' + diffDays + ' days';
 }
 
 async function init() {

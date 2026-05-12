@@ -293,6 +293,7 @@ func TestMeetingDetailPage_StaysMetadataOnly(t *testing.T) {
 	stripped := section
 	stripped = stripSectionByID(stripped, "meeting-detail-summary-section")
 	stripped = stripSectionByID(stripped, "meeting-detail-transcript-section")
+	stripped = stripSectionByID(stripped, "meeting-detail-lead-prep-section")
 	for _, neg := range []string{
 		`<!-- M3.4.1 Stage 1 — internal meeting detail page. Metadata-only;`,
 		`no transcript, no Fireflies AI summary, no LLM analysis. Each`,
@@ -637,6 +638,12 @@ func TestMeetingDetailPage_BannedVocabulary(t *testing.T) {
 		`with a provenance label on each. NO sentiment / score /`,
 		`risk / ranking / performance fields under any name —`,
 		`banned by M3.4.1 §5d.ii. -->`,
+		// M3.4.1 Stage 4 lead-prep section comment in index.html
+		// (lists the banned tokens by name to document exclusion
+		// — same shape as the Stage 2 strip above):
+		`1:1 prompts. NO sentiment / score / risk / ranking /`,
+		`performance / evaluation / negatives fields under any`,
+		`name — banned by M3.4.1 §5d.ii, enforced by the`,
 	} {
 		htmlStripped = strings.ReplaceAll(htmlStripped, neg, "")
 	}
@@ -658,6 +665,22 @@ func TestMeetingDetailPage_BannedVocabulary(t *testing.T) {
 		`// derived UI string. The API response is shape-controlled by`,
 		`// meetingSummaryResponse; this JS code renders exactly the`,
 		`// five Fireflies-native fields and nothing else.`,
+		// M3.4.1 Stage 4 negating-copy block in app.js (the
+		// comment above LEAD_PREP_LOCKED_LABELS and inside
+		// renderLeadPrepPanel that documents the forbidden
+		// label set by name — same shape as Stage 2):
+		`// Locked-label contract (M3.4.1 §5d.i, binding): the six section`,
+		`// titles below are the ONLY labels rendered. No client-side`,
+		`// remapping, no derived scoring labels, no summary roll-ups, no`,
+		`// sentiment/risk/ranking surfaces. Adding a label here without`,
+		`// matching the service-side LeadPrepLockedLabels is a Rule Zero`,
+		`// violation; the tripwire test asserts the label list is`,
+		`// EXACTLY these six in this order.`,
+		`// Forbidden surface: this function NEVER derives or computes`,
+		`// any score / sentiment / risk / ranking / performance signal.`,
+		`// The label list comes from LEAD_PREP_LOCKED_LABELS (frozen);`,
+		`// the static-file tripwire test asserts the constant is`,
+		`// EXACTLY the six service-layer labels.`,
 	} {
 		jsStripped = strings.ReplaceAll(jsStripped, neg, "")
 	}

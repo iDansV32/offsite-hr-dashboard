@@ -41,19 +41,25 @@ func TestPersonnelSchema(t *testing.T) {
 		// record_type: 'source' added in 015, 'meeting' added in
 		// 017. 'pulse' was NOT added by 019 — we reuse the Phase 0
 		// reserved value 'pulse_response' for M3.2a audit rows.
+		// 'meeting_call_review' added in 024 for the M3.4.1 Stage 4
+		// lead-prep artifact.
 		assertEnumValues(ctx, t, h.Migration, "record_type",
 			"coaching_note", "audit_event", "pulse_response",
-			"draft_artifact", "compiled_packet", "source", "meeting")
+			"draft_artifact", "compiled_packet", "source", "meeting",
+			"meeting_call_review")
 	})
 
-	t.Run("purposes seeded through M3.2a", func(t *testing.T) {
+	t.Run("purposes seeded through M3.4.1 Stage 4", func(t *testing.T) {
 		// M1 baseline + M2.1 (request_redaction) + M2.3 (source_view)
 		// + M3.1a (fireflies_ingest, meeting_view, meeting_intake_review)
 		// + M3.2a (pulse_send, pulse_view, pulse_view_content,
-		//          pulse_submit, pulse_intake_review).
+		//          pulse_submit, pulse_intake_review)
+		// + M3.4.1 Stage 4 (call_review_generate, call_review_view).
 		want := []string{
 			"admin_break_glass",
 			"audit_review",
+			"call_review_generate",
+			"call_review_view",
 			"fireflies_ingest",
 			"manual_coaching_note",
 			"meeting_intake_review",

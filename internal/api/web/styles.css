@@ -1796,3 +1796,159 @@ input:disabled, textarea:disabled, select:disabled, button:disabled {
   font-style: italic;
   color: var(--ink-muted);
 }
+
+/* ---- M3.4.1 Stage 4 — lead-prep panel ---------------------------
+ * Lead-triggered drafted prep keyed off the meeting transcript via
+ * the configured LLM vendor. Encrypted at rest with a 7-day TTL.
+ * Six locked-label categories: client signals, wins to reinforce,
+ * follow-up questions, possible friction, unanswered items,
+ * next 1:1 prompts. NO score / sentiment / risk / ranking /
+ * performance treatment — neutral palette only, no warning red,
+ * no badge implying a verdict. Provenance pill + "expires in N
+ * days" copy is the explicit "this is a draft, not an HR record"
+ * signal (M3.4.1 §3 binding). */
+
+.meeting-detail__lead-prep {
+  padding: 18px 20px;
+  background: var(--cream-soft);
+  border: 1px solid var(--clay-line);
+  border-radius: 8px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.meeting-detail__lead-prep-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.meeting-detail__lead-prep-pill {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #006b8f;
+  background: var(--info-soft);
+  border: 1px solid rgba(0, 163, 255, 0.28);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+.meeting-detail__lead-prep-copy {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-muted);
+  line-height: 1.5;
+}
+.meeting-detail__lead-prep-actions {
+  display: flex;
+  gap: 10px;
+}
+.meeting-detail__lead-prep-generate {
+  font-family: var(--sans);
+  font-size: 13px;
+  color: #fff;
+  background: var(--coral);
+  border: 1px solid var(--coral);
+  border-radius: 4px;
+  padding: 8px 14px;
+  cursor: pointer;
+}
+.meeting-detail__lead-prep-generate:hover { background: var(--coral-hover, #5147e5); }
+.meeting-detail__lead-prep-generate:disabled {
+  background: var(--ink-muted);
+  border-color: var(--ink-muted);
+  cursor: not-allowed;
+}
+.meeting-detail__lead-prep-error {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-soft);
+  background: var(--cream);
+  border: 1px solid var(--clay-line);
+  border-radius: 4px;
+  padding: 8px 12px;
+}
+.meeting-detail__lead-prep-provenance {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-muted);
+  font-style: italic;
+}
+.meeting-detail__lead-prep-list {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.meeting-detail__lead-prep-category {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.meeting-detail__lead-prep-category-label {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+.meeting-detail__lead-prep-card {
+  padding: 12px 14px;
+  background: var(--cream);
+  border: 1px solid var(--clay-line);
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.meeting-detail__lead-prep-claim {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ink);
+  line-height: 1.55;
+}
+.meeting-detail__lead-prep-evidence {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.meeting-detail__lead-prep-evidence-item {
+  font-size: 12px;
+  color: var(--ink-soft);
+  line-height: 1.5;
+}
+.meeting-detail__lead-prep-evidence-ts {
+  font-family: var(--mono);
+  color: var(--ink-muted);
+}
+.meeting-detail__lead-prep-evidence-quote {
+  font-style: italic;
+}
+.meeting-detail__lead-prep-use {
+  align-self: flex-end;
+  font-family: var(--sans);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--ink-soft);
+  background: transparent;
+  border: 1px solid var(--clay-line);
+  border-radius: 4px;
+  padding: 2px 10px;
+  cursor: pointer;
+}
+.meeting-detail__lead-prep-use:hover { background: var(--cream-soft); }
+.meeting-detail__lead-prep-empty {
+  margin: 0;
+  font-size: 13px;
+  font-style: italic;
+  color: var(--ink-muted);
+}
+.meeting-detail__lead-prep-nudge {
+  margin: 0;
+  font-size: 12px;
+  font-style: italic;
+  color: var(--ink-muted);
+}

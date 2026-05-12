@@ -462,6 +462,47 @@
         Review and rewrite in your own words before saving.
       </p>
     </section>
+    <!-- M3.4.1 Stage 4 — lead-prep section. Hidden until BOTH
+         posture gates clear (Fireflies + LLM) AND the meeting
+         is available. Lead-triggered ONLY: clicking the
+         "Generate lead prep" button is the audit + LLM-call
+         trigger. There is NO auto-generation path. The panel
+         renders exactly the six locked labels (M3.4.1 §5d.i,
+         binding): client signals, wins to reinforce, follow-up
+         questions, possible friction, unanswered items, next
+         1:1 prompts. NO sentiment / score / risk / ranking /
+         performance / evaluation / negatives fields under any
+         name — banned by M3.4.1 §5d.ii, enforced by the
+         service-side validator AND the static-file tripwire. -->
+    <section class="meeting-detail__lead-prep"
+             id="meeting-detail-lead-prep-section"
+             hidden
+             aria-labelledby="meeting-detail-lead-prep-heading">
+      <header class="meeting-detail__lead-prep-header">
+        <h2 class="meeting-detail__section-heading" id="meeting-detail-lead-prep-heading">Lead prep</h2>
+        <span class="meeting-detail__lead-prep-pill"
+              title="Drafted by the configured LLM vendor from the meeting transcript. Encrypted at rest with a 7-day window. Review before reuse — this is not an HR record.">
+          AI-drafted · 7-day window
+        </span>
+      </header>
+      <p class="meeting-detail__lead-prep-copy" id="meeting-detail-lead-prep-copy">
+        Click "Generate lead prep" to draft a coaching prep from this meeting's
+        transcript. The draft is encrypted and kept for 7 days; nothing is shared
+        outside this dashboard. Each generation is recorded in the audit log.
+      </p>
+      <div class="meeting-detail__lead-prep-actions">
+        <button type="button"
+                class="meeting-detail__lead-prep-generate"
+                id="meeting-detail-lead-prep-generate">Generate lead prep</button>
+      </div>
+      <p class="meeting-detail__lead-prep-error" id="meeting-detail-lead-prep-error" hidden></p>
+      <p class="meeting-detail__lead-prep-provenance" id="meeting-detail-lead-prep-provenance" hidden></p>
+      <div class="meeting-detail__lead-prep-list" id="meeting-detail-lead-prep-list" hidden></div>
+      <p class="meeting-detail__lead-prep-nudge" id="meeting-detail-lead-prep-nudge" hidden>
+        Selecting "Use in note" stages up to 200 characters into the contractor profile composer.
+        Review and rewrite in your own words before saving.
+      </p>
+    </section>
     <!-- Gate-status footer — load-bearing "this surface is honest
          about what it isn't" element. Stage 2/3/4 will replace this
          with the live panels as their posture gates clear. -->

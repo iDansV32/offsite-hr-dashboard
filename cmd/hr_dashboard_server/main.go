@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"offsite.com/hr-dashboard/internal/api"
+	"offsite.com/hr-dashboard/internal/llm"
 	"offsite.com/hr-dashboard/internal/meetings"
 	"offsite.com/hr-dashboard/internal/pulse"
 )
@@ -121,6 +122,45 @@ func run() error {
 		}
 	} else {
 		slog.Info("fireflies: NOT wired (HR_FIREFLIES_API_KEY is empty)")
+	}
+
+	// M3.4.1 Stage 4 — wire the Moonshot/Kimi LLM client when
+	// configured. Without KIMI_API_KEY the lead-prep endpoints
+	// refuse (uniform 404). The LLM posture gate (M3.0a) is a
+	// separate runtime check; even with the client wired, the
+	// endpoints refuse when the posture isn't configured via
+	// M3_POSTURE_LLM_PATH/MODEL_ID.
+	//
+	// Provider/modelID identity:
+	//   provider = "moonshot" (hardcoded — the KIMI_* env names
+	//             encode the vendor choice)
+	//   modelID  = KIMI_MODEL (must match the posture file's
+	//             model_id field and M3_POSTURE_LLM_MODEL_ID)
+	// Init-time validation: NewMoonshotClient requires KIMI_API_KEY
+	// + KIMI_API_BASE; init failure logs but doesn't fail the
+	// boot (the deploy may be running with only Fireflies, Stage
+	// 1-3 surfaces operate fine without the LLM).
+	if kKey := os.Getenv("KIMI_API_KEY"); kKey != "" {
+		kBase := os.Getenv("KIMI_API_BASE")
+		kModel := os.Getenv("KIMI_MODEL")
+		var kTimeout int
+		if v := os.Getenv("KIMI_TIMEOUT_S"); v != "" {
+			if t, err := time.ParseDuration(v + "s"); err == nil {
+				kTimeout = int(t.Seconds())
+			}
+		}
+		llmClient, err := llm.NewMoonshotClient(kKey, kBase, kTimeout)
+		switch {
+		case err != nil:
+			slog.Error("llm: moonshot client init failed", "err", err)
+		case kModel == "":
+			slog.Error("llm: KIMI_MODEL is required when KIMI_API_KEY is set")
+		default:
+			server = server.WithLLM(llmClient, "moonshot", kModel)
+			slog.Info("llm: moonshot client wired", "model", kModel)
+		}
+	} else {
+		slog.Info("llm: NOT wired (KIMI_API_KEY is empty)")
 	}
 
 	httpServer := &http.Server{

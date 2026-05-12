@@ -1005,3 +1005,344 @@ func TestMeetings_Summary_UnauthenticatedDenied(t *testing.T) {
 		t.Errorf("unauthenticated: status %d, want 401", resp.StatusCode)
 	}
 }
+
+// ---- M3.4.1 Stage 4 lead-prep endpoints ----
+//
+// Both endpoints share the same four-gate stack:
+//   1. Posture gate — Fireflies AND LLM postures both configured
+//   2. Client wiring — firefliesClient AND llmClient both non-nil
+//   3. Route-level scope — cid == meeting.subject_person_id
+//   4. Service-level RLS + availability + (POST: validation)
+//
+// The tripwires below assert each refusal class returns the
+// uniform 404 shape with no oracle leak. Success-path semantics
+// are tested in internal/meetings/lead_prep_test.go against the
+// real service.
+
+// leadPrepGateEnv sets both posture gates to "configured" via
+// the multi-posture env shape. Mirrors the production deploy's
+// M3_REQUIRED_POSTURES=fireflies,llm config; restored by t.Cleanup
+// (t.Setenv) so other tests in the same package run aren't
+// affected.
+func leadPrepGateEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("M3_AI_ENABLED", "true")
+	t.Setenv("M3_REQUIRED_POSTURES", "fireflies,llm")
+	t.Setenv("M3_POSTURE_FIREFLIES_PATH", "providers/fireflies/posture.md")
+	t.Setenv("M3_POSTURE_FIREFLIES_MODEL_ID", "fireflies-transcript-api")
+	t.Setenv("M3_POSTURE_LLM_PATH", "providers/moonshot/posture.md")
+	t.Setenv("M3_POSTURE_LLM_MODEL_ID", "kimi-k2.5")
+}
+
+// TestMeetings_LeadPrep_RefusedWithoutAnyPosture: neither posture
+// configured → uniform 404 for both POST and GET. Mirror of the
+// Stage 2/3 posture tests; this one asserts the BOTH-postures
+// requirement is at least as strict as the single-posture
+// Fireflies one.
+func TestMeetings_LeadPrep_RefusedWithoutAnyPosture(t *testing.T) {
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	for _, m := range []string{"GET", "POST"} {
+		url := fmt.Sprintf("/api/contractors/%s/meetings/%s/lead-prep",
+			mf.contractorA, mf.matchedID)
+		resp := rawRequest(t, srv, m, url, mf.lead1, nil)
+		_ = resp.Body.Close()
+		if resp.StatusCode != 404 {
+			t.Errorf("%s no-postures: status %d, want 404", m, resp.StatusCode)
+		}
+	}
+}
+
+// TestMeetings_LeadPrep_RefusedWithOnlyFirefliesPosture: Fireflies
+// posture configured but NOT the LLM one → uniform 404. This
+// asserts the BOTH-postures contract: a partial deploy must not
+// surface the lead-prep panel.
+func TestMeetings_LeadPrep_RefusedWithOnlyFirefliesPosture(t *testing.T) {
+	t.Setenv("M3_AI_ENABLED", "true")
+	t.Setenv("M3_REQUIRED_POSTURES", "fireflies,llm")
+	t.Setenv("M3_POSTURE_FIREFLIES_PATH", "providers/fireflies/posture.md")
+	t.Setenv("M3_POSTURE_FIREFLIES_MODEL_ID", "fireflies-transcript-api")
+	// Note: LLM posture env deliberately omitted.
+
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	for _, m := range []string{"GET", "POST"} {
+		url := fmt.Sprintf("/api/contractors/%s/meetings/%s/lead-prep",
+			mf.contractorA, mf.matchedID)
+		resp := rawRequest(t, srv, m, url, mf.lead1, nil)
+		_ = resp.Body.Close()
+		if resp.StatusCode != 404 {
+			t.Errorf("%s only-fireflies: status %d, want 404", m, resp.StatusCode)
+		}
+	}
+}
+
+// TestMeetings_LeadPrep_RefusedWithOnlyLLMPosture: LLM posture
+// configured but NOT the Fireflies one → uniform 404. The
+// inverse of the previous test; the BOTH-postures contract is
+// symmetric.
+func TestMeetings_LeadPrep_RefusedWithOnlyLLMPosture(t *testing.T) {
+	t.Setenv("M3_AI_ENABLED", "true")
+	t.Setenv("M3_REQUIRED_POSTURES", "fireflies,llm")
+	t.Setenv("M3_POSTURE_LLM_PATH", "providers/moonshot/posture.md")
+	t.Setenv("M3_POSTURE_LLM_MODEL_ID", "kimi-k2.5")
+	// Note: Fireflies posture env deliberately omitted.
+
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	for _, m := range []string{"GET", "POST"} {
+		url := fmt.Sprintf("/api/contractors/%s/meetings/%s/lead-prep",
+			mf.contractorA, mf.matchedID)
+		resp := rawRequest(t, srv, m, url, mf.lead1, nil)
+		_ = resp.Body.Close()
+		if resp.StatusCode != 404 {
+			t.Errorf("%s only-llm: status %d, want 404", m, resp.StatusCode)
+		}
+	}
+}
+
+// TestMeetings_LeadPrep_RefusedWhenClientsNotWired: both postures
+// configured BUT neither client wired (newTestServer doesn't call
+// WithFirefliesClient or WithLLM) → uniform 404. Fail-closed
+// misconfigured-deploy guard.
+func TestMeetings_LeadPrep_RefusedWhenClientsNotWired(t *testing.T) {
+	leadPrepGateEnv(t)
+
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	for _, m := range []string{"GET", "POST"} {
+		url := fmt.Sprintf("/api/contractors/%s/meetings/%s/lead-prep",
+			mf.contractorA, mf.matchedID)
+		resp := rawRequest(t, srv, m, url, mf.lead1, nil)
+		_ = resp.Body.Close()
+		if resp.StatusCode != 404 {
+			t.Errorf("%s no clients: status %d, want 404", m, resp.StatusCode)
+		}
+	}
+}
+
+// TestMeetings_LeadPrep_RouteAssertionEnforced: posture configured,
+// clients hypothetically wired, but the URL's cid doesn't match
+// the meeting's subject. Refusal happens BEFORE any LLM call —
+// uniform 404. Mirrors the Stage 2/3 route-assertion tests.
+//
+// We don't need actual clients wired for this test because the
+// route check fires regardless (handler order: gates 1+2 first,
+// then ReadMeeting + cid check, then service call). With no
+// clients wired, gate 2 catches it first AT 404 — same status,
+// but ordering-wise we want to assert the route check is wired.
+// To exercise the route check specifically, we'd need clients;
+// since clients-not-wired returns the same 404, we accept this
+// test asserts BOTH the route-mismatch refusal AND the no-client
+// refusal collapse to the same shape.
+func TestMeetings_LeadPrep_RouteAssertionEnforced(t *testing.T) {
+	leadPrepGateEnv(t)
+
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	for _, m := range []string{"GET", "POST"} {
+		// URL uses contractorB; meeting matched to contractorA.
+		url := fmt.Sprintf("/api/contractors/%s/meetings/%s/lead-prep",
+			mf.contractorB, mf.matchedID)
+		resp := rawRequest(t, srv, m, url, mf.lead1, nil)
+		_ = resp.Body.Close()
+		if resp.StatusCode != 404 {
+			t.Errorf("%s cid/mid mismatch: status %d, want 404", m, resp.StatusCode)
+		}
+	}
+}
+
+// TestMeetings_LeadPrep_UnauthenticatedDenied: outside the auth
+// chain → 401 (not 404). The auth middleware fires before the
+// gate, so unauthenticated requests get the canonical
+// unauthenticated response shape.
+func TestMeetings_LeadPrep_UnauthenticatedDenied(t *testing.T) {
+	srv, _ := newTestServer(t)
+	for _, m := range []string{"GET", "POST"} {
+		resp := rawRequest(t, srv, m,
+			"/api/contractors/"+uuid.New().String()+"/meetings/"+uuid.New().String()+"/lead-prep",
+			uuid.Nil, nil)
+		_ = resp.Body.Close()
+		if resp.StatusCode != 401 {
+			t.Errorf("%s unauthenticated: status %d, want 401", m, resp.StatusCode)
+		}
+	}
+}
+
+// TestMeetings_LeadPrep_StaticFiles_LockedLabels asserts the
+// LEAD_PREP_LOCKED_LABELS constant in app.js carries EXACTLY the
+// six service-layer labels in EXACTLY the expected order. Any
+// drift (a renamed label, a sneaky 7th category, a reorder)
+// fails this tripwire.
+//
+// The constant is the single source of truth on the client; if
+// it drifts from the service-side LeadPrepLockedLabels, the UI
+// renders a category the service doesn't validate. M3.4.1 §5d.i
+// binding.
+func TestMeetings_LeadPrep_StaticFiles_LockedLabels(t *testing.T) {
+	app, err := os.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatalf("read app.js: %v", err)
+	}
+	body := string(app)
+
+	// Each expected (field, label) pair, in order. Matches the
+	// LEAD_PREP_LOCKED_LABELS constant + meetings.LeadPrepLockedLabels.
+	wantPairs := []struct{ field, label string }{
+		{"clientSignals", "Client signals"},
+		{"winsToReinforce", "Wins to reinforce"},
+		{"followUpQuestions", "Follow-up questions"},
+		{"possibleFriction", "Possible friction"},
+		{"unansweredItems", "Unanswered items"},
+		{"next11Prompts", "Next 1:1 prompts"},
+	}
+	for _, p := range wantPairs {
+		needle := "field: '" + p.field + "'"
+		if !strings.Contains(body, needle) {
+			t.Errorf("app.js missing locked-label field %q (expected display label %q)", p.field, p.label)
+		}
+		labelNeedle := "label: '" + p.label + "'"
+		if !strings.Contains(body, labelNeedle) {
+			t.Errorf("app.js missing locked-label display %q", p.label)
+		}
+	}
+
+	// Order check: each field must appear after the previous in
+	// the source — guards against a reorder that leaves all six
+	// present but in the wrong sequence.
+	lastIdx := -1
+	for _, p := range wantPairs {
+		idx := strings.Index(body, "field: '"+p.field+"'")
+		if idx < 0 {
+			continue // already reported above
+		}
+		if idx < lastIdx {
+			t.Errorf("app.js LEAD_PREP_LOCKED_LABELS out of order: %q appears before a prior expected field", p.field)
+		}
+		lastIdx = idx
+	}
+}
+
+// TestMeetings_LeadPrep_StaticFiles_NoBannedVocabInUI scans the
+// USER-VISIBLE text of the lead-prep panel for the banned
+// vocabulary (sentiment / score / risk / ranking / performance /
+// evaluation / negatives). HTML comments and JS comments are
+// stripped first because the design intentionally documents the
+// banned list in those comments (so a future contributor can
+// see the contract).
+//
+// This catches accidental drift: someone adding a "Risk score:"
+// header, a "performance ranking" aria-label, a "sentiment" pill
+// — anywhere the lead can actually see it.
+//
+// Surface scanned:
+//   * The lead-prep section in index.html (between the section's
+//     opening tag and its closing </section>), with HTML
+//     comments stripped.
+//   * The LEAD_PREP_LOCKED_LABELS + nearby render code in
+//     app.js (functions named *LeadPrep*), with single-line
+//     comments stripped.
+func TestMeetings_LeadPrep_StaticFiles_NoBannedVocabInUI(t *testing.T) {
+	html, err := os.ReadFile("web/index.html")
+	if err != nil {
+		t.Fatalf("read index.html: %v", err)
+	}
+	app, err := os.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatalf("read app.js: %v", err)
+	}
+
+	// Extract just the lead-prep section from index.html.
+	startIdx := strings.Index(string(html),
+		`<section class="meeting-detail__lead-prep"`)
+	if startIdx < 0 {
+		t.Fatal("could not find lead-prep section in index.html — was the marker class renamed?")
+	}
+	// Closing </section> of THIS block is the first one after
+	// startIdx — the section has no nested sections.
+	rest := string(html)[startIdx:]
+	closeIdx := strings.Index(rest, "</section>")
+	if closeIdx < 0 {
+		t.Fatal("could not find closing </section> for lead-prep block")
+	}
+	leadPrepHTML := rest[:closeIdx]
+	leadPrepHTML = stripHTMLComments(leadPrepHTML)
+
+	// Extract the JS portion: from LEAD_PREP_LOCKED_LABELS through
+	// the end of the expiresInDaysText function (the last lead-
+	// prep helper before init()).
+	jsStart := strings.Index(string(app), "LEAD_PREP_LOCKED_LABELS")
+	if jsStart < 0 {
+		t.Fatal("could not find LEAD_PREP_LOCKED_LABELS in app.js")
+	}
+	jsEnd := strings.Index(string(app)[jsStart:], "async function init()")
+	if jsEnd < 0 {
+		t.Fatal("could not find boundary marker 'async function init()' in app.js")
+	}
+	leadPrepJS := string(app)[jsStart : jsStart+jsEnd]
+	leadPrepJS = stripLineComments(leadPrepJS)
+
+	banned := []string{
+		"sentiment", "Sentiment",
+		"score", "Score",
+		"risk", "Risk",
+		"ranking", "Ranking",
+		"performance", "Performance",
+		"evaluation", "Evaluation",
+		"negatives", "Negatives",
+	}
+	for _, b := range banned {
+		if strings.Contains(leadPrepHTML, b) {
+			t.Errorf("index.html lead-prep section contains banned token %q (M3.4.1 §5d.ii)", b)
+		}
+		if strings.Contains(leadPrepJS, b) {
+			t.Errorf("app.js lead-prep code contains banned token %q (M3.4.1 §5d.ii)", b)
+		}
+	}
+}
+
+// stripHTMLComments removes <!-- ... --> blocks. Naïve scan —
+// fine for our static files which don't embed `-->` in CDATA.
+func stripHTMLComments(s string) string {
+	var b strings.Builder
+	i := 0
+	for i < len(s) {
+		j := strings.Index(s[i:], "<!--")
+		if j < 0 {
+			b.WriteString(s[i:])
+			break
+		}
+		b.WriteString(s[i : i+j])
+		k := strings.Index(s[i+j:], "-->")
+		if k < 0 {
+			// Unterminated comment — give up cleanly.
+			break
+		}
+		i = i + j + k + len("-->")
+	}
+	return b.String()
+}
+
+// stripLineComments removes `//`-prefixed JavaScript comments,
+// stopping at the next newline. Doesn't strip /* */ blocks (we
+// don't use them in app.js); doesn't try to be language-aware
+// about strings containing `//`. Good enough for the tripwire:
+// the banned-vocab tokens live in identifiers / string literals,
+// not in URLs or paths within string literals.
+func stripLineComments(s string) string {
+	var b strings.Builder
+	for _, line := range strings.Split(s, "\n") {
+		if idx := strings.Index(line, "//"); idx >= 0 {
+			b.WriteString(line[:idx])
+		} else {
+			b.WriteString(line)
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}

@@ -371,6 +371,266 @@ func (s *Server) handleContractorMeetingSummary(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, out)
 }
 
+// handleContractorMeetingLeadPrepGenerate is the M3.4.1 Stage 4
+// generate endpoint. URL shape:
+//
+//	POST /api/contractors/{cid}/meetings/{mid}/lead-prep
+//
+// Four gates stack:
+//
+//   1. Posture gates (runtime, BOTH required): Fireflies AND LLM
+//      postures must both report configured. Refusal is uniform
+//      404. The lead UI hides the panel under the same condition
+//      so a refusal from the API is itself a misconfigured-deploy
+//      signal rather than a user-facing affordance.
+//   2. Client wiring (BOTH required): firefliesClient + llmClient
+//      both non-nil. A deploy that signed the postures but didn't
+//      wire the vendor secrets is misconfigured; we 404 rather
+//      than 500 so the surface stays uniform.
+//   3. Route-level scope assertion (M3.4.1 §6a): meeting.
+//      subject_person_id == {cid}. Mismatch → 404 before any
+//      LLM call.
+//   4. Service-level gates (inside meetings.GenerateLeadPrep):
+//      RLS visibility under meeting_view + availability=available
+//      + transcript-fetch success + LLM response validation.
+//
+// On success: persists the encrypted artifact with a 7-day TTL,
+// writes an audit.write_attempts row, and returns the same JSON
+// shape a subsequent GET would return (the UI renders directly
+// without a round-trip).
+//
+// On any deny: uniform 404. Generation/validation failures inside
+// the service write a 'create_failed' audit row; the API maps the
+// sentinel to 422 with a "Couldn't generate lead prep right now"
+// message so the UI can render a retryable-error state.
+//
+// Lead-triggered ONLY: there is no auto-generate path. The button
+// on the UI is the audit trigger. Re-clicks generate new rows;
+// the latest non-expired one wins the read path.
+//
+// Single-flight is NOT enforced server-side in v1 — a lead who
+// double-clicks gets two rows. Both audit. Subsequent reads
+// return the latest. M3.4.6 may add a single-flight guard if
+// the audit-noise turns into a real issue.
+//
+// Forbidden vocabulary in the response: same shape as the summary
+// endpoint. The meetingLeadPrepResponse type's static JSON keys
+// are the six locked labels; the service-side validator rejects
+// any banned vocabulary in claim/quote text before the row lands.
+// A dedicated tripwire test scans the response for sentiment /
+// score / risk / ranking / performance tokens.
+func (s *Server) handleContractorMeetingLeadPrepGenerate(w http.ResponseWriter, r *http.Request) {
+	// Gates 1 + 2: both postures + both clients required.
+	gs := gateStatus()
+	if !gs.FirefliesPostureSigned || !gs.LLMPostureSigned {
+		writeNotFound(w)
+		return
+	}
+	if s.firefliesClient == nil || s.llmClient == nil {
+		writeNotFound(w)
+		return
+	}
+
+	actor, _ := actorFromContext(r.Context())
+	contractorID, err := uuid.Parse(r.PathValue("cid"))
+	if err != nil {
+		writeNotFound(w)
+		return
+	}
+	meetingID, err := uuid.Parse(r.PathValue("mid"))
+	if err != nil {
+		writeNotFound(w)
+		return
+	}
+
+	// Gate 3: route-level scope assertion via the existing audited
+	// ReadMeeting path. One read-pair audit row lands; this is the
+	// same shape the Stage 2/3 generate-side endpoints follow.
+	res, err := meetings.ReadMeeting(r.Context(), s.pool, actor.PersonID, meetingID, uuid.New())
+	if err != nil {
+		if errors.Is(err, meetings.ErrUniformNotFound) {
+			writeNotFound(w)
+			return
+		}
+		writeServerError(w, err)
+		return
+	}
+	if res.Detail.SubjectPersonID != contractorID {
+		writeNotFound(w)
+		return
+	}
+
+	// Gate 4 inside meetings.GenerateLeadPrep. Fresh request_id so
+	// the generate-side audit row correlates with this specific
+	// POST (not the ReadMeeting audit pair above).
+	out, err := meetings.GenerateLeadPrep(r.Context(), s.pool, meetings.GenerateLeadPrepInput{
+		ActorID:         actor.PersonID,
+		MeetingID:       meetingID,
+		RequestID:       uuid.New(),
+		EncryptionKey:   s.encryptionKey,
+		Provider:        s.llmProvider,
+		ModelID:         s.llmModelID,
+		LLMClient:       s.llmClient,
+		FirefliesClient: s.firefliesClient,
+	})
+	if err != nil {
+		if errors.Is(err, meetings.ErrUniformNotFound) {
+			writeNotFound(w)
+			return
+		}
+		// Validation / LLM / transcript failure. The service has
+		// already written a 'create_failed' audit row; we surface
+		// 422 to the UI so it can render a retryable state with a
+		// neutral copy. The lead's request triggered the work; an
+		// error here is not a deny, it's a transient failure.
+		writeJSON(w, http.StatusUnprocessableEntity, APIError{
+			Code:    "lead_prep_generation_failed",
+			Message: "Couldn't generate lead prep right now. The attempt was recorded.",
+		})
+		return
+	}
+
+	resp := buildLeadPrepResponse(out.ReviewID, out.Metadata, out.Review)
+
+	// Cache-Control: no-store extends the "encrypted-at-rest with
+	// 7-day TTL" contract to the client side — the browser must
+	// not cache the response. The body IS persisted server-side
+	// (unlike transcript/summary), but the cache header is still
+	// no-store because the canonical read path (GET) re-issues an
+	// audit pair. Caching the POST response would let a tab back-
+	// button bypass the read-audit on the same content.
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// handleContractorMeetingLeadPrepRead is the M3.4.1 Stage 4
+// read endpoint. URL shape:
+//
+//	GET /api/contractors/{cid}/meetings/{mid}/lead-prep
+//
+// Same four-gate stack as the generate endpoint. On allow,
+// returns the latest non-expired non-redacted review for the
+// (lead, meeting) pair via meetings.ReadLatestLeadPrep — which
+// writes one audit.read_authorization_decision +
+// audit.read_delivery_result pair per call (audit.ReadRecord
+// pattern).
+//
+// If no qualifying review exists (none generated yet, OR all
+// generated reviews have expired, OR all redacted), the
+// response is uniform 404. The lead UI maps that to the "no
+// prep generated yet — click Generate" button state.
+//
+// Same Cache-Control + forbidden-vocab tripwire shape as the
+// generate handler.
+func (s *Server) handleContractorMeetingLeadPrepRead(w http.ResponseWriter, r *http.Request) {
+	// Gates 1 + 2 — same as generate.
+	gs := gateStatus()
+	if !gs.FirefliesPostureSigned || !gs.LLMPostureSigned {
+		writeNotFound(w)
+		return
+	}
+	if s.firefliesClient == nil || s.llmClient == nil {
+		writeNotFound(w)
+		return
+	}
+
+	actor, _ := actorFromContext(r.Context())
+	contractorID, err := uuid.Parse(r.PathValue("cid"))
+	if err != nil {
+		writeNotFound(w)
+		return
+	}
+	meetingID, err := uuid.Parse(r.PathValue("mid"))
+	if err != nil {
+		writeNotFound(w)
+		return
+	}
+
+	// Gate 3: route-level scope assertion. Same shape as generate
+	// — one ReadMeeting audit pair lands here even on the read
+	// path. Acceptable: the audit trail captures the lead's
+	// intent to read the lead-prep surface for this contractor.
+	res, err := meetings.ReadMeeting(r.Context(), s.pool, actor.PersonID, meetingID, uuid.New())
+	if err != nil {
+		if errors.Is(err, meetings.ErrUniformNotFound) {
+			writeNotFound(w)
+			return
+		}
+		writeServerError(w, err)
+		return
+	}
+	if res.Detail.SubjectPersonID != contractorID {
+		writeNotFound(w)
+		return
+	}
+
+	// Gate 4 inside ReadLatestLeadPrep. Fresh request_id so the
+	// audit ReadRecord pair correlates with this specific GET.
+	out, err := meetings.ReadLatestLeadPrep(r.Context(), s.pool, meetings.ReadLatestLeadPrepInput{
+		ActorID:       actor.PersonID,
+		MeetingID:     meetingID,
+		RequestID:     uuid.New(),
+		EncryptionKey: s.encryptionKey,
+	})
+	if err != nil {
+		if errors.Is(err, meetings.ErrLeadPrepNotFound) ||
+			errors.Is(err, meetings.ErrUniformNotFound) {
+			writeNotFound(w)
+			return
+		}
+		writeServerError(w, err)
+		return
+	}
+
+	resp := buildLeadPrepResponse(out.Metadata.ID, out.Metadata, out.Review)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// buildLeadPrepResponse projects the service-layer struct into
+// the API JSON shape. Shared between generate + read so both
+// endpoints return identical structures. The mapping is
+// mechanical (one-to-one between LeadPrepReview's six fields
+// and the response's six locked-label arrays); the only
+// derived work is timestamp formatting + per-item evidence
+// fan-out.
+func buildLeadPrepResponse(id uuid.UUID, md meetings.LeadPrepMetadata, review meetings.LeadPrepReview) meetingLeadPrepResponse {
+	return meetingLeadPrepResponse{
+		ID:                id.String(),
+		MeetingID:         md.MeetingID.String(),
+		GeneratedAt:       formatTime(md.GeneratedAt),
+		ExpiresAt:         formatTime(md.ExpiresAt),
+		Provider:          md.Provider,
+		ModelID:           md.ModelID,
+		ClientSignals:     mapLeadPrepItems(review.ClientSignals),
+		WinsToReinforce:   mapLeadPrepItems(review.WinsToReinforce),
+		FollowUpQuestions: mapLeadPrepItems(review.FollowUpQuestions),
+		PossibleFriction:  mapLeadPrepItems(review.PossibleFriction),
+		UnansweredItems:   mapLeadPrepItems(review.UnansweredItems),
+		Next11Prompts:     mapLeadPrepItems(review.Next11Prompts),
+	}
+}
+
+func mapLeadPrepItems(items []meetings.LeadPrepItem) []meetingLeadPrepItem {
+	out := make([]meetingLeadPrepItem, 0, len(items))
+	for _, it := range items {
+		ev := make([]meetingLeadPrepEvidence, 0, len(it.Evidence))
+		for _, e := range it.Evidence {
+			ev = append(ev, meetingLeadPrepEvidence{
+				StartTimeSec: e.StartTimeSec,
+				Quote:        e.Quote,
+			})
+		}
+		out = append(out, meetingLeadPrepItem{
+			Claim:    it.Claim,
+			Evidence: ev,
+		})
+	}
+	return out
+}
+
 // handleMeetingsSyncStatus answers the M3.5 sync-status surface for
 // the Meeting intelligence section header. Lead-scoped via RLS —
 // no contractor id in the path because the indicator describes
