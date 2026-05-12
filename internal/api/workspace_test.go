@@ -869,3 +869,106 @@ func TestMeetingDetailPage_NoFutureSliceCopy(t *testing.T) {
 		}
 	}
 }
+
+// TestMeetingDetailPage_LeadPrepEmptyStates (M3.4.1 follow-up
+// tripwire): asserts the two distinct empty-state branches —
+// thin transcript vs valid-but-empty artifact — are present in
+// the served HTML + the JS-side classification constant + the
+// JS code paths that consume them. Also forbids the legacy
+// ambiguous copy "The lead prep returned no items for this
+// meeting." that the renamed states replaced.
+//
+// Why this matters: the smoke test surfaced two real failure
+// modes that the prior single-message empty path collapsed into
+// "model returned nothing." Distinguishing them is the
+// difference between "you can't generate from this meeting" and
+// "the row is on disk; retrying is free for 7 days."
+func TestMeetingDetailPage_LeadPrepEmptyStates(t *testing.T) {
+	html := fetchEmbed(t, "/")
+	js := fetchEmbed(t, "/app.js")
+
+	// HTML DOM hooks for the three new paragraphs. wireLeadPrepPanel
+	// shows / hides these per-render; their existence in the
+	// static markup is the load-bearing contract.
+	for _, m := range []string{
+		`id="meeting-detail-lead-prep-progress-hint"`,
+		`id="meeting-detail-lead-prep-empty-thin"`,
+		`id="meeting-detail-lead-prep-empty-valid"`,
+	} {
+		if !strings.Contains(html, m) {
+			t.Errorf("M3.4.1 follow-up: missing DOM hook %q in /index.html", m)
+		}
+	}
+
+	// JS-side constant + the user-visible copy fragments. The
+	// constant is the single source of truth for the thin-floor;
+	// the copy fragments are the user-facing surface.
+	for _, m := range []string{
+		`const LEAD_PREP_THIN_SENTENCE_FLOOR = 20`,
+		`Not enough transcript to anchor a prep.`,
+		`No items surfaced from this meeting.`,
+		`The empty draft is kept for 7 days`,
+	} {
+		if !strings.Contains(js+html, m) {
+			t.Errorf("M3.4.1 follow-up: missing required string %q in /app.js or /index.html", m)
+		}
+	}
+
+	// The legacy ambiguous empty copy must be gone. Two empty
+	// states REPLACE the old single line — finding the old line
+	// means the new branches got short-circuited or the old code
+	// snuck back in via a merge.
+	for _, forbidden := range []string{
+		`The lead prep returned no items for this meeting.`,
+	} {
+		for _, path := range []string{"/", "/app.js"} {
+			body := fetchEmbed(t, path)
+			if strings.Contains(body, forbidden) {
+				t.Errorf("M3.4.1 follow-up: %s still contains legacy empty-state copy %q — the new thin/valid branches should be in place instead",
+					path, forbidden)
+			}
+		}
+	}
+}
+
+// TestMeetingDetailPage_LeadPrepProgressTimer (M3.4.1 follow-up
+// tripwire): asserts the long-generation progress affordances
+// are wired in the served JS — the elapsed-time button text, the
+// 30s / 90s / 240s hint thresholds, and the interval cleanup on
+// both completion AND page unload.
+//
+// The interval-cleanup checks are the load-bearing part. A
+// regression that forgets `clearInterval` would leak a 1Hz
+// timer against a detached DOM every time a lead navigates away
+// during generation. The pagehide listener guarantees cleanup
+// even on tab close / bfcache suspend.
+func TestMeetingDetailPage_LeadPrepProgressTimer(t *testing.T) {
+	js := fetchEmbed(t, "/app.js")
+
+	for _, m := range []string{
+		// Button text shape — elapsed timer with m:ss formatting.
+		`'Generating lead prep… 0:00'`,
+		`'Generating lead prep… '`,
+		// The three progress-hint copy constants.
+		`Still working. Lead prep can take 1–3 minutes for longer transcripts.`,
+		`Still working. You can leave this page and come back; the draft will appear here if generation completes.`,
+		`Still working. If you refresh later, any completed draft will load from the saved review.`,
+		// 1Hz interval + the cleanup contract. Both clearInterval
+		// AND the pagehide listener+removal must be present so the
+		// timer can't leak on success, failure, OR tab close.
+		`setInterval(tick, 1000)`,
+		`clearInterval(handle.intervalId)`,
+		`window.addEventListener('pagehide', cleanup)`,
+		`window.removeEventListener('pagehide', handle.cleanup)`,
+		// Generation control: start + stop helpers must both
+		// exist; the start helper returns the handle the stop
+		// helper consumes in the finally block.
+		`function startLeadPrepProgress(`,
+		`function stopLeadPrepProgress(`,
+		`stopLeadPrepProgress(clock)`,
+	} {
+		if !strings.Contains(js, m) {
+			t.Errorf("M3.4.1 follow-up: /app.js missing required progress-timer marker %q", m)
+		}
+	}
+}

@@ -1979,6 +1979,52 @@ input:disabled, textarea:disabled, select:disabled, button:disabled {
   font-style: italic;
   color: var(--ink-muted);
 }
+/* M3.4.1 follow-up: two distinct empty states sharing the same
+ * "honest placeholder" visual treatment. Tabular numerals so the
+ * inline transcript-sentence count doesn't reflow as digits
+ * change (mostly a cosmetic detail for a count that's static once
+ * rendered, but it keeps the count visually pinned next to the
+ * surrounding text). */
+.meeting-detail__lead-prep-empty-thin,
+.meeting-detail__lead-prep-empty-valid {
+  margin: 0;
+  padding: 10px 12px;
+  background: var(--cream);
+  border: 1px solid var(--clay-line);
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--ink-soft);
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.meeting-detail__lead-prep-empty-secondary {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  font-style: italic;
+  color: var(--ink-muted);
+}
+/* M3.4.1 follow-up: progress hint paragraph below the Generate
+ * button. Hidden until the 30-second threshold; surfaces with a
+ * subtle indigo tint so it reads as informational, not as an
+ * error. */
+.meeting-detail__lead-prep-progress-hint {
+  margin: 0;
+  padding: 8px 12px;
+  background: var(--info-soft);
+  border: 1px solid rgba(0, 163, 255, 0.28);
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--ink-soft);
+  line-height: 1.5;
+}
+/* M3.4.1 follow-up: running-state styling on the Generate button.
+ * Tabular numerals so the "m:ss" elapsed timer doesn't reflow
+ * the button's width as digits change shape. Disabled state
+ * already greys the background via the global :disabled rule. */
+.meeting-detail__lead-prep-generate--running {
+  font-variant-numeric: tabular-nums;
+}
 .meeting-detail__lead-prep-nudge {
   margin: 0;
   font-size: 12px;

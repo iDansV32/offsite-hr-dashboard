@@ -18,6 +18,16 @@
 const ACTOR_STORAGE_KEY = 'hr_dashboard_dev_actor';
 const MEETINGS_PAGE_SIZE = 5;
 
+// M3.4.1 follow-up: minimum transcript-sentence count to attempt
+// evidence-anchored coaching prep. Below this floor the UI shows
+// a dedicated "thin transcript" empty state explaining WHY the
+// model returned nothing — distinguishes signal from noise vs.
+// the valid-but-empty case. UI-only threshold; the service
+// doesn't refuse generation under it (a future hardening slice
+// could surface this in the posture file alongside temperature
+// + max-tokens so vendor swaps adjust declaratively).
+const LEAD_PREP_THIN_SENTENCE_FLOOR = 20;
+
 const authInfo = {
   googleEnabled: false,
   devAuthEnabled: false,
@@ -37,6 +47,13 @@ const state = {
   meetingsVisibleCount: MEETINGS_PAGE_SIZE, // Profile list shows 5, then +5 per click.
   meetingsSyncStatus: null, // M3.5 — { lastSyncedAt, visibleMeetingCount, freshness }
   stagedNotePickup: null,   // M3.4.1 Stage 3 — { text, contractorId } from sessionStorage
+  // M3.4.1 follow-up: transcript-sentence count for the meeting
+  // currently being rendered, set after Stage 3 transcript loads.
+  // null means "unknown" (transcript not yet loaded OR a different
+  // meeting was loaded last) — in that state the lead-prep panel
+  // classifies empty artifacts as "valid empty" rather than
+  // guessing at the thin-transcript path.
+  meetingDetailTranscriptCount: null,
 };
 
 // --- API helpers -----------------------------------------------------
@@ -2007,6 +2024,11 @@ async function renderMeetingDetailView(params) {
   if (!detail) return;
   detail.hidden = false;
 
+  // Reset per-meeting state. Without this, navigating from
+  // meeting-A → meeting-B could let A's transcript count drive
+  // B's lead-prep empty-state classification.
+  state.meetingDetailTranscriptCount = null;
+
   // Back-link points to the contractor profile. The dashboard
   // renders the contractor by default; refining the back URL to
   // pre-select the contractor is a Stage-2-and-later polish.
@@ -2245,6 +2267,10 @@ function wireTranscriptLoad(contractorId, meetingId) {
         `/api/contractors/${encodeURIComponent(contractorId)}/meetings/${encodeURIComponent(meetingId)}/transcript`,
       );
       const sentences = (resp && resp.sentences) || [];
+      // Capture the count so the lead-prep panel can classify a
+      // later empty artifact as "thin transcript" vs "valid
+      // empty" (M3.4.1 follow-up).
+      state.meetingDetailTranscriptCount = sentences.length;
       renderTranscriptSentences(sentences, contractorId);
       loadBtn.hidden = true;
     } catch (err) {
@@ -2512,10 +2538,16 @@ function wireLeadPrepPanel(contractorId, meetingId) {
 
   generateBtn.onclick = async () => {
     generateBtn.disabled = true;
-    generateBtn.textContent = 'Generating lead prep…';
     const errEl = document.getElementById('meeting-detail-lead-prep-error');
     errEl.hidden = true;
     errEl.textContent = '';
+    // Start the elapsed-time clock + progress-hint scheduler.
+    // The clock updates the button label every second so the lead
+    // sees the generation is alive; the hints surface at 30s, 90s,
+    // and 240s with progressively more "you can leave this page"
+    // copy. Both cleared in the finally block so success, failure,
+    // AND beforeunload all land in a clean state.
+    const clock = startLeadPrepProgress(generateBtn);
     try {
       const resp = await api(
         'POST',
@@ -2529,8 +2561,97 @@ function wireLeadPrepPanel(contractorId, meetingId) {
       errEl.hidden = false;
       generateBtn.disabled = false;
       generateBtn.textContent = 'Retry generation';
+    } finally {
+      stopLeadPrepProgress(clock);
     }
   };
+}
+
+// M3.4.1 follow-up: lead-prep generation progress controller.
+// Returns a handle that callers pass back to stopLeadPrepProgress
+// when the request resolves (success or failure). Tracks:
+//
+//   * elapsed seconds since click
+//   * a 1Hz interval that updates the generate-button label to
+//     "Generating lead prep… m:ss" with monospace digit shape
+//   * three progress-hint thresholds (30s / 90s / 240s) that
+//     update the always-rendered progress-hint paragraph below
+//     the button — each threshold's copy describes a
+//     progressively-more-patient expectation, ending with "if
+//     you refresh later, any completed draft will load from the
+//     saved review"
+//   * a pagehide listener so the interval is cleared if the lead
+//     navigates away mid-generation (no console-warning timer leak)
+const LEAD_PREP_PROGRESS_HINT_30S =
+  'Still working. Lead prep can take 1–3 minutes for longer transcripts.';
+const LEAD_PREP_PROGRESS_HINT_90S =
+  'Still working. You can leave this page and come back; the draft will appear here if generation completes.';
+const LEAD_PREP_PROGRESS_HINT_240S =
+  'Still working. If you refresh later, any completed draft will load from the saved review.';
+
+function startLeadPrepProgress(generateBtn) {
+  const hintEl = document.getElementById('meeting-detail-lead-prep-progress-hint');
+  if (hintEl) {
+    hintEl.textContent = '';
+    hintEl.hidden = true;
+  }
+  generateBtn.classList.add('meeting-detail__lead-prep-generate--running');
+  generateBtn.textContent = 'Generating lead prep… 0:00';
+
+  const startedAt = Date.now();
+  const tick = () => {
+    const elapsed = Math.floor((Date.now() - startedAt) / 1000);
+    const m = Math.floor(elapsed / 60);
+    const s = elapsed % 60;
+    const ss = s < 10 ? '0' + s : '' + s;
+    generateBtn.textContent = 'Generating lead prep… ' + m + ':' + ss;
+    if (hintEl) {
+      let copy = '';
+      if (elapsed >= 240) {
+        copy = LEAD_PREP_PROGRESS_HINT_240S;
+      } else if (elapsed >= 90) {
+        copy = LEAD_PREP_PROGRESS_HINT_90S;
+      } else if (elapsed >= 30) {
+        copy = LEAD_PREP_PROGRESS_HINT_30S;
+      }
+      if (copy) {
+        hintEl.textContent = copy;
+        hintEl.hidden = false;
+      }
+    }
+  };
+
+  const intervalId = setInterval(tick, 1000);
+
+  // pagehide is the canonical "tab is going away" event in
+  // modern browsers (fires on close, navigation, AND bfcache
+  // suspend). Pairs with clearInterval so we don't leave the
+  // tick goroutine-equivalent running against a detached DOM.
+  const handle = { intervalId, btn: generateBtn };
+  const cleanup = () => stopLeadPrepProgress(handle);
+  handle.cleanup = cleanup;
+  window.addEventListener('pagehide', cleanup);
+  return handle;
+}
+
+function stopLeadPrepProgress(handle) {
+  if (!handle) return;
+  if (handle.intervalId) {
+    clearInterval(handle.intervalId);
+    handle.intervalId = null;
+  }
+  if (handle.cleanup) {
+    window.removeEventListener('pagehide', handle.cleanup);
+    handle.cleanup = null;
+  }
+  const hintEl = document.getElementById('meeting-detail-lead-prep-progress-hint');
+  if (hintEl) {
+    hintEl.textContent = '';
+    hintEl.hidden = true;
+  }
+  if (handle.btn) {
+    handle.btn.classList.remove('meeting-detail__lead-prep-generate--running');
+  }
 }
 
 async function loadExistingLeadPrep(contractorId, meetingId) {
@@ -2567,8 +2688,17 @@ function renderLeadPrepPanel(review, contractorId) {
   const listEl = document.getElementById('meeting-detail-lead-prep-list');
   const nudgeEl = document.getElementById('meeting-detail-lead-prep-nudge');
   const provEl = document.getElementById('meeting-detail-lead-prep-provenance');
+  const emptyThinEl = document.getElementById('meeting-detail-lead-prep-empty-thin');
+  const emptyValidEl = document.getElementById('meeting-detail-lead-prep-empty-valid');
   if (!listEl) return;
   listEl.innerHTML = '';
+  // Reset both empty states on every render so a re-paint after
+  // retry doesn't leave a stale message visible.
+  if (emptyThinEl) {
+    emptyThinEl.hidden = true;
+    emptyThinEl.textContent = '';
+  }
+  if (emptyValidEl) emptyValidEl.hidden = true;
 
   // Provenance footer: "Generated by <provider> · <model_id> ·
   // expires in N days". M3.4.1 §3 requires this rendered on every
@@ -2633,10 +2763,33 @@ function renderLeadPrepPanel(review, contractorId) {
   }
 
   if (totalRendered === 0) {
-    const empty = document.createElement('p');
-    empty.className = 'meeting-detail__lead-prep-empty';
-    empty.textContent = 'The lead prep returned no items for this meeting.';
-    listEl.appendChild(empty);
+    // Two empty-state branches (M3.4.1 follow-up):
+    //   * thin transcript — only when we KNOW the count and it's
+    //     below the floor. Explains the model returned nothing
+    //     because there wasn't enough transcript to anchor claims.
+    //   * valid empty — model returned a well-formed artifact with
+    //     six empty arrays. The row is persisted with the 7-day
+    //     TTL so retrying in-window doesn't re-spend the LLM call.
+    // If the transcript count is unknown (transcript panel not
+    // yet loaded for this meeting), fall back to the valid-empty
+    // branch — we don't guess at the thin path.
+    const tCount = state.meetingDetailTranscriptCount;
+    const isThin = typeof tCount === 'number' && tCount < LEAD_PREP_THIN_SENTENCE_FLOOR;
+    if (isThin && emptyThinEl) {
+      emptyThinEl.textContent = 'Not enough transcript to anchor a prep. ' +
+        tCount + ' exchanges. Needs at least ' + LEAD_PREP_THIN_SENTENCE_FLOOR +
+        ' to produce evidence-backed coaching prep.';
+      emptyThinEl.hidden = false;
+    } else if (emptyValidEl) {
+      emptyValidEl.hidden = false;
+    }
+    listEl.hidden = true;
+    // No items means no per-item "Use in note" affordances —
+    // the staging nudge below the list belongs to those, so
+    // hide it on the empty path. Showing it without anything
+    // to stage would mislead.
+    if (nudgeEl) nudgeEl.hidden = true;
+    return;
   }
   listEl.hidden = false;
   if (nudgeEl) nudgeEl.hidden = false;

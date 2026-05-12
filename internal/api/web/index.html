@@ -501,8 +501,34 @@
                 class="meeting-detail__lead-prep-generate"
                 id="meeting-detail-lead-prep-generate">Generate lead prep</button>
       </div>
+      <!-- M3.4.1 follow-up: progress hint surfaces at 30s / 90s /
+           240s while generation is in flight. Generation against
+           a 200+ sentence transcript can take 1-3 minutes; this
+           hint keeps the lead from assuming the page is stuck. -->
+      <p class="meeting-detail__lead-prep-progress-hint"
+         id="meeting-detail-lead-prep-progress-hint"
+         hidden></p>
       <p class="meeting-detail__lead-prep-error" id="meeting-detail-lead-prep-error" hidden></p>
       <p class="meeting-detail__lead-prep-provenance" id="meeting-detail-lead-prep-provenance" hidden></p>
+      <!-- M3.4.1 follow-up: two distinct empty states. THIN
+           surfaces when the transcript was too short to anchor
+           coaching prep (sentence count below the JS-side floor
+           constant). VALID surfaces when the model returned a
+           well-formed but item-less artifact — that row is still
+           kept on disk for the 7-day window, so re-clicking
+           Generate within the window doesn't re-spend an LLM
+           call. Only one of the two ever shows for a given
+           render; renderLeadPrepPanel picks per state. -->
+      <p class="meeting-detail__lead-prep-empty-thin"
+         id="meeting-detail-lead-prep-empty-thin"
+         hidden></p>
+      <p class="meeting-detail__lead-prep-empty-valid"
+         id="meeting-detail-lead-prep-empty-valid"
+         hidden>No items surfaced from this meeting.
+        <span class="meeting-detail__lead-prep-empty-secondary">
+          The empty draft is kept for 7 days, so retrying will not spend another generation unless the artifact expires.
+        </span>
+      </p>
       <div class="meeting-detail__lead-prep-list" id="meeting-detail-lead-prep-list" hidden></div>
       <p class="meeting-detail__lead-prep-nudge" id="meeting-detail-lead-prep-nudge" hidden>
         Selecting "Use in note" stages up to 200 characters into the contractor profile composer.
