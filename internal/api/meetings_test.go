@@ -695,6 +695,98 @@ func TestMeetings_ContractorMeetingDetail_UnauthenticatedDenied(t *testing.T) {
 	}
 }
 
+// TestMeetings_ContractorMeetingDetail_SurfacesAvailability:
+// the detail response includes availabilityStatus (M3.6 additive).
+// For a freshly-seeded meeting the status is "available" with no
+// unavailableSince.
+func TestMeetings_ContractorMeetingDetail_SurfacesAvailability(t *testing.T) {
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+	url := fmt.Sprintf("/api/contractors/%s/meetings/%s", mf.contractorA, mf.matchedID)
+	body := doRequest(t, srv, "GET", url, mf.lead1, nil)
+
+	var resp struct {
+		AvailabilityStatus string  `json:"availabilityStatus"`
+		UnavailableSince   *string `json:"unavailableSince"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("decode: %v; body=%s", err, body)
+	}
+	if resp.AvailabilityStatus != "available" {
+		t.Errorf("availabilityStatus: got %q, want available; body=%s", resp.AvailabilityStatus, body)
+	}
+	if resp.UnavailableSince != nil {
+		t.Errorf("unavailableSince: got %v, want nil; body=%s", *resp.UnavailableSince, body)
+	}
+}
+
+// TestMeetings_ContractorMeetingDetail_UnavailableSurface: when a
+// meeting is in 'unavailable' state, the response carries
+// availabilityStatus="unavailable" + a non-nil unavailableSince.
+func TestMeetings_ContractorMeetingDetail_UnavailableSurface(t *testing.T) {
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	// Flip the matched meeting to unavailable directly via the
+	// migration pool (the production sweep would do this; here we
+	// short-circuit to test the read path).
+	migPool := openMigrationPool(t)
+	defer migPool.Close()
+	mustExecAPI(t, migPool, `
+		UPDATE meeting_records
+		SET availability_status='unavailable',
+		    unavailable_since=NOW()
+		WHERE id=$1`,
+		mf.matchedID,
+	)
+
+	url := fmt.Sprintf("/api/contractors/%s/meetings/%s", mf.contractorA, mf.matchedID)
+	body := doRequest(t, srv, "GET", url, mf.lead1, nil)
+
+	var resp struct {
+		AvailabilityStatus string  `json:"availabilityStatus"`
+		UnavailableSince   *string `json:"unavailableSince"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("decode: %v; body=%s", err, body)
+	}
+	if resp.AvailabilityStatus != "unavailable" {
+		t.Errorf("availabilityStatus: got %q, want unavailable; body=%s", resp.AvailabilityStatus, body)
+	}
+	if resp.UnavailableSince == nil || *resp.UnavailableSince == "" {
+		t.Errorf("unavailableSince: got %v, want non-empty; body=%s", resp.UnavailableSince, body)
+	}
+}
+
+// TestMeetings_ListContractorMeetings_SurfacesAvailability: the
+// list response items carry availabilityStatus (M3.6 additive).
+// The lead UI reads this to render the card badge without a
+// second fetch.
+func TestMeetings_ListContractorMeetings_SurfacesAvailability(t *testing.T) {
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	body := doRequest(t, srv, "GET",
+		"/api/contractors/"+mf.contractorA.String()+"/meetings",
+		mf.lead1, nil)
+	var resp struct {
+		Meetings []struct {
+			ID                 string `json:"id"`
+			AvailabilityStatus string `json:"availabilityStatus"`
+		} `json:"meetings"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.Meetings) == 0 {
+		t.Fatalf("expected at least one meeting; body=%s", body)
+	}
+	if resp.Meetings[0].AvailabilityStatus != "available" {
+		t.Errorf("first meeting availabilityStatus: got %q, want available",
+			resp.Meetings[0].AvailabilityStatus)
+	}
+}
+
 // TestMeetings_ContractorMeetingDetail_AggregateOnlyShape: the
 // response carries metadata + Stage 1 additions only. No
 // transcript, no summary, no AI-derived fields. A regression that

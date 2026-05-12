@@ -46,7 +46,8 @@ func ListForContractor(
 			       COALESCE(m.organizer_name, ''),
 			       m.meeting_type::text,
 			       (SELECT COUNT(*) FROM meeting_participants p WHERE p.meeting_record_id = m.id),
-			       m.fireflies_url
+			       m.fireflies_url,
+			       m.availability_status::text
 			FROM meeting_records m
 			WHERE m.subject_person_id = $1
 			ORDER BY m.started_at DESC`,
@@ -58,14 +59,16 @@ func ListForContractor(
 		defer rows.Close()
 		for rows.Next() {
 			var (
-				item        MeetingListItem
-				durationN   *int
-				meetingType string
+				item         MeetingListItem
+				durationN    *int
+				meetingType  string
+				availability string
 			)
 			if err := rows.Scan(
 				&item.ID, &item.StartedAt, &durationN, &item.Title,
 				&item.OrganizerEmail, &item.OrganizerName,
 				&meetingType, &item.ParticipantCount, &item.FirefliesURL,
+				&availability,
 			); err != nil {
 				return fmt.Errorf("scan meeting: %w", err)
 			}
@@ -73,6 +76,7 @@ func ListForContractor(
 				item.DurationMinutes = *durationN
 			}
 			item.MeetingType = MeetingType(meetingType)
+			item.AvailabilityStatus = Availability(availability)
 			out = append(out, item)
 		}
 		return rows.Err()
@@ -149,28 +153,31 @@ func ReadMeeting(
 			}
 
 			var (
-				ffID          string
-				durationN     *int
-				meetingType   string
-				organizerEm   *string
-				organizerNm   *string
-				meetingLinkN  *string
-				startedAt     time.Time
-				firefliesURL  string
-				title         string
-				subjectN      *uuid.UUID
-				lastSeenAt    time.Time
+				ffID              string
+				durationN         *int
+				meetingType       string
+				organizerEm       *string
+				organizerNm       *string
+				meetingLinkN      *string
+				startedAt         time.Time
+				firefliesURL      string
+				title             string
+				subjectN          *uuid.UUID
+				lastSeenAt        time.Time
+				availability      string
+				unavailableSince  *time.Time
 			)
 			err = tx.QueryRow(ctx, `
 				SELECT id, fireflies_meeting_id, started_at, duration_minutes,
 				       title, organizer_email, organizer_name, fireflies_url,
 				       meeting_link, meeting_type::text, subject_person_id,
-				       last_seen_at
+				       last_seen_at, availability_status::text, unavailable_since
 				FROM meeting_records
 				WHERE id = $1`, meetingID,
 			).Scan(&detail.ID, &ffID, &startedAt, &durationN, &title,
 				&organizerEm, &organizerNm, &firefliesURL, &meetingLinkN,
-				&meetingType, &subjectN, &lastSeenAt)
+				&meetingType, &subjectN, &lastSeenAt,
+				&availability, &unavailableSince)
 			if errors.Is(err, pgx.ErrNoRows) {
 				decision = audit.DenyNoGrant
 				return nil
@@ -197,6 +204,8 @@ func ReadMeeting(
 			}
 			detail.MeetingType = MeetingType(meetingType)
 			detail.LastSeenAt = lastSeenAt
+			detail.AvailabilityStatus = Availability(availability)
+			detail.UnavailableSince = unavailableSince
 			if subjectN != nil {
 				detail.SubjectPersonID = *subjectN
 				subjectID = *subjectN

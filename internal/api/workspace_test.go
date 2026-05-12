@@ -291,6 +291,80 @@ func TestMeetingDetailPage_StaysMetadataOnly(t *testing.T) {
 	}
 }
 
+// TestMeetingDetailPage_UnavailableBanner (M3.6 tripwire): the
+// meeting-detail view carries the unavailable-banner DOM markers
+// and the literal banner copy. JS toggles visibility based on the
+// API response; the static-file scan pins the structure.
+func TestMeetingDetailPage_UnavailableBanner(t *testing.T) {
+	html := fetchEmbed(t, "/")
+
+	for _, m := range []string{
+		`id="meeting-detail-unavailable-banner"`,
+		`id="meeting-detail-unavailable-secondary"`,
+		`This meeting is no longer available in Fireflies.`,
+	} {
+		if !strings.Contains(html, m) {
+			t.Errorf("M3.6 unavailable-banner: missing marker %q in /index.html", m)
+		}
+	}
+
+	// The served JS must carry the render path that toggles the
+	// banner + disables the Open-in-Fireflies button on
+	// unavailable meetings. The JS references DOM ids (with
+	// hyphens) and CSS class modifiers (with BEM underscores);
+	// both shapes are checked.
+	js := fetchEmbed(t, "/app.js")
+	for _, m := range []string{
+		`availabilityStatus === 'unavailable'`,
+		`#meeting-detail-unavailable-banner`,
+		`meeting__unavailable-badge`,
+		`meeting-detail__open--disabled`,
+		`meeting__open--disabled`,
+	} {
+		if !strings.Contains(js, m) {
+			t.Errorf("M3.6 unavailable-banner: missing JS marker %q", m)
+		}
+	}
+
+	// Neutral-palette assertion (design §7c, binding): the
+	// M3.6 CSS rules must NOT pull --rose* / --warn* / "red"
+	// tokens for the unavailable states. We scan styles.css
+	// for the M3.6 selectors' rule blocks; CSS comments are
+	// stripped first because the M3.6 section's documentation
+	// block legitimately mentions the banned tokens by name
+	// (e.g. "no --rose*, no --warn*") — the rule is about
+	// actual selector/property usage, not commentary.
+	css := fetchEmbed(t, "/styles.css")
+	// Strip /* ... */ blocks from the WHOLE file first (CSS has no
+	// line-comments), THEN slice the M3.6 section. Doing it in
+	// this order ensures the M3.6 doc comment — which legitimately
+	// mentions --rose / --warn / "red" by name to document what
+	// NOT to use — is removed cleanly. Slicing first would leave
+	// a half-comment that the regex couldn't match.
+	commentRe := regexp.MustCompile(`(?s)/\*.*?\*/`)
+	cssStripped := commentRe.ReplaceAllString(css, "")
+	m36Start := strings.Index(cssStripped, ".meeting-detail__unavailable-banner")
+	if m36Start < 0 {
+		t.Fatal("M3.6 CSS section not found in styles.css (after comment strip)")
+	}
+	m36Stripped := cssStripped[m36Start:]
+	bannedTokens := []string{
+		"--rose",
+		"--warn",
+	}
+	for _, bad := range bannedTokens {
+		if strings.Contains(m36Stripped, bad) {
+			t.Errorf("M3.6 §7c neutral-palette: M3.6 CSS contains %q (binding: no --rose*, no --warn*)", bad)
+		}
+	}
+	// "red" is a whole-word scan (we don't want to false-positive
+	// on "border-radius" or similar). Same case-insensitive
+	// pattern as the M3.4.1 banned-vocabulary tripwire.
+	if regexp.MustCompile(`(?i)\bred\b`).MatchString(m36Stripped) {
+		t.Errorf("M3.6 §7c neutral-palette: M3.6 CSS contains 'red' as a standalone word (binding: no red palette)")
+	}
+}
+
 // TestMeetingDetailPage_BannedVocabulary (M3.4.1 §5d.ii tripwire):
 // the served /index.html + /app.js carry NONE of the banned-
 // vocabulary words the design forbids in product copy on the
@@ -326,13 +400,39 @@ func TestMeetingDetailPage_BannedVocabulary(t *testing.T) {
 		"evaluation",
 	}
 
-	// Negating-copy strips for app.js — none currently needed for
-	// M3.4.1; the existing Amendment-4 pulse comment is allowed
-	// because it doesn't contain the M3.4.1 banned list. If a
-	// future commit lands a comment in app.js mentioning the
-	// banned words, add it to this strip list.
+	// Negating-copy strips. Several pre-existing surfaces (the
+	// M3.2 Pulse Amendment-4 documentation block, the M3.3 pulse
+	// section's negating-pill copy) legitimately mention the
+	// banned words to DOCUMENT their absence. Strip those before
+	// scanning. The rule the tripwire enforces is about actual
+	// product copy on the lead-prep panel (Stage 4); negating
+	// copy that says "we don't show X" is fine in HTML/JS
+	// because it's the dashboard's promise, not its surface.
 	htmlStripped := html
+	for _, neg := range []string{
+		// M3.2 / M3.3 pulse comment in index.html:
+		`No score / sentiment / risk surface — the section is the`,
+		`"how is this contractor feeling over time?" loop, not a`,
+		`performance evaluation. -->`,
+		// M3.2 negating pill copy:
+		`title="Contractor-submitted feedback. Descriptive metrics only — no scoring or risk labels."`,
+		// M3.2 free-text caveat (negates the "feedback is risk" framing):
+		`flagged as risk.`,
+	} {
+		htmlStripped = strings.ReplaceAll(htmlStripped, neg, "")
+	}
 	jsStripped := js
+	for _, neg := range []string{
+		// M3.2 Amendment-4 doc comment block in app.js:
+		`// Descriptive-only metrics per Amendment 4 — no score / sentiment /`,
+		`// risk / benchmark surface. The renderer is intentionally a`,
+		`// numbers-and-text affair; if a future change adds a colour-banded`,
+		`// "health" pill here, that's the regression to catch in code review.`,
+		// M3.2 contractor-feedback comment (M3.2 negating reminder):
+		`// data, not performance data (M3.2 Amendment), but it IS still`,
+	} {
+		jsStripped = strings.ReplaceAll(jsStripped, neg, "")
+	}
 
 	for _, word := range banned {
 		re := regexp.MustCompile(`(?i)\b` + word + `\b`)

@@ -261,14 +261,19 @@ type approveOrRejectResponse struct {
 // those fields means crossing it. M3.1b lands them on the detail
 // surface, not the list.
 type meetingListItem struct {
-	ID               string `json:"id"`
-	Title            string `json:"title"`
-	StartedAt        string `json:"startedAt"`
-	DurationMinutes  int    `json:"durationMinutes,omitempty"`
-	OrganizerEmail   string `json:"organizerEmail,omitempty"`
-	OrganizerName    string `json:"organizerName,omitempty"`
-	MeetingType      string `json:"meetingType"`
-	ParticipantCount int    `json:"participantCount"`
+	ID                 string `json:"id"`
+	Title              string `json:"title"`
+	StartedAt          string `json:"startedAt"`
+	DurationMinutes    int    `json:"durationMinutes,omitempty"`
+	OrganizerEmail     string `json:"organizerEmail,omitempty"`
+	OrganizerName      string `json:"organizerName,omitempty"`
+	MeetingType        string `json:"meetingType"`
+	ParticipantCount   int    `json:"participantCount"`
+	// M3.6 — strictly additive. "available" | "unavailable". The
+	// lead UI's card renders an "Unavailable" badge when this is
+	// not "available". List endpoint deliberately omits
+	// unavailableSince (timestamp lives on the detail surface).
+	AvailabilityStatus string `json:"availabilityStatus"`
 }
 
 type meetingListResponse struct {
@@ -296,6 +301,12 @@ type meetingDetailResponse struct {
 	FirefliesURL    string                   `json:"firefliesUrl"`
 	MeetingLink     string                   `json:"meetingLink,omitempty"`
 	Participants    []meetingParticipantView `json:"participants"`
+	// M3.6 — strictly additive. The detail page reads both
+	// fields; UnavailableSince is non-nil iff AvailabilityStatus
+	// is "unavailable" (DB CHECK constraint pairs them, so the
+	// pair is consistent on read).
+	AvailabilityStatus string  `json:"availabilityStatus"`
+	UnavailableSince   *string `json:"unavailableSince,omitempty"`
 }
 
 type meetingParticipantView struct {

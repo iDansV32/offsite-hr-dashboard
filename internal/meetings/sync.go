@@ -57,6 +57,19 @@ type SyncOptions struct {
 	// last_seen_at / ingested_at. Defaults to time.Now. Tests
 	// substitute a deterministic clock.
 	Clock func() time.Time
+
+	// SweepRefuseRatio is the M3.6 mirror-on-deletion sanity-gate
+	// threshold. If the end-of-sync sweep would mark a fraction of
+	// available rows strictly greater than this ratio as
+	// unavailable, the gate refuses (no UPDATE, log warning, Sync
+	// returns ErrSweepRefused). Defaults to 0.5 when zero. At the
+	// ratio (e.g. exactly 50%) the sweep is allowed; strict-greater
+	// is the refusal predicate (design §5, amendment 2).
+	//
+	// Set to 1.0 to disable the sanity gate (allow sweeps that
+	// flip up to 100% of rows). Documented operator override for
+	// legitimate bulk-deletion scenarios.
+	SweepRefuseRatio float64
 }
 
 // SyncSummary is the per-run counters surfaced to the CLI's exit
@@ -73,6 +86,21 @@ type SyncSummary struct {
 	MeetingsFailed          int
 	MeetingsAmbiguous       int
 	MeetingsUnmatched       int
+
+	// M3.6 mark-unavailable / mirror-on-deletion sweep fields.
+	// SweepRan is true iff the end-of-sync UPDATE actually ran
+	// (no refusal, no skip-on-partial-failure, no skip-on-dry-run).
+	// SweepRefused is true iff the sanity gate fired; in that case
+	// Sync returns ErrSweepRefused alongside this summary.
+	// MarkedUnavailable counts rows the UPDATE flipped.
+	// SweepCandidates / SweepTotalAvailable surface the
+	// numerator/denominator the sanity gate compared (handy for
+	// post-mortem when an operator hits a refusal).
+	SweepRan             bool
+	SweepRefused         bool
+	MarkedUnavailable    int
+	SweepCandidates      int
+	SweepTotalAvailable  int
 }
 
 // Sync runs one Fireflies sync pass. Pagination uses the documented
@@ -191,6 +219,55 @@ func Sync(
 		slog.Int("unmatched", summary.MeetingsUnmatched),
 		slog.Duration("duration", summary.CompletedAt.Sub(summary.StartedAt)),
 	)
+
+	// M3.6 mark-unavailable sweep. Three gates stack:
+	//
+	//   1. Dry-run mode → skip. A dry run shouldn't mutate state.
+	//   2. Lifecycle gate (design §6): per-meeting failures mean
+	//      the run is not "clean" — skip the sweep rather than
+	//      risk marking legitimate-but-unfetched meetings
+	//      unavailable.
+	//   3. Sanity gate (design §5, inside markUnavailableAfterSync):
+	//      refuse if the sweep would flip strictly more than
+	//      refuseRatio of available rows.
+	//
+	// Sanity-gate refusal returns ErrSweepRefused which propagates
+	// to the CLI's non-zero exit (amendment 1, binding).
+	if opts.DryRun {
+		logger.Info("fireflies_sync_sweep_skipped",
+			slog.String("run_id", summary.RunID.String()),
+			slog.String("reason", "dry_run"),
+		)
+		return summary, nil
+	}
+	if summary.MeetingsFailed > 0 {
+		logger.Warn("fireflies_sync_sweep_skipped",
+			slog.String("run_id", summary.RunID.String()),
+			slog.String("reason", "partial_failure"),
+			slog.Int("meetings_failed", summary.MeetingsFailed),
+		)
+		return summary, nil
+	}
+
+	refuseRatio := opts.SweepRefuseRatio
+	if refuseRatio == 0 {
+		refuseRatio = DefaultSweepRefuseRatio
+	}
+	sweep, err := markUnavailableAfterSync(
+		ctx, pool, actor, summary.StartedAt, refuseRatio,
+		logger, summary.RunID, clock().UTC(),
+	)
+	summary.SweepRan = sweep.Ran
+	summary.SweepRefused = sweep.Refused
+	summary.MarkedUnavailable = sweep.MarkedUnavailable
+	summary.SweepCandidates = sweep.Candidates
+	summary.SweepTotalAvailable = sweep.TotalAvailable
+	if err != nil {
+		// ErrSweepRefused is the sentinel the CLI converts to
+		// non-zero exit. Other errors (DB connection failure,
+		// etc.) propagate the same way.
+		return summary, err
+	}
 	return summary, nil
 }
 

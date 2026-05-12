@@ -108,16 +108,22 @@ type ClassifiedParticipant struct {
 // MeetingListItem is the metadata view returned by the list endpoint.
 // Participants are summarised as a count; the detail surface returns
 // the full list. No AI-derived fields ever appear here.
+//
+// M3.6: AvailabilityStatus is surfaced so the lead UI can render the
+// "Unavailable" badge on cards without a second fetch. UnavailableSince
+// is detail-page only (see MeetingDetail) — the list doesn't need the
+// timestamp for the badge.
 type MeetingListItem struct {
-	ID               uuid.UUID
-	StartedAt        time.Time
-	DurationMinutes  int
-	Title            string
-	OrganizerEmail   string
-	OrganizerName    string
-	MeetingType      MeetingType
-	ParticipantCount int
-	FirefliesURL     string
+	ID                  uuid.UUID
+	StartedAt           time.Time
+	DurationMinutes     int
+	Title               string
+	OrganizerEmail      string
+	OrganizerName       string
+	MeetingType         MeetingType
+	ParticipantCount    int
+	FirefliesURL        string
+	AvailabilityStatus  Availability
 }
 
 // MeetingDetail is the metadata returned by the audited detail
@@ -142,6 +148,12 @@ type MeetingDetail struct {
 	MeetingType        MeetingType
 	SubjectPersonID    uuid.UUID
 	LastSeenAt         time.Time
+	// M3.6 mirror-on-deletion fields. AvailabilityStatus is the
+	// current state ("available" or "unavailable"). UnavailableSince
+	// is non-nil iff AvailabilityStatus == "unavailable" (DB CHECK
+	// constraint pairs them). The detail page's banner reads both.
+	AvailabilityStatus Availability
+	UnavailableSince   *time.Time
 	Participants       []MeetingParticipantView
 }
 

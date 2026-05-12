@@ -24,6 +24,10 @@
 >
 > **M3.4.1 Stage 1 amendment (within v2.1)**: added three rows for `GET /api/contractors/{cid}/meetings/{mid}` — the M3.4.1 internal meeting detail page endpoint. The endpoint wraps `meetings.ReadMeeting` (audited; same `meeting_view` purpose as the existing detail path) and adds a route-level scope assertion (`subject_person_id == cid`) that returns uniform 404 on mismatch even when the lead has RLS access to both records. This catches URL-tampering where a lead could otherwise probe meeting-to-contractor relationships by reshuffling the URL params. The endpoint shape is metadata-only by design; Stages 2-4 will add their own posture-gated endpoints rather than extending this one.
 >
+> **M3.6 amendment (within v2.1)**: migration 021 widens the lead's `meeting_records` SELECT policy (purpose=`meeting_view`) to allow `availability_status='unavailable'` rows through. M3.1a's original predicate filtered them out, but M3.6 mirror-on-deletion keeps unavailable rows as tombstones so the lead can still see the metadata + a neutral "no longer in Fireflies" state. The M3.4 v1.1 hard-constraint axes (verified-email subject mapping, `mapping_status='matched'`, `redacted_at IS NULL`, active relationship) are PRESERVED — only the availability filter is removed.
+>
+> The list + detail endpoints both gain `availabilityStatus` (additive). The sweep itself runs server-side under the existing `fireflies_ingest` purpose (service principal); no new audit purpose, no new policy_owner surface. The sanity-gate refusal contract (strict-greater-than threshold) is enforced inside the meetings package, not at the RLS layer.
+>
 > **Changes from v1.0 → v2.0** (further refinements logged inline; M2.6 swapped the `/api/sources/{id}/open` 302 for an audited HTML interstitial — see edge-case note below):
 > - Added purposes: `request_redaction`, `source_view`.
 > - Added decisions: `deny_already_pending`, `deny_already_redacted`.

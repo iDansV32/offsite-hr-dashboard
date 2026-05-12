@@ -32,6 +32,17 @@ type syncScenario struct {
 
 func seedSyncScenario(ctx context.Context, t *testing.T, pool *pgxpool.Pool) *syncScenario {
 	t.Helper()
+	// M3.6: the mark-unavailable sweep is a GLOBAL counter — the
+	// service principal sees every meeting_records row under
+	// fireflies_ingest, regardless of lead/contractor. If prior
+	// tests in this package leave rows behind, those rows count
+	// as "candidates" in subsequent sync runs and trip the M3.6
+	// sanity gate. Truncating meeting_records (CASCADE drops
+	// the dependent meeting_participants rows) at the start of
+	// each scenario is the package-wide test isolation contract.
+	// People + relationships state is left alone; only the
+	// meeting tables get reset.
+	mustExec(ctx, t, pool, `TRUNCATE meeting_records CASCADE`)
 	suffix := uuid.New().String()[:8]
 	s := &syncScenario{
 		leadEmail:     fmt.Sprintf("lead-%s@example.com", suffix),

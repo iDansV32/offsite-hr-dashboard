@@ -358,6 +358,17 @@
     <p class="meeting-detail__back-row">
       <a class="meeting-detail__back" id="meeting-detail-back" href="/">← Back to contractor profile</a>
     </p>
+    <!-- M3.6 unavailable banner. Toggled by the JS based on
+         availabilityStatus from the API. Neutral styling (no red,
+         no warning palette) — the unavailable state is factual,
+         not alarming. -->
+    <aside class="meeting-detail__unavailable-banner"
+           id="meeting-detail-unavailable-banner"
+           hidden
+           aria-live="polite">
+      <p class="meeting-detail__unavailable-primary">This meeting is no longer available in Fireflies.</p>
+      <p class="meeting-detail__unavailable-secondary" id="meeting-detail-unavailable-secondary"></p>
+    </aside>
     <header class="meeting-detail__header">
       <p class="meeting-detail__breadcrumb">
         <span class="meeting-detail__crumb-label">Meeting</span>

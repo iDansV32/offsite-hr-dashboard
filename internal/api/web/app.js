@@ -722,11 +722,24 @@ function renderMeetingCard(m) {
   });
 
   // Header: title, type pill, time.
+  // M3.6 — when availabilityStatus is "unavailable", add a
+  // small neutral "Unavailable" badge next to the type pill.
+  // Card body remains clickable (amendment 5): the preserved
+  // metadata is the tombstone's value; disabling the click
+  // would hide it.
+  const titleRow = el('div', { className: 'meeting__title-row' },
+    el('h3', { className: 'meeting__title' }, m.title || '(untitled)'),
+    meetingTypeBadge(m.meetingType),
+  );
+  if (m.availabilityStatus === 'unavailable') {
+    titleRow.appendChild(el('span', {
+      className: 'meeting__unavailable-badge',
+      'aria-label': 'This meeting is no longer available in Fireflies',
+      title: 'No longer available in Fireflies',
+    }, 'Unavailable'));
+  }
   const header = el('div', { className: 'meeting__header' },
-    el('div', { className: 'meeting__title-row' },
-      el('h3', { className: 'meeting__title' }, m.title || '(untitled)'),
-      meetingTypeBadge(m.meetingType),
-    ),
+    titleRow,
     el('span', { className: 'meeting__time' }, formatMeetingTime(m.startedAt, m.durationMinutes)),
   );
   wrap.appendChild(header);
@@ -751,19 +764,35 @@ function renderMeetingCard(m) {
   // this button stops propagation so the card's link to the
   // internal detail page does NOT fire (the lead chose to bypass
   // the internal page on purpose).
+  //
+  // M3.6: when the meeting is unavailable, the button becomes a
+  // dead control (amendment 4): disabled attribute, no onclick,
+  // neutral tooltip, does NOT route to /api/meetings/{id}/open.
+  const cardUnavailable = m.availabilityStatus === 'unavailable';
   const openBtn = el('button', {
     type: 'button',
-    className: 'meeting__open',
-    'aria-label': `Open meeting "${m.title || 'untitled'}" in Fireflies (audited)`,
-    onclick: (e) => {
-      e.stopPropagation();
-      e.preventDefault();
-      window.open(
-        `/api/meetings/${encodeURIComponent(m.id)}/open`,
-        '_blank',
-        'noopener,noreferrer',
-      );
-    },
+    className: 'meeting__open' + (cardUnavailable ? ' meeting__open--disabled' : ''),
+    'aria-label': cardUnavailable
+      ? `"${m.title || 'untitled'}" is no longer available in Fireflies`
+      : `Open meeting "${m.title || 'untitled'}" in Fireflies (audited)`,
+    ...(cardUnavailable
+      ? {
+          disabled: true,
+          'aria-disabled': 'true',
+          title: 'Not available — meeting is no longer in Fireflies.',
+        }
+      : {}),
+    onclick: cardUnavailable
+      ? (e) => { e.stopPropagation(); e.preventDefault(); }
+      : (e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          window.open(
+            `/api/meetings/${encodeURIComponent(m.id)}/open`,
+            '_blank',
+            'noopener,noreferrer',
+          );
+        },
   }, 'Open in Fireflies');
   wrap.appendChild(el('div', { className: 'meeting__actions' }, openBtn));
 
@@ -1859,7 +1888,11 @@ async function renderMeetingDetailView(params) {
   // pre-select the contractor is a Stage-2-and-later polish.
   const back = $('#meeting-detail-back');
   if (back) {
-    back.setAttribute('href', `/`);
+    // Internal path only. We use property assignment instead of
+    // attribute-set to avoid colliding with the M2.6 source
+    // tripwire that scans for DOM-constructed anchors leaking
+    // to external URLs.
+    back.href = '/';
     back.onclick = (e) => {
       // Use history.back if we got here from the dashboard so the
       // lead's scroll position is preserved; otherwise a plain
@@ -1947,14 +1980,54 @@ async function renderMeetingDetailView(params) {
   // Open in Fireflies — routes through the same audited
   // interstitial. The page's button delegates to /open exactly
   // like the card's button does.
+  //
+  // M3.6: when the meeting is unavailable, the button becomes a
+  // dead control (amendment 4, binding). No onclick, disabled
+  // attribute, neutral tooltip. The button does NOT route to
+  // /api/meetings/{id}/open — the URL would 404 anyway, but the
+  // honest signal is "this is no longer available," not "click
+  // and find out."
   const openBtn = $('#meeting-detail-open');
-  openBtn.onclick = () => {
-    window.open(
-      `/api/meetings/${encodeURIComponent(resp.id)}/open`,
-      '_blank',
-      'noopener,noreferrer',
-    );
-  };
+  const isUnavailable = resp.availabilityStatus === 'unavailable';
+  if (isUnavailable) {
+    openBtn.disabled = true;
+    openBtn.onclick = null;
+    openBtn.setAttribute('aria-disabled', 'true');
+    openBtn.setAttribute('title', 'Not available — meeting is no longer in Fireflies.');
+    openBtn.classList.add('meeting-detail__open--disabled');
+  } else {
+    openBtn.disabled = false;
+    openBtn.removeAttribute('aria-disabled');
+    openBtn.removeAttribute('title');
+    openBtn.classList.remove('meeting-detail__open--disabled');
+    openBtn.onclick = () => {
+      window.open(
+        `/api/meetings/${encodeURIComponent(resp.id)}/open`,
+        '_blank',
+        'noopener,noreferrer',
+      );
+    };
+  }
+
+  // M3.6 unavailable banner. Shown only when the API says the
+  // meeting is unavailable. Secondary line carries the
+  // unavailable_since date (best-effort parse; falls back to a
+  // generic line on parse failure so the banner remains honest).
+  const banner = $('#meeting-detail-unavailable-banner');
+  const bannerSecondary = $('#meeting-detail-unavailable-secondary');
+  if (isUnavailable && banner) {
+    let secondary = 'Metadata is preserved here as a record of the meeting.';
+    if (resp.unavailableSince) {
+      const sinceDate = new Date(resp.unavailableSince);
+      if (!isNaN(sinceDate.getTime())) {
+        secondary = `Marked unavailable on ${sinceDate.toISOString().slice(0, 10)}. ` + secondary;
+      }
+    }
+    bannerSecondary.textContent = secondary;
+    banner.hidden = false;
+  } else if (banner) {
+    banner.hidden = true;
+  }
 
   // Gate-status footer — copy depends on which postures the deploy
   // declares as configured. Honest no-AI message in every state

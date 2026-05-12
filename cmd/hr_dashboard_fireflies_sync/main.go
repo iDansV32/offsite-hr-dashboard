@@ -98,33 +98,87 @@ func run() error {
 		Logger:      logger,
 	})
 	if err != nil {
+		// M3.6: ErrSweepRefused is a specific failure mode — the
+		// metadata ingest succeeded but the mark-unavailable
+		// sweep refused (sanity gate fired). Print the summary
+		// first so the operator sees what DID happen before the
+		// failure line. Exit status comes from `return err`.
+		if errors.Is(err, meetings.ErrSweepRefused) {
+			printSyncSummary(summary, *apply)
+			fmt.Fprintf(os.Stderr,
+				"\nFireflies sync metadata-ingest completed, but the M3.6 mark-unavailable sweep REFUSED:\n"+
+					"  candidates:      %d\n"+
+					"  total available: %d\n"+
+					"  refuse_ratio:    %.2f (configurable via HR_FIREFLIES_SWEEP_REFUSE_RATIO)\n"+
+					"  run_id:          %s\n"+
+					"  Operator review: a sanity-gate refusal means the sweep would have marked\n"+
+					"  strictly more than the configured ratio of available meetings unavailable.\n"+
+					"  Common causes: a Fireflies outage returning fewer transcripts than expected,\n"+
+					"  a pagination bug, or a legitimate bulk-deletion the operator can confirm.\n"+
+					"  To re-run after operator confirmation: HR_FIREFLIES_SWEEP_REFUSE_RATIO=1.0\n",
+				summary.SweepCandidates, summary.SweepTotalAvailable,
+				sweepRefuseRatioOrDefault(),
+				summary.RunID,
+			)
+			return err
+		}
 		fmt.Fprintf(os.Stderr,
 			"\nFireflies sync FAILED after %d meetings (run_id=%s): %v\n",
 			summary.MeetingsSeen, summary.RunID, err)
 		return err
 	}
 
+	printSyncSummary(summary, *apply)
+	return nil
+}
+
+// sweepRefuseRatioOrDefault returns the configured ratio (env
+// var or the default) so the refusal banner can echo the value
+// the operator should think about.
+func sweepRefuseRatioOrDefault() float64 {
+	raw := os.Getenv("HR_FIREFLIES_SWEEP_REFUSE_RATIO")
+	if raw == "" {
+		return meetings.DefaultSweepRefuseRatio
+	}
+	var f float64
+	if _, err := fmt.Sscanf(raw, "%f", &f); err != nil {
+		return meetings.DefaultSweepRefuseRatio
+	}
+	return f
+}
+
+// printSyncSummary renders the post-run banner. Extracted so both
+// the success path and the ErrSweepRefused branch can share it.
+func printSyncSummary(summary meetings.SyncSummary, apply bool) {
 	mode := "DRY RUN"
-	if *apply {
+	if apply {
 		mode = "APPLIED"
 	}
 	fmt.Println()
 	fmt.Printf("=========================================================\n")
 	fmt.Printf("  Fireflies sync — %s\n", mode)
 	fmt.Printf("=========================================================\n")
-	fmt.Printf("  Run id:        %s\n", summary.RunID)
-	fmt.Printf("  Seen:          %d\n", summary.MeetingsSeen)
-	fmt.Printf("  Inserted:      %d\n", summary.MeetingsInserted)
-	fmt.Printf("  Updated:       %d\n", summary.MeetingsUpdated)
-	fmt.Printf("  Failed:        %d\n", summary.MeetingsFailed)
-	fmt.Printf("  Skipped live:  %d\n", summary.MeetingsSkippedLive)
-	fmt.Printf("  Ambiguous:     %d\n", summary.MeetingsAmbiguous)
-	fmt.Printf("  Unmatched:     %d\n", summary.MeetingsUnmatched)
-	fmt.Printf("  Duration:      %s\n", summary.CompletedAt.Sub(summary.StartedAt))
+	fmt.Printf("  Run id:                 %s\n", summary.RunID)
+	fmt.Printf("  Seen:                   %d\n", summary.MeetingsSeen)
+	fmt.Printf("  Inserted:               %d\n", summary.MeetingsInserted)
+	fmt.Printf("  Updated:                %d\n", summary.MeetingsUpdated)
+	fmt.Printf("  Failed:                 %d\n", summary.MeetingsFailed)
+	fmt.Printf("  Skipped live:           %d\n", summary.MeetingsSkippedLive)
+	fmt.Printf("  Ambiguous:              %d\n", summary.MeetingsAmbiguous)
+	fmt.Printf("  Unmatched:              %d\n", summary.MeetingsUnmatched)
+	// M3.6 sweep line. Always printed so the operator knows
+	// the lifecycle status, even when the sweep didn't fire.
+	switch {
+	case summary.SweepRan:
+		fmt.Printf("  Marked unavailable:     %d (sweep ran)\n", summary.MarkedUnavailable)
+	case summary.SweepRefused:
+		fmt.Printf("  Marked unavailable:     0 (sweep REFUSED — see error message)\n")
+	default:
+		fmt.Printf("  Marked unavailable:     0 (sweep skipped)\n")
+	}
+	fmt.Printf("  Duration:               %s\n", summary.CompletedAt.Sub(summary.StartedAt))
 	fmt.Println()
-
-	if !*apply {
+	if !apply {
 		fmt.Println("  Run with --apply to commit changes.")
 	}
-	return nil
 }

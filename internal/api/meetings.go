@@ -41,14 +41,15 @@ func (s *Server) handleListMeetings(w http.ResponseWriter, r *http.Request) {
 	out := meetingListResponse{Meetings: []meetingListItem{}}
 	for _, m := range items {
 		out.Meetings = append(out.Meetings, meetingListItem{
-			ID:               m.ID.String(),
-			Title:            m.Title,
-			StartedAt:        formatTime(m.StartedAt),
-			DurationMinutes:  m.DurationMinutes,
-			OrganizerEmail:   m.OrganizerEmail,
-			OrganizerName:    m.OrganizerName,
-			MeetingType:      string(m.MeetingType),
-			ParticipantCount: m.ParticipantCount,
+			ID:                 m.ID.String(),
+			Title:              m.Title,
+			StartedAt:          formatTime(m.StartedAt),
+			DurationMinutes:    m.DurationMinutes,
+			OrganizerEmail:     m.OrganizerEmail,
+			OrganizerName:      m.OrganizerName,
+			MeetingType:        string(m.MeetingType),
+			ParticipantCount:   m.ParticipantCount,
+			AvailabilityStatus: string(m.AvailabilityStatus),
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -120,30 +121,7 @@ func (s *Server) handleContractorMeetingDetail(w http.ResponseWriter, r *http.Re
 	lastSeen := res.Detail.LastSeenAt
 	freshness := meetings.ClassifyFreshness(&lastSeen, 1, time.Now().UTC())
 
-	out := meetingDetailResponse{
-		ID:               res.Detail.ID.String(),
-		Title:            res.Detail.Title,
-		StartedAt:        formatTime(res.Detail.StartedAt),
-		DurationMinutes:  res.Detail.DurationMinutes,
-		OrganizerEmail:   res.Detail.OrganizerEmail,
-		OrganizerName:    res.Detail.OrganizerName,
-		MeetingType:      string(res.Detail.MeetingType),
-		FirefliesURL:     res.Detail.FirefliesURL,
-		MeetingLink:      res.Detail.MeetingLink,
-		Participants:     []meetingParticipantView{},
-	}
-	for _, p := range res.Detail.Participants {
-		mp := meetingParticipantView{
-			Email:       p.Email,
-			DisplayName: p.DisplayName,
-			IsInternal:  p.IsInternal,
-			IsOrganizer: p.IsOrganizer,
-		}
-		if p.PersonID != uuid.Nil {
-			mp.PersonID = p.PersonID.String()
-		}
-		out.Participants = append(out.Participants, mp)
-	}
+	out := buildMeetingDetailResponse(res.Detail)
 
 	// M3.4.1 Stage 1 additions on the detail-page response shape.
 	// The base meetingDetailResponse stays unchanged so the
@@ -222,19 +200,36 @@ func (s *Server) handleReadMeeting(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	out := buildMeetingDetailResponse(res.Detail)
+	writeJSON(w, http.StatusOK, out)
+}
+
+// buildMeetingDetailResponse projects a meetings.MeetingDetail into
+// the JSON shape returned by both the M3.1a detail endpoint
+// (/api/meetings/{id}) and the M3.4.1 Stage 1 contractor-scoped
+// detail (/api/contractors/{cid}/meetings/{mid}). M3.6 adds
+// availabilityStatus + unavailableSince to the shape (additive).
+// Shared between handlers so a future field landing on one path
+// also lands on the other.
+func buildMeetingDetailResponse(d meetings.MeetingDetail) meetingDetailResponse {
 	out := meetingDetailResponse{
-		ID:               res.Detail.ID.String(),
-		Title:            res.Detail.Title,
-		StartedAt:        formatTime(res.Detail.StartedAt),
-		DurationMinutes:  res.Detail.DurationMinutes,
-		OrganizerEmail:   res.Detail.OrganizerEmail,
-		OrganizerName:    res.Detail.OrganizerName,
-		MeetingType:      string(res.Detail.MeetingType),
-		FirefliesURL:     res.Detail.FirefliesURL,
-		MeetingLink:      res.Detail.MeetingLink,
-		Participants:     []meetingParticipantView{},
+		ID:                 d.ID.String(),
+		Title:              d.Title,
+		StartedAt:          formatTime(d.StartedAt),
+		DurationMinutes:    d.DurationMinutes,
+		OrganizerEmail:     d.OrganizerEmail,
+		OrganizerName:      d.OrganizerName,
+		MeetingType:        string(d.MeetingType),
+		FirefliesURL:       d.FirefliesURL,
+		MeetingLink:        d.MeetingLink,
+		Participants:       []meetingParticipantView{},
+		AvailabilityStatus: string(d.AvailabilityStatus),
 	}
-	for _, p := range res.Detail.Participants {
+	if d.UnavailableSince != nil {
+		s := formatTime(*d.UnavailableSince)
+		out.UnavailableSince = &s
+	}
+	for _, p := range d.Participants {
 		mp := meetingParticipantView{
 			Email:       p.Email,
 			DisplayName: p.DisplayName,
@@ -246,7 +241,7 @@ func (s *Server) handleReadMeeting(w http.ResponseWriter, r *http.Request) {
 		}
 		out.Participants = append(out.Participants, mp)
 	}
-	writeJSON(w, http.StatusOK, out)
+	return out
 }
 
 // handleOpenMeeting is the audited "open in Fireflies" path. Mirrors
