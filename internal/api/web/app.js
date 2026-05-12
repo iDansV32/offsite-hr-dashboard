@@ -34,6 +34,7 @@ const state = {
   sourceTargetNoteId: null, // which note the add-source modal is acting on
   meetings: [],            // M3.1a — populated by refreshMeetings
   meetingsSyncStatus: null, // M3.5 — { lastSyncedAt, visibleMeetingCount, freshness }
+  stagedNotePickup: null,   // M3.4.1 Stage 3 — { text, contractorId } from sessionStorage
 };
 
 // --- API helpers -----------------------------------------------------
@@ -493,12 +494,107 @@ async function logout() {
 async function loadContractors() {
   state.contractors = await api('GET', '/api/contractors');
   renderSidebar();
-  // Auto-select the first active contractor on initial load so the
-  // lead lands on a populated workspace rather than the placeholder.
-  // Server sorts by started_at ASC, so this picks the longest-
-  // tenured relationship.
-  if (!state.currentContractorId && state.contractors.active.length > 0) {
-    await selectContractor(state.contractors.active[0].id);
+  // M3.4.1 Stage 3 — if a transcript staged a note before the
+  // navigation back to /, prefer the staged contractor id over
+  // the default auto-selection so the staged text lands in the
+  // right composer. Falls back to the longest-tenured contractor
+  // when no staging is pending or the staged contractor isn't in
+  // the lead's active list (e.g., relationship ended between the
+  // transcript view and the dashboard load).
+  let preselectId = null;
+  const stagedPickup = readStagedNotePickup();
+  if (stagedPickup) {
+    // Stash the payload in state so renderComposerState can
+    // apply it when the composer is rendered (and unlocked).
+    state.stagedNotePickup = stagedPickup;
+    if (stagedPickup.contractorId) {
+      const inActive = state.contractors.active.some(c => c.id === stagedPickup.contractorId);
+      if (inActive) preselectId = stagedPickup.contractorId;
+    }
+  }
+  if (!state.currentContractorId) {
+    if (preselectId) {
+      await selectContractor(preselectId);
+    } else if (state.contractors.active.length > 0) {
+      // Server sorts by started_at ASC; longest-tenured first.
+      await selectContractor(state.contractors.active[0].id);
+    }
+  }
+}
+
+// readStagedNotePickup pulls (and clears) the staged-note payload
+// from sessionStorage. Called once per dashboard load. Returns
+// null when no staging is pending OR the payload is malformed.
+// The pickup is intentionally one-shot — calling twice on the
+// same dashboard load returns the payload once, then null.
+function readStagedNotePickup() {
+  try {
+    const raw = sessionStorage.getItem(STAGED_NOTE_KEY);
+    if (!raw) return null;
+    sessionStorage.removeItem(STAGED_NOTE_KEY);
+    // Two payload shapes are supported:
+    //   - JSON object: {text, contractorId} (transcript stage)
+    //   - Plain string: just the text (legacy / sessionStorage fallback)
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && parsed.text) {
+        return parsed;
+      }
+    } catch (_) { /* not JSON, treat as plain text */ }
+    if (typeof raw === 'string' && raw.length > 0) {
+      return { text: raw, contractorId: null };
+    }
+    return null;
+  } catch (e) {
+    console.warn('staged-note pickup failed:', e);
+    return null;
+  }
+}
+
+// state.stagedNotePickup is set during init() and consumed once
+// by renderComposerState. We hold the payload until the composer
+// is actually visible so the textarea exists to receive it.
+function applyStagedNotePickup() {
+  if (!state.stagedNotePickup) return;
+  const bodyTA = document.getElementById('composer-body');
+  if (!bodyTA || bodyTA.disabled) return;
+  bodyTA.value = state.stagedNotePickup.text;
+  // The locked nudge per M3.4.1 §7e + amendment 8. Show it
+  // inline below the textarea so the lead sees it before they
+  // press Save. Cleared automatically once the lead edits or
+  // submits.
+  showStagedNoteNudge('Review and rewrite in your own words before saving.');
+  state.stagedNotePickup = null;
+  bodyTA.focus();
+  // Move caret to end so the lead can immediately edit.
+  const len = bodyTA.value.length;
+  bodyTA.setSelectionRange(len, len);
+}
+
+function showStagedNoteNudge(text) {
+  const composer = document.getElementById('composer');
+  if (!composer) return;
+  let nudge = composer.querySelector('.composer__staged-nudge');
+  if (!nudge) {
+    nudge = document.createElement('p');
+    nudge.className = 'composer__staged-nudge';
+    const submit = document.getElementById('composer-submit');
+    if (submit && submit.parentNode) {
+      submit.parentNode.insertBefore(nudge, submit);
+    } else {
+      composer.appendChild(nudge);
+    }
+  }
+  nudge.textContent = text;
+  // Clear the nudge once the lead starts editing — they've seen
+  // it; keeping it pinned past the first keystroke is nagging.
+  const bodyTA = document.getElementById('composer-body');
+  if (bodyTA) {
+    const clearOnce = () => {
+      if (nudge && nudge.parentNode) nudge.parentNode.removeChild(nudge);
+      bodyTA.removeEventListener('input', clearOnce);
+    };
+    bodyTA.addEventListener('input', clearOnce);
   }
 }
 
@@ -1257,6 +1353,11 @@ function renderComposerState() {
     if (blockedNotice) blockedNotice.remove();
     heading.textContent = 'Add to the record';
   }
+  // M3.4.1 Stage 3 — apply any staged-note payload from
+  // sessionStorage (set by the transcript "Use in note" path).
+  // Runs after the textarea is unlocked above; no-op when
+  // nothing is staged or the composer is paused.
+  applyStagedNotePickup();
 }
 
 function startCorrection(noteId) {
@@ -2041,6 +2142,156 @@ async function renderMeetingDetailView(params) {
   } else {
     secondary.textContent = 'Provider postures not signed off; transcripts and AI-assisted prep require provider sign-off before landing here.';
   }
+
+  // M3.4.1 Stage 3 — show the transcript section when Fireflies
+  // posture is configured AND the meeting is available. Stage 4
+  // (lead-prep) adds itself to this same gate-aware reveal flow
+  // when its LLM posture gate clears.
+  const transcriptSection = document.getElementById('meeting-detail-transcript-section');
+  if (transcriptSection) {
+    const showTranscript = gs.firefliesPostureSigned &&
+      resp.availabilityStatus !== 'unavailable';
+    transcriptSection.hidden = !showTranscript;
+    if (showTranscript) {
+      wireTranscriptLoad(params.contractorId, resp.id);
+    }
+  }
+}
+
+// M3.4.1 Stage 3 — staging contract (binding from design §7e):
+// the maximum length of a single "Use in note" span. Enforced
+// on the client so a lead can't accidentally drag a 5000-char
+// monologue into the composer.
+const TRANSCRIPT_STAGE_MAX_CHARS = 200;
+
+// Key used in sessionStorage to ferry staged text from the
+// meeting detail page back to the contractor profile composer.
+// sessionStorage is the right vehicle: persists across the
+// full-page navigation back to /, scoped to the tab, cleared on
+// tab close. localStorage would leak across tabs; query params
+// would put transcript text in the URL bar / history.
+const STAGED_NOTE_KEY = 'hr_dashboard_staged_note';
+
+function wireTranscriptLoad(contractorId, meetingId) {
+  const loadBtn = document.getElementById('meeting-detail-transcript-load');
+  if (!loadBtn || loadBtn._wired === meetingId) return;
+  loadBtn._wired = meetingId;
+  loadBtn.onclick = async () => {
+    loadBtn.disabled = true;
+    loadBtn.textContent = 'Loading transcript…';
+    const errEl = document.getElementById('meeting-detail-transcript-error');
+    errEl.hidden = true;
+    errEl.textContent = '';
+    try {
+      const resp = await api(
+        'GET',
+        `/api/contractors/${encodeURIComponent(contractorId)}/meetings/${encodeURIComponent(meetingId)}/transcript`,
+      );
+      const sentences = (resp && resp.sentences) || [];
+      renderTranscriptSentences(sentences, contractorId);
+      loadBtn.hidden = true;
+    } catch (err) {
+      console.error('transcript fetch failed:', err);
+      errEl.textContent = 'Couldn\'t fetch the transcript right now. The audit log recorded the attempt.';
+      errEl.hidden = false;
+      loadBtn.disabled = false;
+      loadBtn.textContent = 'Retry';
+    }
+  };
+}
+
+// renderTranscriptSentences paints the sentence list and wires
+// "Use in note" buttons. Speaker names are verbatim from
+// Fireflies — never joined to people.id (M3.4.1 §12).
+function renderTranscriptSentences(sentences, contractorId) {
+  const listEl = document.getElementById('meeting-detail-transcript-list');
+  const nudgeEl = document.getElementById('meeting-detail-transcript-nudge');
+  if (!listEl) return;
+  listEl.innerHTML = '';
+  if (sentences.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'meeting-detail__transcript-empty';
+    empty.textContent = 'No transcript sentences returned for this meeting.';
+    listEl.appendChild(empty);
+    listEl.hidden = false;
+    nudgeEl.hidden = false;
+    return;
+  }
+  for (const s of sentences) {
+    const wrap = document.createElement('div');
+    wrap.className = 'meeting-detail__transcript-sentence';
+    wrap.setAttribute('role', 'listitem');
+    const meta = document.createElement('span');
+    meta.className = 'meeting-detail__transcript-sentence-meta';
+    meta.textContent = formatTranscriptTimestamp(s.startTimeSec) +
+      (s.speakerName ? ' · ' + s.speakerName : '');
+    const text = document.createElement('span');
+    text.className = 'meeting-detail__transcript-sentence-text';
+    text.textContent = s.text || '';
+    const action = document.createElement('button');
+    action.type = 'button';
+    action.className = 'meeting-detail__transcript-use';
+    action.textContent = 'Use in note';
+    action.setAttribute('aria-label',
+      'Stage this sentence into the contractor profile composer (max 200 characters)');
+    action.onclick = () => stageTranscriptText(s.text || '', contractorId);
+    wrap.appendChild(meta);
+    wrap.appendChild(text);
+    wrap.appendChild(action);
+    listEl.appendChild(wrap);
+  }
+  listEl.hidden = false;
+  nudgeEl.hidden = false;
+}
+
+// stageTranscriptText caps the staged text at 200 chars and
+// stashes it in sessionStorage, then navigates to the contractor
+// profile. The composer on the profile reads sessionStorage on
+// load (see init() handlers) and pre-populates the textarea with
+// the locked nudge "Review and rewrite in your own words before
+// saving." Staging is NOT a write; nothing audits until the lead
+// presses Save (M3.4.1 §7e binding).
+function stageTranscriptText(text, contractorId) {
+  if (!text) return;
+  const trimmed = String(text);
+  const capped = trimmed.length > TRANSCRIPT_STAGE_MAX_CHARS
+    ? trimmed.slice(0, TRANSCRIPT_STAGE_MAX_CHARS)
+    : trimmed;
+  // JSON-encoded so the contractor profile can route the
+  // pre-populate to the right composer. The contractorId is the
+  // M3.4.1 §6a-asserted scope from the URL we came from — the
+  // dashboard double-checks it's still in the lead's active list
+  // before pre-selecting, so a relationship ending between stage
+  // and pickup degrades to "land on default contractor" rather
+  // than rendering a foreign contractor's composer.
+  try {
+    sessionStorage.setItem(STAGED_NOTE_KEY, JSON.stringify({
+      text: capped,
+      contractorId: contractorId,
+    }));
+  } catch (e) {
+    // sessionStorage can throw (private mode, full quota). The
+    // text is lost in that edge case; the lead can re-stage.
+    console.warn('sessionStorage unavailable for note staging:', e);
+  }
+  // Navigate back to the dashboard. The lead lands on /, sees
+  // the composer pre-populated. Same internal-only navigation
+  // shape the back-link uses.
+  window.location.href = '/';
+}
+
+// formatTranscriptTimestamp turns seconds into a mm:ss (or
+// h:mm:ss for long meetings) display. Used only for the
+// transcript panel; never persisted, never audited.
+function formatTranscriptTimestamp(sec) {
+  if (typeof sec !== 'number' || !isFinite(sec) || sec < 0) return '0:00';
+  const total = Math.floor(sec);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const pad = (n) => (n < 10 ? '0' + n : '' + n);
+  if (h > 0) return h + ':' + pad(m) + ':' + pad(s);
+  return m + ':' + pad(s);
 }
 
 async function init() {

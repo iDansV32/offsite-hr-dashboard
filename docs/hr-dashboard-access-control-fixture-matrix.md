@@ -28,6 +28,10 @@
 >
 > The list + detail endpoints both gain `availabilityStatus` (additive). The sweep itself runs server-side under the existing `fireflies_ingest` purpose (service principal); no new audit purpose, no new policy_owner surface. The sanity-gate refusal contract (strict-greater-than threshold) is enforced inside the meetings package, not at the RLS layer.
 >
+> **M3.4.1 Stage 3 amendment (within v2.1)**: migration 022 creates `audit.transcript_fetches` as the append-only audit surface for the Stage 3 transcript-fetch path (`GET /api/contractors/{cid}/meetings/{mid}/transcript`). RLS: app role can INSERT only (with `actor_id` tx-binding); migration role SELECT for ops. App role cannot read its own audit trail. Transcript content is NEVER stored in the audit row — only `bytes_fetched` + `fetch_outcome` ('delivered' / 'failed' / 'timeout') + `(actor, meeting, request)` provenance.
+>
+> The endpoint stacks three gates: (1) runtime posture gate via `gateStatus()` (Fireflies posture configured in env); (2) route-level scope assertion (`subject_person_id == cid`, same as M3.4.1 Stage 1); (3) RLS + availability gates inside `meetings.LoadTranscript` (lead must see the meeting under `meeting_view`; M3.6-unavailable meetings refuse the fetch). Any pre-fetch deny leaves NO audit row; fetch-phase outcomes (deliver / fail / timeout) all write one row.
+>
 > **Changes from v1.0 → v2.0** (further refinements logged inline; M2.6 swapped the `/api/sources/{id}/open` 302 for an audited HTML interstitial — see edge-case note below):
 > - Added purposes: `request_redaction`, `source_view`.
 > - Added decisions: `deny_already_pending`, `deny_already_redacted`.

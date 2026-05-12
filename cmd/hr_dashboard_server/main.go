@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"offsite.com/hr-dashboard/internal/api"
+	"offsite.com/hr-dashboard/internal/meetings"
 	"offsite.com/hr-dashboard/internal/pulse"
 )
 
@@ -100,6 +101,26 @@ func run() error {
 		slog.Info("pulse: wired", "mailer", "ConsoleMailer", "public_base_url", cfg.PublicBaseURL)
 	} else {
 		slog.Info("pulse: NOT wired (PULSE_RESPONDER_DATABASE_URL is empty)")
+	}
+
+	// M3.4.1 Stage 3 — wire the Fireflies live client when an API
+	// key is configured. Without HR_FIREFLIES_API_KEY the
+	// transcript endpoint refuses (uniform 404). Same env var the
+	// hr_dashboard_fireflies_sync CLI reads; one secret, two
+	// consumers. The Fireflies posture gate (M3.0a) is a separate
+	// runtime check inside the handler — even with the client
+	// wired, the endpoint refuses when the posture isn't
+	// configured per the deploy's env.
+	if ffKey := os.Getenv("HR_FIREFLIES_API_KEY"); ffKey != "" {
+		ffClient, err := meetings.NewLiveClient(ffKey)
+		if err != nil {
+			slog.Error("fireflies: client init failed", "err", err)
+		} else {
+			server = server.WithFirefliesClient(ffClient)
+			slog.Info("fireflies: live client wired")
+		}
+	} else {
+		slog.Info("fireflies: NOT wired (HR_FIREFLIES_API_KEY is empty)")
 	}
 
 	httpServer := &http.Server{

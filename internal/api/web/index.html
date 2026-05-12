@@ -398,6 +398,37 @@
       <h2 class="meeting-detail__section-heading" id="meeting-detail-participants-heading">Participants</h2>
       <ul class="meeting-detail__participants-list" id="meeting-detail-participants"></ul>
     </section>
+    <!-- M3.4.1 Stage 3 — transcript section. Hidden until the
+         Fireflies posture is signed AND the lead has clicked
+         "Load transcript". Lazy-load is deliberate: every fetch
+         lands an audit.transcript_fetches row, so we don't pull
+         on page open. The lead's click is the audit trigger. -->
+    <section class="meeting-detail__transcript"
+             id="meeting-detail-transcript-section"
+             hidden
+             aria-labelledby="meeting-detail-transcript-heading">
+      <header class="meeting-detail__transcript-header">
+        <h2 class="meeting-detail__section-heading" id="meeting-detail-transcript-heading">Transcript</h2>
+        <span class="meeting-detail__transcript-pill"
+              title="Fetched live from Fireflies on demand. Not stored in this dashboard.">
+          Live from Fireflies
+        </span>
+      </header>
+      <p class="meeting-detail__transcript-copy" id="meeting-detail-transcript-copy">
+        Click "Load transcript" to fetch the meeting transcript from Fireflies.
+        Each fetch is recorded in the audit log. The transcript is shown here
+        only for this session — nothing is stored in this dashboard.
+      </p>
+      <button type="button"
+              class="meeting-detail__transcript-load"
+              id="meeting-detail-transcript-load">Load transcript</button>
+      <p class="meeting-detail__transcript-error" id="meeting-detail-transcript-error" hidden></p>
+      <div class="meeting-detail__transcript-list" id="meeting-detail-transcript-list" hidden role="list"></div>
+      <p class="meeting-detail__transcript-nudge" id="meeting-detail-transcript-nudge" hidden>
+        Selecting "Use in note" stages up to 200 characters into the contractor profile composer.
+        Review and rewrite in your own words before saving.
+      </p>
+    </section>
     <!-- Gate-status footer — load-bearing "this surface is honest
          about what it isn't" element. Stage 2/3/4 will replace this
          with the live panels as their posture gates clear. -->

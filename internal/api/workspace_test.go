@@ -253,7 +253,30 @@ func TestMeetingDetailPage_StaysMetadataOnly(t *testing.T) {
 	// summary", etc.) before scanning for forbidden tokens. The
 	// comment documents what the view doesn't show; the scan is
 	// for actual surface leakage.
+	//
+	// M3.4.1 Stage 3 amendment: the transcript section legitimately
+	// landed in this same <main>, so we strip the whole transcript
+	// section before running the Stage 1 metadata-only scan. The
+	// Stage 3 surface has its own dedicated tripwire
+	// (TestMeetingDetailPage_TranscriptSection) that asserts its
+	// shape. The Stage 1 tripwire's role is now scoped to "no
+	// transcript content leaks into the metadata + footer regions."
 	stripped := section
+	// Slice out the entire transcript section first (between
+	// the opening tag and its </section> close).
+	if idx := strings.Index(stripped, `id="meeting-detail-transcript-section"`); idx >= 0 {
+		// Find the start of the <section> tag (walk back).
+		startTag := strings.LastIndex(stripped[:idx], "<section")
+		if startTag < 0 {
+			startTag = idx
+		}
+		// Find the matching </section>.
+		endTag := strings.Index(stripped[startTag:], "</section>")
+		if endTag >= 0 {
+			endTag += startTag + len("</section>")
+			stripped = stripped[:startTag] + stripped[endTag:]
+		}
+	}
 	for _, neg := range []string{
 		`<!-- M3.4.1 Stage 1 — internal meeting detail page. Metadata-only;`,
 		`no transcript, no Fireflies AI summary, no LLM analysis. Each`,
@@ -261,6 +284,11 @@ func TestMeetingDetailPage_StaysMetadataOnly(t *testing.T) {
 		`per docs/M3.4.1-meeting-detail-page-design.md §9. Hidden until`,
 		`the SPA router detects /contractors/{cid}/meetings/{mid} in`,
 		`location.pathname. -->`,
+		`<!-- M3.4.1 Stage 3 — transcript section. Hidden until the`,
+		`Fireflies posture is signed AND the lead has clicked`,
+		`"Load transcript". Lazy-load is deliberate: every fetch`,
+		`lands an audit.transcript_fetches row, so we don't pull`,
+		`on page open. The lead's click is the audit trigger. -->`,
 		`<!-- Gate-status footer — load-bearing "this surface is honest`,
 		`about what it isn't" element. Stage 2/3/4 will replace this`,
 		`with the live panels as their posture gates clear. -->`,
@@ -288,6 +316,67 @@ func TestMeetingDetailPage_StaysMetadataOnly(t *testing.T) {
 	// after stripping the negating-copy comments.
 	if regexp.MustCompile(`(?i)\b(summary|transcript)\b`).MatchString(stripped) {
 		t.Errorf("M3.4.1 Stage 1: meeting-detail view still mentions 'summary' or 'transcript' after stripping known negating copy")
+	}
+}
+
+// TestMeetingDetailPage_TranscriptSection (M3.4.1 Stage 3 tripwire):
+// the meeting-detail view carries the transcript-section DOM hooks
+// and the locked nudge copy. JS toggles visibility on posture +
+// availability; the static-file scan pins the structure.
+//
+// Also asserts the JS render path is present (lazy-load by click,
+// 200-char cap on staging, sessionStorage staging key, locked nudge
+// string identical to the M3.4.1 §7e contract).
+func TestMeetingDetailPage_TranscriptSection(t *testing.T) {
+	html := fetchEmbed(t, "/")
+
+	// HTML markers — the Stage 3 DOM contract.
+	for _, m := range []string{
+		`id="meeting-detail-transcript-section"`,
+		`id="meeting-detail-transcript-load"`,
+		`id="meeting-detail-transcript-list"`,
+		`id="meeting-detail-transcript-nudge"`,
+		`Live from Fireflies`,
+		`Review and rewrite in your own words before saving.`,
+	} {
+		if !strings.Contains(html, m) {
+			t.Errorf("M3.4.1 Stage 3: missing HTML marker %q", m)
+		}
+	}
+
+	// JS markers — the render path + staging contract.
+	js := fetchEmbed(t, "/app.js")
+	for _, m := range []string{
+		`function wireTranscriptLoad`,
+		`function renderTranscriptSentences`,
+		`function stageTranscriptText`,
+		`TRANSCRIPT_STAGE_MAX_CHARS`,
+		`STAGED_NOTE_KEY`,
+		`/api/contractors/${encodeURIComponent(contractorId)}/meetings/${encodeURIComponent(meetingId)}/transcript`,
+		`Review and rewrite in your own words before saving.`,
+	} {
+		if !strings.Contains(js, m) {
+			t.Errorf("M3.4.1 Stage 3: missing JS marker %q", m)
+		}
+	}
+
+	// The 200-char cap must be the literal value 200, not e.g.
+	// 1000 or "unlimited". This is the design's §6 quote cap.
+	if !strings.Contains(js, "TRANSCRIPT_STAGE_MAX_CHARS = 200") {
+		t.Errorf("M3.4.1 Stage 3: TRANSCRIPT_STAGE_MAX_CHARS must be exactly 200; the design's quote cap is binding")
+	}
+
+	// Belt-and-braces: no `localStorage.setItem` for staged text.
+	// sessionStorage is the right scope (per-tab); localStorage
+	// would leak staged transcripts across tabs and survive a
+	// browser close.
+	for _, bad := range []string{
+		`localStorage.setItem('hr_dashboard_staged_note'`,
+		`localStorage.setItem("hr_dashboard_staged_note"`,
+	} {
+		if strings.Contains(js, bad) {
+			t.Errorf("M3.4.1 Stage 3: staged-note text must use sessionStorage, not localStorage; found %q", bad)
+		}
 	}
 }
 

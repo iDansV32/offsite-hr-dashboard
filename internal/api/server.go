@@ -46,6 +46,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"offsite.com/hr-dashboard/internal/auth"
+	"offsite.com/hr-dashboard/internal/meetings"
 	"offsite.com/hr-dashboard/internal/pulse"
 )
 
@@ -105,6 +106,14 @@ type Server struct {
 	pulseRespond     *pulse.RespondService
 	pulseMailer      pulse.Mailer
 	pulsePublicURL   string // base URL used to construct /pulse/{token} links
+
+	// M3.4.1 Stage 3 — Fireflies live client for transcript
+	// fetches. Optional: WithFirefliesClient wires it in
+	// production; tests that don't exercise the transcript
+	// endpoint leave it nil. The transcript handler refuses
+	// (uniform 404) when firefliesClient is nil, matching the
+	// "Fireflies posture not configured" branch of the gate.
+	firefliesClient meetings.FirefliesClient
 }
 
 func NewServer(pool *pgxpool.Pool, cfg Config) (*Server, error) {
@@ -173,6 +182,17 @@ func (s *Server) WithPulse(invite *pulse.InviteService, read *pulse.ReadService,
 	s.pulseRead = read
 	s.pulseRespond = respond
 	s.pulseMailer = mailer
+	return s
+}
+
+// WithFirefliesClient wires the Fireflies live client used by the
+// M3.4.1 Stage 3 transcript endpoint. Optional: when not called,
+// the transcript route refuses (uniform 404) because the deploy
+// hasn't configured a way to actually fetch transcripts. Same
+// shape as WithPulse — explicit opt-in by the boot code rather
+// than implicit reflection over env vars.
+func (s *Server) WithFirefliesClient(client meetings.FirefliesClient) *Server {
+	s.firefliesClient = client
 	return s
 }
 
@@ -412,6 +432,13 @@ func (s *Server) Handler() http.Handler {
 	// contractor id collapses to uniform 404 AFTER the load
 	// succeeds but BEFORE any rendering.
 	apiMux.HandleFunc("GET /api/contractors/{cid}/meetings/{mid}", s.handleContractorMeetingDetail)
+	// M3.4.1 Stage 3 — transcript-sentences endpoint. Gated at
+	// runtime on the Fireflies posture being configured. Same
+	// route-level cid==subject_person_id assertion; refuses with
+	// uniform 404 on any gate failure (posture, scope, RLS,
+	// availability). Writes one audit.transcript_fetches row per
+	// attempt; transcript content is NEVER persisted.
+	apiMux.HandleFunc("GET /api/contractors/{cid}/meetings/{mid}/transcript", s.handleContractorMeetingTranscript)
 	// M3.5 sync-status indicator. RLS-only, lead-scoped, no audit
 	// purpose (aggregate counts only). Registered before
 	// /api/meetings/{id} so Go 1.22+ ServeMux's literal-preferred

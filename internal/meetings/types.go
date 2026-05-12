@@ -76,6 +76,25 @@ type FirefliesAttendee struct {
 	DisplayName string
 }
 
+// FirefliesSentence is one element of Fireflies' transcript.sentences[]
+// projection. Stage 3 surface — fetched live on demand, displayed in
+// process memory, never persisted to our DB (constraint 10 binding,
+// M3.4.1 §3).
+//
+// SpeakerName is the verbatim label Fireflies attaches to the sentence
+// (e.g. "John Doe", "Speaker 1"). We do NOT map it to our people.id —
+// M3.4.1 §12 out-of-scope binding: speaker → person mapping would
+// re-introduce a fuzzy join the M3.4 v1.1 hard constraint forbids.
+// The mapping (which person is which Fireflies speaker) flows
+// implicitly through the verified-email participant list, never
+// through string-matching the speaker label.
+type FirefliesSentence struct {
+	Index        int     // 0-based position in the transcript
+	Text         string  // sentence body, verbatim from Fireflies
+	SpeakerName  string  // verbatim label; NOT joined to people.id
+	StartTimeSec float64 // seconds from meeting start
+}
+
 // ClassifiedMeeting is the result of running the classification +
 // mapping heuristics against a Fireflies transcript. The sync upserts
 // rows shaped from this struct.

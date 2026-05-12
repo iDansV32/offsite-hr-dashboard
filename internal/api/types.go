@@ -317,6 +317,32 @@ type meetingParticipantView struct {
 	IsOrganizer bool   `json:"isOrganizer"`
 }
 
+// ---- Meeting transcript (M3.4.1 Stage 3) ----
+
+// meetingTranscriptResponse is the JSON shape served by
+// GET /api/contractors/{cid}/meetings/{mid}/transcript when the
+// Fireflies posture is configured and all RLS / scope / availability
+// gates pass. The sentences come from a live Fireflies fetch and
+// are NEVER persisted in our DB — Cache-Control: no-store on the
+// response extends that contract to the client side.
+//
+// Each sentence carries its index (for ordering), text, speaker
+// name (verbatim from Fireflies — NOT joined to people.id by
+// design; M3.4.1 §12 out-of-scope), and start-time in seconds.
+// Text length is uncapped at the response layer; the lead UI's
+// "Use in note" affordance enforces the 200-char cap per stage
+// span.
+type meetingTranscriptResponse struct {
+	Sentences []meetingTranscriptSentence `json:"sentences"`
+}
+
+type meetingTranscriptSentence struct {
+	Index        int     `json:"index"`
+	Text         string  `json:"text"`
+	SpeakerName  string  `json:"speakerName,omitempty"`
+	StartTimeSec float64 `json:"startTimeSec"`
+}
+
 // ---- Meeting detail page (M3.4.1 Stage 1) ----
 
 // meetingDetailPageResponse is the JSON shape served by

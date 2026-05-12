@@ -137,6 +137,127 @@ func (s *Server) handleContractorMeetingDetail(w http.ResponseWriter, r *http.Re
 	writeJSON(w, http.StatusOK, pageResp)
 }
 
+// handleContractorMeetingTranscript is the M3.4.1 Stage 3
+// endpoint. URL shape:
+//
+//	GET /api/contractors/{cid}/meetings/{mid}/transcript
+//
+// Three gates stack:
+//
+//   1. Posture gate (runtime): refuse if the Fireflies posture
+//      isn't configured in the deploy's env. Same gateStatus()
+//      check the M3.4.1 Stage 1 footer uses for honest copy;
+//      here it's binding (uniform 404 on refusal).
+//   2. Route-level scope assertion (M3.4.1 §6a): the meeting's
+//      subject_person_id must equal {cid}. Mismatch → uniform 404.
+//   3. RLS + availability gates (inside meetings.LoadTranscript):
+//      lead must be able to see the meeting under meeting_view,
+//      and the meeting must be available='available' (an M3.6
+//      tombstone refuses transcript fetch — no point pulling a
+//      Fireflies transcript that's been deleted on Fireflies' side).
+//
+// On allow: the service fetches sentences live, writes one
+// audit.transcript_fetches row (bytes + outcome, NEVER content),
+// and returns the in-memory sentences as JSON. The lead UI MUST
+// NOT persist the response.
+//
+// On any deny: uniform 404. The error class is recorded in the
+// audit row when LoadTranscript reached the fetch phase; pre-
+// fetch denies (scope mismatch, RLS, unavailable) leave no
+// audit row.
+func (s *Server) handleContractorMeetingTranscript(w http.ResponseWriter, r *http.Request) {
+	// Gate 1: posture configured at runtime?
+	if !gateStatus().FirefliesPostureSigned {
+		writeNotFound(w)
+		return
+	}
+	// Gate 1.5: do we have a Fireflies client wired? Production
+	// configures it; tests may run the server without one. The
+	// route silently 404s rather than 500ing — same uniform-shape
+	// contract as the other gates.
+	if s.firefliesClient == nil {
+		writeNotFound(w)
+		return
+	}
+
+	actor, _ := actorFromContext(r.Context())
+	contractorID, err := uuid.Parse(r.PathValue("cid"))
+	if err != nil {
+		writeNotFound(w)
+		return
+	}
+	meetingID, err := uuid.Parse(r.PathValue("mid"))
+	if err != nil {
+		writeNotFound(w)
+		return
+	}
+
+	// Gate 2: route-level scope assertion. Load the meeting under
+	// the existing audited path (ReadMeeting is idempotent w.r.t.
+	// the M3.1a meeting_view audit pair — one extra pair per
+	// transcript request is acceptable; the transcript fetch is a
+	// substantial action), then assert subject==cid.
+	res, err := meetings.ReadMeeting(r.Context(), s.pool, actor.PersonID, meetingID, uuid.New())
+	if err != nil {
+		if errors.Is(err, meetings.ErrUniformNotFound) {
+			writeNotFound(w)
+			return
+		}
+		writeServerError(w, err)
+		return
+	}
+	if res.Detail.SubjectPersonID != contractorID {
+		writeNotFound(w)
+		return
+	}
+
+	// Gate 3 inside LoadTranscript. Use a fresh request_id so the
+	// audit row correlates with this specific transcript fetch
+	// (not the ReadMeeting audit pair above, which has its own).
+	transcriptReqID := uuid.New()
+	result, err := meetings.LoadTranscript(
+		r.Context(), s.pool, s.firefliesClient,
+		actor.PersonID, meetingID, transcriptReqID,
+	)
+	if err != nil {
+		if errors.Is(err, meetings.ErrUniformNotFound) ||
+			errors.Is(err, meetings.ErrTranscriptNotFound) {
+			writeNotFound(w)
+			return
+		}
+		// Live-fetch failure (network, GraphQL error, etc.).
+		// The audit row already landed inside LoadTranscript
+		// with outcome='failed' or 'timeout'. Surface a 502
+		// to the lead UI rather than 404 so the UI can render
+		// a "couldn't reach Fireflies" message instead of
+		// silently hiding the transcript section.
+		writeJSON(w, http.StatusBadGateway, APIError{
+			Code:    "fireflies_unavailable",
+			Message: "Transcript could not be fetched. Try again in a moment.",
+		})
+		return
+	}
+
+	out := meetingTranscriptResponse{
+		Sentences: []meetingTranscriptSentence{},
+	}
+	for _, s := range result.Sentences {
+		out.Sentences = append(out.Sentences, meetingTranscriptSentence{
+			Index:        s.Index,
+			Text:         s.Text,
+			SpeakerName:  s.SpeakerName,
+			StartTimeSec: s.StartTimeSec,
+		})
+	}
+	// Cache-Control: no-store is binding for the transcript
+	// response. The lead's browser must not cache the transcript
+	// across reloads — Stage 3's "never persisted" invariant
+	// extends to the client side.
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	writeJSON(w, http.StatusOK, out)
+}
+
 // handleMeetingsSyncStatus answers the M3.5 sync-status surface for
 // the Meeting intelligence section header. Lead-scoped via RLS —
 // no contractor id in the path because the indicator describes

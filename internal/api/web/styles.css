@@ -1548,3 +1548,133 @@ input:disabled, textarea:disabled, select:disabled, button:disabled {
   border: 1px solid var(--clay-line);
   border-radius: 999px;
 }
+
+/* ---- M3.4.1 Stage 3 — transcript panel ------------------------
+ * Lazy-load button + sentence list + locked-nudge copy. Visual
+ * treatment uses the existing muted palette so the panel reads
+ * as informational, not as a separate "AI region." */
+
+.meeting-detail__transcript {
+  padding: 18px 20px;
+  background: var(--cream-soft);
+  border: 1px solid var(--clay-line);
+  border-radius: 8px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.meeting-detail__transcript-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.meeting-detail__transcript-pill {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #006b8f;
+  background: var(--info-soft);
+  border: 1px solid rgba(0, 163, 255, 0.28);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+.meeting-detail__transcript-copy {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-muted);
+  line-height: 1.5;
+}
+.meeting-detail__transcript-load {
+  align-self: flex-start;
+  font-family: var(--sans);
+  font-size: 13px;
+  color: #fff;
+  background: var(--coral);
+  border: 1px solid var(--coral);
+  border-radius: 4px;
+  padding: 8px 14px;
+  cursor: pointer;
+}
+.meeting-detail__transcript-load:hover { background: var(--coral-hover, #5147e5); }
+.meeting-detail__transcript-load:disabled {
+  background: var(--ink-muted);
+  border-color: var(--ink-muted);
+  cursor: not-allowed;
+}
+.meeting-detail__transcript-error {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-soft);
+  background: var(--cream);
+  border: 1px solid var(--clay-line);
+  border-radius: 4px;
+  padding: 8px 12px;
+}
+.meeting-detail__transcript-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 520px;
+  overflow-y: auto;
+  border: 1px solid var(--clay-line);
+  border-radius: 6px;
+  padding: 10px 12px;
+  background: var(--cream);
+}
+.meeting-detail__transcript-sentence {
+  display: grid;
+  grid-template-columns: max-content 1fr auto;
+  gap: 10px;
+  align-items: start;
+  padding: 4px 6px;
+  font-size: 13px;
+  border-bottom: 1px dashed var(--clay-line);
+}
+.meeting-detail__transcript-sentence:last-child { border-bottom: none; }
+.meeting-detail__transcript-sentence-meta {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+.meeting-detail__transcript-sentence-text { color: var(--ink); line-height: 1.5; }
+.meeting-detail__transcript-use {
+  font-family: var(--sans);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--ink-soft);
+  background: transparent;
+  border: 1px solid var(--clay-line);
+  border-radius: 4px;
+  padding: 2px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.meeting-detail__transcript-use:hover { background: var(--cream-soft); }
+.meeting-detail__transcript-empty {
+  margin: 0;
+  font-size: 13px;
+  font-style: italic;
+  color: var(--ink-muted);
+}
+.meeting-detail__transcript-nudge {
+  margin: 0;
+  font-size: 12px;
+  font-style: italic;
+  color: var(--ink-muted);
+}
+
+/* Composer staged-note nudge (M3.4.1 §7e). Surfaces below the
+ * textarea when a transcript span has been staged in. Muted
+ * palette only — the nudge is informational, not a warning. */
+.composer__staged-nudge {
+  margin: 6px 0 8px;
+  font-size: 12px;
+  font-style: italic;
+  color: var(--ink-muted);
+  padding: 6px 10px;
+  background: var(--cream);
+  border: 1px solid var(--clay-line);
+  border-radius: 4px;
+}

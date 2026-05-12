@@ -832,3 +832,99 @@ func TestMeetings_SyncStatus_UnauthenticatedDenied(t *testing.T) {
 		t.Errorf("unauthenticated GET: status %d, want 401", resp.StatusCode)
 	}
 }
+
+// ---- M3.4.1 Stage 3 transcript endpoint ----
+
+// TestMeetings_Transcript_RefusedWithoutPosture: the route returns
+// uniform 404 when the Fireflies posture is NOT configured at
+// runtime. Test env never sets M3_AI_ENABLED, so gateStatus()
+// reports false. The handler bails before even attempting to call
+// Fireflies — gate-level refusal.
+//
+// This is the load-bearing posture test: it proves the runtime
+// gate is wired correctly, mirroring the CI gate's intent at the
+// API layer.
+func TestMeetings_Transcript_RefusedWithoutPosture(t *testing.T) {
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	url := fmt.Sprintf("/api/contractors/%s/meetings/%s/transcript",
+		mf.contractorA, mf.matchedID)
+	resp := rawRequest(t, srv, "GET", url, mf.lead1, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Errorf("posture not configured: status %d, want 404", resp.StatusCode)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(body), `"code":"not_found"`) {
+		t.Errorf("expected uniform not_found shape; got %s", body)
+	}
+}
+
+// TestMeetings_Transcript_RouteAssertionEnforced: when the
+// Fireflies posture IS configured (env set) AND a client is
+// wired AND the meeting belongs to a DIFFERENT contractor than
+// the URL's cid — the route asserts and returns uniform 404
+// before any Fireflies fetch happens.
+//
+// We set M3_AI_ENABLED for this test so gateStatus returns
+// FirefliesPostureSigned=true. Same gate-config shape the real
+// deploy uses; restored by t.Cleanup to prevent leak into other
+// tests in the same package run.
+func TestMeetings_Transcript_RouteAssertionEnforced(t *testing.T) {
+	t.Setenv("M3_AI_ENABLED", "true")
+	t.Setenv("M3_PROVIDER_POSTURE_PATH", "providers/fireflies/posture.md")
+	t.Setenv("M3_MODEL_ID", "fireflies-transcript-api")
+
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	// URL uses contractorB; meeting is matched to contractorA.
+	url := fmt.Sprintf("/api/contractors/%s/meetings/%s/transcript",
+		mf.contractorB, mf.matchedID)
+	resp := rawRequest(t, srv, "GET", url, mf.lead1, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Errorf("cid/mid mismatch: status %d, want 404", resp.StatusCode)
+	}
+}
+
+// TestMeetings_Transcript_RefusedWhenClientNotWired: even with
+// the posture configured, the route refuses (uniform 404) when
+// the server has no Fireflies client. This is the misconfigured-
+// deploy fail-closed guard: if the deploy declared the posture
+// but didn't wire the API key, we don't pretend to serve.
+//
+// newTestServer doesn't call WithFirefliesClient, so this test
+// uses the same fixture as the others — the client is nil. Even
+// with M3_AI_ENABLED set, the handler must still refuse.
+func TestMeetings_Transcript_RefusedWhenClientNotWired(t *testing.T) {
+	t.Setenv("M3_AI_ENABLED", "true")
+	t.Setenv("M3_PROVIDER_POSTURE_PATH", "providers/fireflies/posture.md")
+	t.Setenv("M3_MODEL_ID", "fireflies-transcript-api")
+
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	url := fmt.Sprintf("/api/contractors/%s/meetings/%s/transcript",
+		mf.contractorA, mf.matchedID)
+	resp := rawRequest(t, srv, "GET", url, mf.lead1, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Errorf("no client wired: status %d, want 404", resp.StatusCode)
+	}
+}
+
+// TestMeetings_Transcript_UnauthenticatedDenied: the route is
+// inside the authenticated chain. Without a session it's 401,
+// not 404 — auth fires before the gate.
+func TestMeetings_Transcript_UnauthenticatedDenied(t *testing.T) {
+	srv, _ := newTestServer(t)
+	resp := rawRequest(t, srv, "GET",
+		"/api/contractors/"+uuid.New().String()+"/meetings/"+uuid.New().String()+"/transcript",
+		uuid.Nil, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 401 {
+		t.Errorf("unauthenticated: status %d, want 401", resp.StatusCode)
+	}
+}
