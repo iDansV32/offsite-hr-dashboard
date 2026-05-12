@@ -698,9 +698,27 @@ function renderMeetings() {
 }
 
 function renderMeetingCard(m) {
-  const wrap = el('article', {
-    className: 'meeting',
-    'aria-label': `Meeting: ${m.title || 'Untitled'}`,
+  // M3.4.1 — the card body becomes a link to the internal meeting
+  // detail page. The contractor id in the URL is REQUIRED for the
+  // route's cid==subject_person_id assertion; it comes from the
+  // current profile context, NOT from the meeting payload (the
+  // backend doesn't echo subject_person_id on the list endpoint
+  // and the design's route-encoded scope makes it the URL's job
+  // to carry that context, not the API response's).
+  //
+  // The existing "Open in Fireflies" affordance stays as a SECOND
+  // click target inside the card — separate button, separate
+  // event handler — so a lead who wants to bypass the internal
+  // page and go straight to Fireflies still can. The external
+  // path is never replaced (M3.4.1 §6c, binding).
+  const detailHref = state.currentContractorId
+    ? `/contractors/${encodeURIComponent(state.currentContractorId)}/meetings/${encodeURIComponent(m.id)}`
+    : null;
+
+  const wrap = el(detailHref ? 'a' : 'article', {
+    className: 'meeting' + (detailHref ? ' meeting--link' : ''),
+    'aria-label': `Meeting: ${m.title || 'Untitled'} — open meeting detail`,
+    ...(detailHref ? { href: detailHref } : {}),
   });
 
   // Header: title, type pill, time.
@@ -729,12 +747,17 @@ function renderMeetingCard(m) {
   }
 
   // Open in Fireflies. Same audited-interstitial pattern as source
-  // links — never render a raw href to the external URL.
+  // links — never render a raw href to the external URL. Click on
+  // this button stops propagation so the card's link to the
+  // internal detail page does NOT fire (the lead chose to bypass
+  // the internal page on purpose).
   const openBtn = el('button', {
     type: 'button',
     className: 'meeting__open',
     'aria-label': `Open meeting "${m.title || 'untitled'}" in Fireflies (audited)`,
-    onclick: () => {
+    onclick: (e) => {
+      e.stopPropagation();
+      e.preventDefault();
       window.open(
         `/api/meetings/${encodeURIComponent(m.id)}/open`,
         '_blank',
@@ -1798,6 +1821,155 @@ async function rejectCurrent() {
   }
 }
 
+// --- M3.4.1 Stage 1: internal meeting detail page ----------------
+
+// MEETING_DETAIL_PATH_RE matches /contractors/{cid}/meetings/{mid}
+// where cid + mid are uuids. The SPA router uses this to decide
+// when to render the meeting-detail view vs the default dashboard.
+// Strict on uuid shape so a typo'd URL falls through to the
+// default view (and the server's spa-fallback handler still
+// served index.html, so the lead doesn't get a hard 404).
+const MEETING_DETAIL_PATH_RE = /^\/contractors\/([0-9a-fA-F-]{36})\/meetings\/([0-9a-fA-F-]{36})\/?$/;
+
+function meetingDetailRouteParams(pathname) {
+  const m = MEETING_DETAIL_PATH_RE.exec(pathname || '');
+  if (!m) return null;
+  return { contractorId: m[1], meetingId: m[2] };
+}
+
+// renderMeetingDetailView is the M3.4.1 Stage 1 view. Toggles the
+// detail-page <main>, hides the other top-level views, fetches the
+// scoped detail endpoint, and paints metadata. Hard 404 on the
+// fetch lands in the "not available" dead-end (the same uniform-
+// 404 shape the backend returns on cid/mid mismatch or RLS deny).
+async function renderMeetingDetailView(params) {
+  // Hide every other top-level view.
+  const signin = $('#signin-view');
+  const layout = $('#layout');
+  const queue = $('#queue-view');
+  const detail = $('#meeting-detail-view');
+  if (signin) signin.hidden = true;
+  if (layout) layout.hidden = true;
+  if (queue) queue.hidden = true;
+  if (!detail) return;
+  detail.hidden = false;
+
+  // Back-link points to the contractor profile. The dashboard
+  // renders the contractor by default; refining the back URL to
+  // pre-select the contractor is a Stage-2-and-later polish.
+  const back = $('#meeting-detail-back');
+  if (back) {
+    back.setAttribute('href', `/`);
+    back.onclick = (e) => {
+      // Use history.back if we got here from the dashboard so the
+      // lead's scroll position is preserved; otherwise a plain
+      // navigation to /. Both honour the SPA's reload-on-arrival
+      // behaviour because Stage 1 doesn't keep dashboard state
+      // across the meeting page.
+      if (document.referrer && document.referrer.indexOf(window.location.origin) === 0) {
+        e.preventDefault();
+        history.back();
+      }
+    };
+  }
+
+  // Hide content panels while loading.
+  $('#meeting-detail-loading').hidden = false;
+  $('#meeting-detail-notfound').hidden = true;
+
+  let resp;
+  try {
+    resp = await api(
+      'GET',
+      `/api/contractors/${encodeURIComponent(params.contractorId)}/meetings/${encodeURIComponent(params.meetingId)}`,
+    );
+  } catch (err) {
+    console.error('renderMeetingDetailView failed:', err);
+    $('#meeting-detail-loading').hidden = true;
+    $('#meeting-detail-notfound').hidden = false;
+    return;
+  }
+  $('#meeting-detail-loading').hidden = true;
+
+  if (!resp || !resp.id) {
+    $('#meeting-detail-notfound').hidden = false;
+    return;
+  }
+
+  // Title + type + time.
+  $('#meeting-detail-title').textContent = resp.title || '(untitled)';
+  const typeEl = $('#meeting-detail-type');
+  typeEl.textContent = ({
+    one_on_one: '1:1',
+    internal: 'Internal',
+    client_call: 'Client call',
+    unknown: 'Unclassified',
+  })[resp.meetingType] || resp.meetingType || '';
+  typeEl.className = `meeting-detail__type meeting-detail__type--${resp.meetingType || 'unknown'}`;
+  $('#meeting-detail-when').textContent = formatMeetingTime(resp.startedAt, resp.durationMinutes);
+
+  // Sync freshness — per-meeting, server-classified. The badge
+  // uses the same dot variants + relative-time helper M3.5 uses
+  // for the global indicator; this just operates on one row.
+  const syncWrap = $('#meeting-detail-sync');
+  const syncDot = $('#meeting-detail-sync-dot');
+  const syncText = $('#meeting-detail-sync-text');
+  if (resp.freshness) {
+    syncDot.className = 'meeting-detail__sync-dot meeting-detail__sync-dot--' + resp.freshness;
+    syncText.textContent = resp.freshness === 'fresh' || resp.freshness === 'stale'
+      ? `Fireflies last synced ${relativeAgo(resp.lastSeenAt)}`
+      : '';
+    syncWrap.hidden = !syncText.textContent;
+  } else {
+    syncWrap.hidden = true;
+  }
+
+  // Metadata dl.
+  const organiser = resp.organizerName || resp.organizerEmail || '—';
+  $('#meeting-detail-organizer').textContent = organiser;
+  $('#meeting-detail-duration').textContent = resp.durationMinutes
+    ? `${resp.durationMinutes} minutes`
+    : '—';
+  $('#meeting-detail-date').textContent = formatMeetingTime(resp.startedAt, 0).replace(/\s*\(.*\)\s*$/, '');
+
+  // Participants list.
+  const partUL = $('#meeting-detail-participants');
+  partUL.innerHTML = '';
+  for (const p of (resp.participants || [])) {
+    const label = p.displayName ? `${p.displayName} <${p.email}>` : p.email;
+    const badges = [];
+    if (p.isOrganizer) badges.push('organiser');
+    if (p.isInternal) badges.push('internal');
+    const badgeText = badges.length ? ` · ${badges.join(', ')}` : '';
+    partUL.appendChild(el('li', { className: 'meeting-detail__participant' }, label + badgeText));
+  }
+
+  // Open in Fireflies — routes through the same audited
+  // interstitial. The page's button delegates to /open exactly
+  // like the card's button does.
+  const openBtn = $('#meeting-detail-open');
+  openBtn.onclick = () => {
+    window.open(
+      `/api/meetings/${encodeURIComponent(resp.id)}/open`,
+      '_blank',
+      'noopener,noreferrer',
+    );
+  };
+
+  // Gate-status footer — copy depends on which postures the deploy
+  // declares as configured. Honest no-AI message in every state
+  // until later stages land.
+  const gs = resp.gateStatus || {};
+  const secondary = $('#meeting-detail-footer-secondary');
+  if (gs.firefliesPostureSigned && gs.llmPostureSigned) {
+    secondary.textContent = 'Both provider postures signed off; transcript and lead prep will appear here in a future slice.';
+  } else if (gs.firefliesPostureSigned) {
+    secondary.textContent = 'Fireflies posture signed; transcripts and summaries will appear here in a future slice.';
+  } else {
+    secondary.textContent = 'Provider postures not signed off; transcripts and AI-assisted prep require provider sign-off before landing here.';
+  }
+}
+
 async function init() {
   // Static handlers — these refer to elements that always exist in
   // the DOM regardless of which view is currently visible.
@@ -1875,6 +2047,17 @@ async function init() {
   const ok = await loadActor();
   if (!ok) {
     renderSignInView();
+    return;
+  }
+
+  // M3.4.1 — URL routing. If the path matches the meeting detail
+  // shape, render that view directly; otherwise default to the
+  // role-based view. The detail view does not depend on
+  // contractor / timeline state, so it can render without going
+  // through routeByRole's dashboard bootstrap.
+  const detailParams = meetingDetailRouteParams(window.location.pathname);
+  if (detailParams) {
+    await renderMeetingDetailView(detailParams);
     return;
   }
   await routeByRole();

@@ -141,12 +141,15 @@ func LoadSyncStatus(
 		LastSyncedAt:        lastSeen,
 		VisibleMeetingCount: visibleCnt,
 	}
-	status.Freshness = classifyFreshness(lastSeen, visibleCnt, clock())
+	status.Freshness = ClassifyFreshness(lastSeen, visibleCnt, clock())
 	return status, nil
 }
 
-// classifyFreshness is the threshold rule, factored out for unit
-// testing without a database. The boundaries are:
+// ClassifyFreshness is the threshold rule, factored out for unit
+// testing without a database AND for reuse by M3.4.1 Stage 1's
+// per-meeting detail page (which classifies a single row's
+// `last_seen_at` using the same M3.5 thresholds). The boundaries
+// are:
 //
 //   - zero visible meetings → no_visible_meetings_yet
 //     (even if last_seen_at is non-nil somehow, an empty RLS scope
@@ -159,7 +162,7 @@ func LoadSyncStatus(
 // meeting last seen exactly at the boundary counts as fresh. The
 // distinction is academic but worth being explicit about so a
 // future refactor doesn't flip it accidentally.
-func classifyFreshness(lastSeen *time.Time, visibleCount int, now time.Time) Freshness {
+func ClassifyFreshness(lastSeen *time.Time, visibleCount int, now time.Time) Freshness {
 	if visibleCount == 0 || lastSeen == nil {
 		return FreshnessNoVisibleMeetingsYet
 	}

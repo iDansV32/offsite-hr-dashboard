@@ -405,6 +405,13 @@ func (s *Server) Handler() http.Handler {
 	// /open registered before /{id} so the literal segment wins
 	// (matches the sources pattern).
 	apiMux.HandleFunc("GET /api/contractors/{id}/meetings", s.handleListMeetings)
+	// M3.4.1 Stage 1 — meeting detail page endpoint. Lead-scoped
+	// via RLS plus the route-level cid==subject_person_id check
+	// enforced inside the handler (design §6a, binding). Audits
+	// one read-row pair via meetings.ReadMeeting; mismatched
+	// contractor id collapses to uniform 404 AFTER the load
+	// succeeds but BEFORE any rendering.
+	apiMux.HandleFunc("GET /api/contractors/{cid}/meetings/{mid}", s.handleContractorMeetingDetail)
 	// M3.5 sync-status indicator. RLS-only, lead-scoped, no audit
 	// purpose (aggregate counts only). Registered before
 	// /api/meetings/{id} so Go 1.22+ ServeMux's literal-preferred
@@ -452,7 +459,7 @@ func (s *Server) Handler() http.Handler {
 		// in a correctly-built binary.
 		panic(fmt.Sprintf("api: failed to scope embed FS: %v", err))
 	}
-	mux.Handle("/", http.FileServerFS(webSub))
+	mux.Handle("/", spaFallbackHandler(webSub))
 
 	// Outer wrap order (top = outermost):
 	//   RequestLogMiddleware — generates request_id, captures status
@@ -466,6 +473,74 @@ func (s *Server) Handler() http.Handler {
 	// impossible, and we accept that risk to avoid the alternative
 	// (status=0 / status=200 on every panic).
 	return auth.RequestLogMiddleware(recoveryMiddleware(mux))
+}
+
+// spaFallbackHandler wraps the embedded static-file server with a
+// fallback to index.html for any client-side route that doesn't
+// match a real static file. This is what lets the SPA serve
+// arbitrary URLs like /contractors/{cid}/meetings/{mid} (M3.4.1
+// Stage 1) — the browser navigates to the URL, the server
+// returns index.html, and the SPA's JS reads location.pathname
+// and renders the right view.
+//
+// Contract:
+//   - If the requested path resolves to an actual file in the
+//     embed (e.g. "/", "/index.html", "/app.js", "/styles.css"),
+//     serve it normally. The default behaviour of /, which
+//     resolves to index.html via FileServerFS, is preserved.
+//   - Otherwise, serve index.html. The SPA reads
+//     location.pathname client-side and dispatches.
+//
+// API routes are registered with explicit prefixes on apiMux and
+// are not affected by this handler — they win the route match
+// before the fallback fires. The mux registration order
+// (apiMux mounted on / via mux.Handle) means apiMux handles its
+// own 404s for unknown /api/* paths; only paths that miss every
+// registered API prefix reach this fallback. Those are always
+// SPA routes by construction.
+//
+// One subtle case: a path like "/foo.css" that doesn't exist in
+// the embed would also be served index.html under this contract.
+// That's a deliberate choice — the alternative (404 on unknown
+// "asset-like" paths) requires us to enumerate which extensions
+// count as assets, and a future SPA route called e.g. "/about"
+// would then have to dodge the asset list. The browser will
+// surface the wrong-content-type if a developer mistakenly
+// references a missing CSS file; that's a cheap cost in exchange
+// for not having to maintain an asset-extension allowlist.
+func spaFallbackHandler(webSub fs.FS) http.Handler {
+	fileServer := http.FileServerFS(webSub)
+	indexBytes, indexErr := fs.ReadFile(webSub, "index.html")
+	if indexErr != nil {
+		// Embed paths validated at build time; this is unreachable
+		// in a correctly-built binary, same as the fs.Sub call.
+		panic(fmt.Sprintf("api: failed to read embedded index.html: %v", indexErr))
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Root path delegates to FileServerFS so it serves
+		// index.html naturally (preserving the existing
+		// Content-Type, Etag, Last-Modified headers).
+		clean := r.URL.Path
+		if clean == "" || clean == "/" {
+			fileServer.ServeHTTP(w, r)
+			return
+		}
+		// Check whether the requested path exists in the embed.
+		// fs.Stat returns nil error iff the file exists. Strip
+		// the leading "/" because embed FS paths are relative.
+		if _, err := fs.Stat(webSub, strings.TrimPrefix(clean, "/")); err == nil {
+			fileServer.ServeHTTP(w, r)
+			return
+		}
+		// Unknown path → serve index.html. The SPA's JS reads
+		// location.pathname and dispatches. We write the bytes
+		// directly rather than redirecting so the URL is preserved
+		// (the SPA needs to see /contractors/.../meetings/... in
+		// location.pathname).
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(indexBytes)
+	})
 }
 
 // handleHealthz reports process liveness. Does not touch the database,

@@ -159,16 +159,18 @@ func ReadMeeting(
 				firefliesURL  string
 				title         string
 				subjectN      *uuid.UUID
+				lastSeenAt    time.Time
 			)
 			err = tx.QueryRow(ctx, `
 				SELECT id, fireflies_meeting_id, started_at, duration_minutes,
 				       title, organizer_email, organizer_name, fireflies_url,
-				       meeting_link, meeting_type::text, subject_person_id
+				       meeting_link, meeting_type::text, subject_person_id,
+				       last_seen_at
 				FROM meeting_records
 				WHERE id = $1`, meetingID,
 			).Scan(&detail.ID, &ffID, &startedAt, &durationN, &title,
 				&organizerEm, &organizerNm, &firefliesURL, &meetingLinkN,
-				&meetingType, &subjectN)
+				&meetingType, &subjectN, &lastSeenAt)
 			if errors.Is(err, pgx.ErrNoRows) {
 				decision = audit.DenyNoGrant
 				return nil
@@ -194,6 +196,7 @@ func ReadMeeting(
 				detail.MeetingLink = *meetingLinkN
 			}
 			detail.MeetingType = MeetingType(meetingType)
+			detail.LastSeenAt = lastSeenAt
 			if subjectN != nil {
 				detail.SubjectPersonID = *subjectN
 				subjectID = *subjectN

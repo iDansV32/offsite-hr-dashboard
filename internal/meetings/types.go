@@ -122,6 +122,13 @@ type MeetingListItem struct {
 
 // MeetingDetail is the metadata returned by the audited detail
 // endpoint. Includes the full participant list.
+//
+// M3.4.1 Stage 1: LastSeenAt is surfaced so the meeting detail
+// page can render a per-meeting sync-freshness badge using the
+// same M3.5 fresh/stale thresholds. The field is server-side
+// only on the detail endpoint; the M3.1a list endpoint
+// (handleListMeetings) does NOT surface it — the global
+// indicator there comes from /api/meetings/sync-status.
 type MeetingDetail struct {
 	ID                 uuid.UUID
 	FirefliesMeetingID string
@@ -134,6 +141,7 @@ type MeetingDetail struct {
 	MeetingLink        string
 	MeetingType        MeetingType
 	SubjectPersonID    uuid.UUID
+	LastSeenAt         time.Time
 	Participants       []MeetingParticipantView
 }
 

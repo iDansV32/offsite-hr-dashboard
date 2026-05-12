@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -51,6 +52,111 @@ func (s *Server) handleListMeetings(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// handleContractorMeetingDetail is the M3.4.1 Stage 1 endpoint
+// powering the internal meeting detail page. URL shape:
+//
+//	GET /api/contractors/{cid}/meetings/{mid}
+//
+// Contract:
+//   - Loads the meeting through the existing audited path
+//     (meetings.ReadMeeting → one audit-row pair lands).
+//   - After the audited load succeeds, asserts that
+//     meeting.subject_person_id == cid. A mismatch is a uniform
+//     404 even when the lead can see both records — this is the
+//     M3.4.1 §6a "route assertion absolute" contract. RLS alone
+//     is not sufficient; the URL itself encodes scope.
+//   - Builds the response: M3.1a metadata + M3.5-style per-meeting
+//     sync freshness + M3.0a gate-status snapshot. NO AI fields,
+//     NO transcript, NO summary — Stage 1 is metadata-only.
+//
+// Stages 2-4 will not extend this handler — each future panel
+// gets its own endpoint behind its own posture gate so the
+// gate-status logic stays in one place. This handler's response
+// shape is therefore frozen as metadata-only by design.
+func (s *Server) handleContractorMeetingDetail(w http.ResponseWriter, r *http.Request) {
+	actor, _ := actorFromContext(r.Context())
+
+	contractorID, err := uuid.Parse(r.PathValue("cid"))
+	if err != nil {
+		writeNotFound(w)
+		return
+	}
+	meetingID, err := uuid.Parse(r.PathValue("mid"))
+	if err != nil {
+		writeNotFound(w)
+		return
+	}
+
+	res, err := meetings.ReadMeeting(r.Context(), s.pool, actor.PersonID, meetingID, uuid.New())
+	if err != nil {
+		if errors.Is(err, meetings.ErrUniformNotFound) {
+			writeNotFound(w)
+			return
+		}
+		writeServerError(w, err)
+		return
+	}
+
+	// Route-level scope assertion (M3.4.1 §6a, binding).
+	// The lead may legitimately have RLS access to both this
+	// meeting and the contractor in the URL, but if the meeting's
+	// subject is a DIFFERENT contractor on the lead's crew, this
+	// URL is wrong and the page must not render. Uniform 404
+	// matches the existing M3.1a deny shape; no oracle leak.
+	if res.Detail.SubjectPersonID != contractorID {
+		writeNotFound(w)
+		return
+	}
+
+	// Per-meeting freshness uses the same M3.5 thresholds; we
+	// compute it server-side so clock skew between server and
+	// browser does not drift the badge. The classifyFreshness
+	// helper treats "count=1, non-nil lastSeen" exactly as the
+	// global-scope path does — fresh if within FreshWindow,
+	// stale otherwise. The no_visible_meetings_yet branch is
+	// structurally impossible here (we just loaded the row).
+	lastSeen := res.Detail.LastSeenAt
+	freshness := meetings.ClassifyFreshness(&lastSeen, 1, time.Now().UTC())
+
+	out := meetingDetailResponse{
+		ID:               res.Detail.ID.String(),
+		Title:            res.Detail.Title,
+		StartedAt:        formatTime(res.Detail.StartedAt),
+		DurationMinutes:  res.Detail.DurationMinutes,
+		OrganizerEmail:   res.Detail.OrganizerEmail,
+		OrganizerName:    res.Detail.OrganizerName,
+		MeetingType:      string(res.Detail.MeetingType),
+		FirefliesURL:     res.Detail.FirefliesURL,
+		MeetingLink:      res.Detail.MeetingLink,
+		Participants:     []meetingParticipantView{},
+	}
+	for _, p := range res.Detail.Participants {
+		mp := meetingParticipantView{
+			Email:       p.Email,
+			DisplayName: p.DisplayName,
+			IsInternal:  p.IsInternal,
+			IsOrganizer: p.IsOrganizer,
+		}
+		if p.PersonID != uuid.Nil {
+			mp.PersonID = p.PersonID.String()
+		}
+		out.Participants = append(out.Participants, mp)
+	}
+
+	// M3.4.1 Stage 1 additions on the detail-page response shape.
+	// The base meetingDetailResponse stays unchanged so the
+	// existing /api/meetings/{id} surface isn't affected.
+	lastSeenStr := formatTime(res.Detail.LastSeenAt)
+	pageResp := meetingDetailPageResponse{
+		meetingDetailResponse: out,
+		ContractorID:          contractorID.String(),
+		LastSeenAt:            lastSeenStr,
+		Freshness:             string(freshness),
+		GateStatus:            gateStatus(),
+	}
+	writeJSON(w, http.StatusOK, pageResp)
 }
 
 // handleMeetingsSyncStatus answers the M3.5 sync-status surface for

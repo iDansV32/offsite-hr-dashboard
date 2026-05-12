@@ -552,6 +552,177 @@ func TestMeetings_SyncStatus_AggregateOnlyShape(t *testing.T) {
 	}
 }
 
+// ---- M3.4.1 Stage 1 meeting detail page endpoint ----
+
+// TestMeetings_ContractorMeetingDetail_HappyPath: a matched meeting
+// fetched at the scoped URL returns 200 with metadata + sync
+// freshness + gate-status snapshot. No AI-derived fields.
+func TestMeetings_ContractorMeetingDetail_HappyPath(t *testing.T) {
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	url := fmt.Sprintf("/api/contractors/%s/meetings/%s", mf.contractorA, mf.matchedID)
+	body := doRequest(t, srv, "GET", url, mf.lead1, nil)
+
+	var resp struct {
+		ID             string `json:"id"`
+		ContractorID   string `json:"contractorId"`
+		Title          string `json:"title"`
+		MeetingType    string `json:"meetingType"`
+		LastSeenAt     string `json:"lastSeenAt"`
+		Freshness      string `json:"freshness"`
+		FirefliesURL   string `json:"firefliesUrl"`
+		GateStatus     struct {
+			FirefliesPostureSigned bool `json:"firefliesPostureSigned"`
+			LLMPostureSigned       bool `json:"llmPostureSigned"`
+		} `json:"gateStatus"`
+		Participants []struct {
+			Email      string `json:"email"`
+			IsInternal bool   `json:"isInternal"`
+		} `json:"participants"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("decode: %v; body=%s", err, body)
+	}
+	if resp.ID != mf.matchedID.String() {
+		t.Errorf("id: got %s, want %s", resp.ID, mf.matchedID)
+	}
+	if resp.ContractorID != mf.contractorA.String() {
+		t.Errorf("contractorId echo: got %s, want %s", resp.ContractorID, mf.contractorA)
+	}
+	if resp.MeetingType != "one_on_one" {
+		t.Errorf("meetingType: got %q, want one_on_one", resp.MeetingType)
+	}
+	if resp.LastSeenAt == "" {
+		t.Errorf("lastSeenAt: got empty, want non-empty")
+	}
+	if resp.Freshness != "fresh" {
+		t.Errorf("freshness: got %q, want fresh (just-synced fixture)", resp.Freshness)
+	}
+	// Gate status defaults to false/false in tests (no M3_AI_ENABLED
+	// env). The endpoint must STILL serve the page; it's metadata-
+	// only and never depends on the postures.
+	if resp.GateStatus.FirefliesPostureSigned || resp.GateStatus.LLMPostureSigned {
+		t.Errorf("gateStatus: expected both false in test env; got %+v", resp.GateStatus)
+	}
+	if len(resp.Participants) == 0 {
+		t.Errorf("participants: got empty list, want >=1")
+	}
+}
+
+// TestMeetings_ContractorMeetingDetail_RouteAssertionMismatch: the
+// M3.4.1 §6a binding contract. The lead can RLS-see both
+// contractorA (matched meeting's subject) and contractorB (another
+// contractor on their crew), so RLS alone would NOT block a URL
+// like /contractors/{contractorB}/meetings/{contractorA-meeting}.
+// The route's cid==subject_person_id check MUST intercept that and
+// return a uniform 404. This test pins that contract.
+func TestMeetings_ContractorMeetingDetail_RouteAssertionMismatch(t *testing.T) {
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	// Sanity: lead1 should be able to see contractorB too (the
+	// fixture wires both contractors to lead1). If this fixture
+	// assumption changes, this test becomes vacuously true; we
+	// assert it explicitly to keep the test self-validating.
+	bodyB := doRequest(t, srv, "GET", "/api/contractors/"+mf.contractorB.String()+"/meetings", mf.lead1, nil)
+	if !strings.Contains(string(bodyB), `"meetings"`) {
+		t.Fatalf("fixture broken: lead1 cannot see contractorB's meetings endpoint; body=%s", bodyB)
+	}
+
+	// Now the mismatch: meeting is matched to contractorA, but
+	// the URL uses contractorB. Expect uniform 404.
+	mismatchURL := fmt.Sprintf("/api/contractors/%s/meetings/%s", mf.contractorB, mf.matchedID)
+	resp := rawRequest(t, srv, "GET", mismatchURL, mf.lead1, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Errorf("cid/mid mismatch: status %d, want 404", resp.StatusCode)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(body), `"code":"not_found"`) {
+		t.Errorf("expected uniform not_found shape; got %s", body)
+	}
+	// Defence-in-depth: no fireflies URL or meeting title in the
+	// deny body. The route assertion must not leak meeting
+	// metadata back through the 404.
+	if strings.Contains(string(body), "fireflies") || strings.Contains(string(body), "Matched 1:1") {
+		t.Errorf("deny body leaked meeting metadata: %s", body)
+	}
+}
+
+// TestMeetings_ContractorMeetingDetail_AmbiguousMeeting404: a meeting
+// with mapping_status='ambiguous' (subject_person_id NULL) can be
+// referenced from any contractor URL — every one of them is a
+// mismatch because NULL != any-uuid. Uniform 404.
+func TestMeetings_ContractorMeetingDetail_AmbiguousMeeting404(t *testing.T) {
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+	url := fmt.Sprintf("/api/contractors/%s/meetings/%s", mf.contractorA, mf.ambiguousID)
+	resp := rawRequest(t, srv, "GET", url, mf.lead1, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Errorf("ambiguous meeting: status %d, want 404", resp.StatusCode)
+	}
+}
+
+// TestMeetings_ContractorMeetingDetail_CrossLeadDenied: lead2
+// (unrelated to the seeded meeting) gets a uniform 404 from RLS.
+// This catches a regression where the route assertion's
+// short-circuit accidentally skips ReadMeeting's audit-row pair.
+func TestMeetings_ContractorMeetingDetail_CrossLeadDenied(t *testing.T) {
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+	url := fmt.Sprintf("/api/contractors/%s/meetings/%s", mf.contractorA, mf.matchedID)
+	resp := rawRequest(t, srv, "GET", url, mf.lead2, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Errorf("cross-lead: status %d, want 404", resp.StatusCode)
+	}
+}
+
+// TestMeetings_ContractorMeetingDetail_UnauthenticatedDenied: same
+// shape as the sync-status unauthenticated guard. The endpoint
+// MUST require a session.
+func TestMeetings_ContractorMeetingDetail_UnauthenticatedDenied(t *testing.T) {
+	srv, _ := newTestServer(t)
+	// Any uuid pair will do — we never reach the handler.
+	resp := rawRequest(t, srv, "GET",
+		"/api/contractors/"+uuid.New().String()+"/meetings/"+uuid.New().String(),
+		uuid.Nil, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 401 {
+		t.Errorf("unauthenticated: status %d, want 401", resp.StatusCode)
+	}
+}
+
+// TestMeetings_ContractorMeetingDetail_AggregateOnlyShape: the
+// response carries metadata + Stage 1 additions only. No
+// transcript, no summary, no AI-derived fields. A regression that
+// quietly adds e.g. `summary` or `actionItems` lands here.
+func TestMeetings_ContractorMeetingDetail_AggregateOnlyShape(t *testing.T) {
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+	url := fmt.Sprintf("/api/contractors/%s/meetings/%s", mf.contractorA, mf.matchedID)
+	body := doRequest(t, srv, "GET", url, mf.lead1, nil)
+
+	forbidden := []string{
+		"summary", "overview",
+		"actionItems", "action_items",
+		"topicsDiscussed", "topics_discussed",
+		"outline",
+		"transcript", "sentences",
+		"sentimentLabel", "sentiment_label",
+		"riskTag", "risk_tag",
+		"performanceLabel", "performance_label",
+		"leadPrep", "lead_prep",
+	}
+	for _, bad := range forbidden {
+		if strings.Contains(string(body), bad) {
+			t.Errorf("Stage 1 invariant: response contains forbidden token %q; body=%s", bad, body)
+		}
+	}
+}
+
 // TestMeetings_SyncStatus_UnauthenticatedDenied: like every other
 // /api/ route inside the authenticated chain, the sync-status
 // endpoint must require a session. A request with no actor header

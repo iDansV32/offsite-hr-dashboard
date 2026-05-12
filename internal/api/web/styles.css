@@ -1299,3 +1299,181 @@ input:disabled, textarea:disabled, select:disabled, button:disabled {
     flex-direction: column;
   }
 }
+
+/* ---- M3.4.1 Stage 1: meeting detail page -------------------------
+ * Internal meeting detail surface. Metadata-only; Stages 2/3/4 land
+ * panels here behind their own posture gates. The styling reuses
+ * the M3.5 sync-dot palette + the existing card-detail tokens so
+ * the page feels like part of the dashboard, not a separate app. */
+
+.meeting-detail {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 24px 20px 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.meeting-detail__back-row { margin: 0; }
+.meeting-detail__back {
+  font-family: var(--sans);
+  font-size: 13px;
+  color: var(--ink-soft);
+  text-decoration: none;
+}
+.meeting-detail__back:hover { color: var(--coral); text-decoration: underline; }
+
+.meeting-detail__header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 18px 20px;
+  background: var(--cream-soft);
+  border: 1px solid var(--clay-line);
+  border-radius: 8px;
+  box-shadow: var(--shadow-sm);
+}
+.meeting-detail__breadcrumb {
+  margin: 0;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+.meeting-detail__title {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 22px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.meeting-detail__header-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+.meeting-detail__type {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+  background: var(--cream);
+  border: 1px solid var(--clay-line);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+.meeting-detail__type--client_call { color: #6c1f64; background: #f6e4f1; border-color: #d8b1cc; }
+.meeting-detail__type--one_on_one { color: var(--ink-soft); }
+.meeting-detail__type--internal   { color: var(--ink-soft); }
+.meeting-detail__sync {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-muted);
+  margin-left: auto;
+}
+.meeting-detail__sync-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #8a8a8a;
+}
+.meeting-detail__sync-dot--fresh { background: #3a8a5a; }
+.meeting-detail__sync-dot--stale { background: #c08a2a; }
+.meeting-detail__sync-dot--no_visible_meetings_yet { background: #8a8a8a; }
+.meeting-detail__actions { margin-top: 4px; }
+.meeting-detail__open {
+  font-family: var(--sans);
+  font-size: 13px;
+  color: var(--ink);
+  background: transparent;
+  border: 1px solid var(--clay-line);
+  border-radius: 4px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+.meeting-detail__open:hover { background: var(--cream); }
+
+.meeting-detail__metadata,
+.meeting-detail__participants {
+  padding: 16px 20px;
+  background: var(--cream-soft);
+  border: 1px solid var(--clay-line);
+  border-radius: 8px;
+  box-shadow: var(--shadow-sm);
+}
+.meeting-detail__section-heading {
+  margin: 0 0 10px;
+  font-family: var(--serif);
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.meeting-detail__dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 16px;
+  margin: 0;
+  font-size: 14px;
+}
+.meeting-detail__dl dt { color: var(--ink-muted); }
+.meeting-detail__dl dd { margin: 0; color: var(--ink); }
+
+.meeting-detail__participants-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--ink);
+}
+.meeting-detail__participant {
+  padding: 4px 0;
+  border-bottom: 1px dashed var(--clay-line);
+}
+.meeting-detail__participant:last-child { border-bottom: none; }
+
+.meeting-detail__footer {
+  padding: 14px 20px;
+  background: var(--cream);
+  border: 1px solid var(--clay-line);
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.meeting-detail__footer-primary { margin: 0 0 4px; color: var(--ink-soft); }
+.meeting-detail__footer-secondary { margin: 0; }
+
+.meeting-detail__loading,
+.meeting-detail__notfound {
+  margin: 0;
+  font-size: 13px;
+  font-style: italic;
+  color: var(--ink-muted);
+}
+
+/* Card body becomes a link in M3.4.1 — preserve the article look
+ * but pick up affordances of a clickable surface. */
+.meeting--link {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+.meeting--link:hover {
+  background: var(--cream);
+}
+.meeting--link:focus-visible {
+  outline: 2px solid var(--coral);
+  outline-offset: 3px;
+  border-radius: 6px;
+}

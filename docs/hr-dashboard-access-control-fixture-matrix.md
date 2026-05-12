@@ -22,6 +22,8 @@
 >
 > **M3.5 amendment (within v2.1)**: added two rows for `GET /api/meetings/sync-status` — the aggregate-only sync-freshness indicator that the Meeting intelligence section header renders. The endpoint reuses the `meeting_view` purpose but is RLS-only (no per-call audit) because it returns only `MAX(last_seen_at)` + `COUNT(*)`, no per-record data. The cross-lead "stranger lead" row pins the uniform no-signal response shape (`freshness:"no_visible_meetings_yet"`, `visibleMeetingCount:0`, `lastSyncedAt:null`) so the indicator is structurally incapable of being a cross-tenant oracle.
 >
+> **M3.4.1 Stage 1 amendment (within v2.1)**: added three rows for `GET /api/contractors/{cid}/meetings/{mid}` — the M3.4.1 internal meeting detail page endpoint. The endpoint wraps `meetings.ReadMeeting` (audited; same `meeting_view` purpose as the existing detail path) and adds a route-level scope assertion (`subject_person_id == cid`) that returns uniform 404 on mismatch even when the lead has RLS access to both records. This catches URL-tampering where a lead could otherwise probe meeting-to-contractor relationships by reshuffling the URL params. The endpoint shape is metadata-only by design; Stages 2-4 will add their own posture-gated endpoints rather than extending this one.
+>
 > **Changes from v1.0 → v2.0** (further refinements logged inline; M2.6 swapped the `/api/sources/{id}/open` 302 for an audited HTML interstitial — see edge-case note below):
 > - Added purposes: `request_redaction`, `source_view`.
 > - Added decisions: `deny_already_pending`, `deny_already_redacted`.
@@ -202,6 +204,10 @@ Transcript body is out of scope for all of M3.
 | SVC | fireflies_ingest | M-matched-A SELECT (during upsert) | read (the service can SELECT only under fireflies_ingest, to support ON CONFLICT DO UPDATE) | allow | M3 | `TestSync_Idempotent` (exercises the upsert SELECT-via-RETURNING path) |
 | L1 | meeting_view | sync-status aggregate (GET /api/meetings/sync-status; M3.5) | 200 with `{lastSyncedAt, visibleMeetingCount, freshness}` over RLS-scoped MAX/COUNT — no per-record data | (no per-call audit; aggregate-only, mirrors the list endpoint's no-audit contract) | M3 | `TestMeetings_SyncStatus_FreshForAssignedLead` + `TestMeetings_SyncStatus_AggregateOnlyShape` |
 | L2 | meeting_view | sync-status aggregate (M3.5) when no relationships | 200 with `freshness:"no_visible_meetings_yet"`, `visibleMeetingCount:0`, `lastSyncedAt:null` — uniform no-signal shape (no cross-tenant oracle) | (no per-call audit) | M3 | `TestMeetings_SyncStatus_StrangerLeadGetsNoVisibleSignal` |
+| L1 | meeting_view | M-matched-A (GET /api/contractors/{contractorA}/meetings/{mid}; M3.4.1 Stage 1) | 200 with metadata + per-meeting sync freshness + gate-status snapshot — NO AI fields, NO transcript, NO summary | allow + delivery row (audited via meetings.ReadMeeting) | M3 | `TestMeetings_ContractorMeetingDetail_HappyPath` + `TestMeetings_ContractorMeetingDetail_AggregateOnlyShape` |
+| L1 | meeting_view | M-matched-A (GET /api/contractors/{contractorB}/meetings/{mid}) — route-level scope mismatch (M3.4.1 §6a) | uniform_not_found — route check rejects after RLS would otherwise allow both records | allow on the underlying ReadMeeting (audit pair lands), then the route-level cid check writes a uniform 404 — the audit trail preserves the read attempt for forensics | M3 | `TestMeetings_ContractorMeetingDetail_RouteAssertionMismatch` |
+| L1 | meeting_view | M-ambig-A-B (any contractor in URL; subject NULL) | uniform_not_found | deny_no_grant (subject NULL → RLS no match) | M3 | `TestMeetings_ContractorMeetingDetail_AmbiguousMeeting404` |
+| L2 | meeting_view | M-matched-A (cross-lead; lead2 has no relationship to contractorA) | uniform_not_found | deny_no_grant | M3 | `TestMeetings_ContractorMeetingDetail_CrossLeadDenied` |
 
 ### Pulses (M3.2a) — Read Visibility
 

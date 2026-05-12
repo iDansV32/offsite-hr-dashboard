@@ -348,6 +348,59 @@
     </section>
   </main>
 
+  <!-- M3.4.1 Stage 1 — internal meeting detail page. Metadata-only;
+       no transcript, no Fireflies AI summary, no LLM analysis. Each
+       Stages 2-4 panel will land here behind its own posture gate
+       per docs/M3.4.1-meeting-detail-page-design.md §9. Hidden until
+       the SPA router detects /contractors/{cid}/meetings/{mid} in
+       location.pathname. -->
+  <main class="meeting-detail" id="meeting-detail-view" hidden>
+    <p class="meeting-detail__back-row">
+      <a class="meeting-detail__back" id="meeting-detail-back" href="/">← Back to contractor profile</a>
+    </p>
+    <header class="meeting-detail__header">
+      <p class="meeting-detail__breadcrumb">
+        <span class="meeting-detail__crumb-label">Meeting</span>
+      </p>
+      <h1 class="meeting-detail__title" id="meeting-detail-title">Meeting detail</h1>
+      <div class="meeting-detail__header-row">
+        <span class="meeting-detail__type" id="meeting-detail-type"></span>
+        <span class="meeting-detail__when" id="meeting-detail-when"></span>
+        <span class="meeting-detail__sync" id="meeting-detail-sync" hidden>
+          <span class="meeting-detail__sync-dot" id="meeting-detail-sync-dot" aria-hidden="true"></span>
+          <span id="meeting-detail-sync-text"></span>
+        </span>
+      </div>
+      <div class="meeting-detail__actions">
+        <button type="button" class="meeting-detail__open" id="meeting-detail-open">Open in Fireflies</button>
+      </div>
+    </header>
+    <section class="meeting-detail__metadata" aria-labelledby="meeting-detail-metadata-heading">
+      <h2 class="meeting-detail__section-heading" id="meeting-detail-metadata-heading">Meeting details</h2>
+      <dl class="meeting-detail__dl">
+        <dt>Organiser</dt><dd id="meeting-detail-organizer">—</dd>
+        <dt>Duration</dt><dd id="meeting-detail-duration">—</dd>
+        <dt>Date</dt><dd id="meeting-detail-date">—</dd>
+      </dl>
+    </section>
+    <section class="meeting-detail__participants" aria-labelledby="meeting-detail-participants-heading">
+      <h2 class="meeting-detail__section-heading" id="meeting-detail-participants-heading">Participants</h2>
+      <ul class="meeting-detail__participants-list" id="meeting-detail-participants"></ul>
+    </section>
+    <!-- Gate-status footer — load-bearing "this surface is honest
+         about what it isn't" element. Stage 2/3/4 will replace this
+         with the live panels as their posture gates clear. -->
+    <footer class="meeting-detail__footer" id="meeting-detail-footer">
+      <p class="meeting-detail__footer-primary">Showing meeting metadata only.</p>
+      <p class="meeting-detail__footer-secondary" id="meeting-detail-footer-secondary"></p>
+    </footer>
+    <!-- Error / loading states. The router toggles these so a
+         deliberate 404 lands in a clean dead-end rather than a
+         broken-empty page. -->
+    <p class="meeting-detail__loading" id="meeting-detail-loading" hidden>Loading meeting…</p>
+    <p class="meeting-detail__notfound" id="meeting-detail-notfound" hidden>This meeting is not available for this profile.</p>
+  </main>
+
   <!-- Redaction request modal -->
   <div class="modal" id="redaction-modal" hidden>
     <div class="modal__backdrop" data-close-modal></div>

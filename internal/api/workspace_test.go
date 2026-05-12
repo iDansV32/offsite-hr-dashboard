@@ -209,6 +209,142 @@ func TestMeetingsSection_SyncStatusBadgePresent(t *testing.T) {
 	}
 }
 
+// TestMeetingDetailPage_StaysMetadataOnly (M3.4.1 Stage 1 tripwire):
+// the served meeting-detail view in /index.html carries the Stage
+// 1 markers AND does NOT contain any AI / summary / transcript
+// strings. Future regressions that quietly leak `actionItems`,
+// `summary`, `sentimentLabel`, `transcriptBody`, etc. into the
+// detail view's markup will fail here. Same scan shape as the
+// existing M3.3 `TestMeetingsSection_StaysMetadataOnly` test;
+// independent so a refactor that moves the section can be caught.
+func TestMeetingDetailPage_StaysMetadataOnly(t *testing.T) {
+	html := fetchEmbed(t, "/")
+
+	// Slice the meeting-detail-view <main>.
+	start := strings.Index(html, `id="meeting-detail-view"`)
+	if start < 0 {
+		t.Fatal("meeting-detail-view section not found in /index.html")
+	}
+	end := strings.Index(html[start:], `</main>`)
+	if end < 0 {
+		t.Fatal("meeting-detail-view </main> close not found")
+	}
+	section := html[start : start+end]
+
+	// Required markers — the Stage 1 contract:
+	for _, m := range []string{
+		`id="meeting-detail-title"`,
+		`id="meeting-detail-back"`,
+		`id="meeting-detail-open"`,
+		`id="meeting-detail-organizer"`,
+		`id="meeting-detail-duration"`,
+		`id="meeting-detail-date"`,
+		`id="meeting-detail-participants"`,
+		`id="meeting-detail-footer"`,
+		`id="meeting-detail-sync"`,
+		`Showing meeting metadata only`,
+	} {
+		if !strings.Contains(section, m) {
+			t.Errorf("M3.4.1 Stage 1: missing marker %q in meeting-detail view", m)
+		}
+	}
+
+	// Strip the design-comment block (mentions "transcript", "AI
+	// summary", etc.) before scanning for forbidden tokens. The
+	// comment documents what the view doesn't show; the scan is
+	// for actual surface leakage.
+	stripped := section
+	for _, neg := range []string{
+		`<!-- M3.4.1 Stage 1 — internal meeting detail page. Metadata-only;`,
+		`no transcript, no Fireflies AI summary, no LLM analysis. Each`,
+		`Stages 2-4 panel will land here behind its own posture gate`,
+		`per docs/M3.4.1-meeting-detail-page-design.md §9. Hidden until`,
+		`the SPA router detects /contractors/{cid}/meetings/{mid} in`,
+		`location.pathname. -->`,
+		`<!-- Gate-status footer — load-bearing "this surface is honest`,
+		`about what it isn't" element. Stage 2/3/4 will replace this`,
+		`with the live panels as their posture gates clear. -->`,
+		`<!-- Error / loading states. The router toggles these so a`,
+		`deliberate 404 lands in a clean dead-end rather than a`,
+		`broken-empty page. -->`,
+	} {
+		stripped = strings.ReplaceAll(stripped, neg, "")
+	}
+
+	forbidden := []string{
+		"actionItems", "action_items",
+		"sentimentLabel", "sentiment_label",
+		"riskTag", "risk_tag",
+		"transcriptBody", "transcript_body",
+		"summary_overview", "ai_summary",
+		"leadPrep", "lead_prep",
+	}
+	for _, bad := range forbidden {
+		if strings.Contains(stripped, bad) {
+			t.Errorf("M3.4.1 Stage 1: meeting-detail view leaked forbidden token %q", bad)
+		}
+	}
+	// Generic "summary" / "transcript" word scan (case-insensitive)
+	// after stripping the negating-copy comments.
+	if regexp.MustCompile(`(?i)\b(summary|transcript)\b`).MatchString(stripped) {
+		t.Errorf("M3.4.1 Stage 1: meeting-detail view still mentions 'summary' or 'transcript' after stripping known negating copy")
+	}
+}
+
+// TestMeetingDetailPage_BannedVocabulary (M3.4.1 §5d.ii tripwire):
+// the served /index.html + /app.js carry NONE of the banned-
+// vocabulary words the design forbids in product copy on the
+// lead-prep panel (negatives, performance, risk, sentiment, score,
+// ranking, evaluation).
+//
+// The lead-prep panel itself doesn't ship until Stage 4, but the
+// tripwire fires at the static-file level now so a Stage 2/3
+// refactor cannot quietly introduce one of these words on the
+// page chrome before Stage 4 lands.
+//
+// The negating-copy exemption: the M3.3 pulse tripwire's
+// Amendment-4 doc comment block AND any explicit-forbidden-copy
+// passages must be stripped before the scan. The M3.4.1 design
+// banned-vocabulary list is not currently documented in any
+// served file, so no stripping is required for THIS test — if
+// a future commit adds a doc comment that mentions the banned
+// words, this strip list needs to grow.
+func TestMeetingDetailPage_BannedVocabulary(t *testing.T) {
+	html := fetchEmbed(t, "/")
+	js := fetchEmbed(t, "/app.js")
+
+	// Each banned word as a whole-word case-insensitive regex —
+	// avoids false positives from substrings (e.g. "score" inside
+	// "scoreboard" if such a word ever appeared in unrelated copy).
+	banned := []string{
+		"negatives",
+		"performance",
+		"risk",
+		"sentiment",
+		"score",
+		"ranking",
+		"evaluation",
+	}
+
+	// Negating-copy strips for app.js — none currently needed for
+	// M3.4.1; the existing Amendment-4 pulse comment is allowed
+	// because it doesn't contain the M3.4.1 banned list. If a
+	// future commit lands a comment in app.js mentioning the
+	// banned words, add it to this strip list.
+	htmlStripped := html
+	jsStripped := js
+
+	for _, word := range banned {
+		re := regexp.MustCompile(`(?i)\b` + word + `\b`)
+		if re.MatchString(htmlStripped) {
+			t.Errorf("M3.4.1 §5d.ii banned vocabulary: /index.html contains %q (forbidden in product copy)", word)
+		}
+		if re.MatchString(jsStripped) {
+			t.Errorf("M3.4.1 §5d.ii banned vocabulary: /app.js contains %q (forbidden in product copy)", word)
+		}
+	}
+}
+
 // TestPulseSection_NoForbiddenKeys (M3.3 tripwire): the served
 // /index.html + /app.js carry no forbidden metric keys / labels.
 // Mirrors the M3.2a Amendment-4 tripwire at the static-file level

@@ -77,9 +77,9 @@ func TestClassifyFreshness(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := classifyFreshness(tc.lastSeen, tc.count, now)
+			got := ClassifyFreshness(tc.lastSeen, tc.count, now)
 			if got != tc.want {
-				t.Fatalf("classifyFreshness: got %q, want %q", got, tc.want)
+				t.Fatalf("ClassifyFreshness: got %q, want %q", got, tc.want)
 			}
 		})
 	}

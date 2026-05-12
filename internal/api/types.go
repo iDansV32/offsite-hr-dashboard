@@ -306,6 +306,30 @@ type meetingParticipantView struct {
 	IsOrganizer bool   `json:"isOrganizer"`
 }
 
+// ---- Meeting detail page (M3.4.1 Stage 1) ----
+
+// meetingDetailPageResponse is the JSON shape served by
+// GET /api/contractors/{cid}/meetings/{mid}. It embeds the
+// existing meetingDetailResponse so the metadata fields stay
+// identical to the M3.1a detail endpoint — same titles, dates,
+// participants, organizer, etc. The Stage 1 additions are
+// strictly the page-level context the M3.4.1 detail page
+// needs: which contractor this URL is scoped to (echoed for
+// client-side sanity), a per-meeting sync-freshness pair, and
+// a gate-status snapshot the page's footer renders.
+//
+// AI-derived fields are deliberately absent. Stages 2-4 will
+// add their own endpoints (transcript / Fireflies AI summary /
+// lead prep) behind their own posture gates; THIS response
+// shape is frozen as metadata-only by design.
+type meetingDetailPageResponse struct {
+	meetingDetailResponse
+	ContractorID string             `json:"contractorId"`
+	LastSeenAt   string             `json:"lastSeenAt"`
+	Freshness    string             `json:"freshness"`
+	GateStatus   gateStatusResponse `json:"gateStatus"`
+}
+
 // ---- Meetings sync status (M3.5) ----
 
 // meetingSyncStatusResponse is what GET /api/meetings/sync-status
