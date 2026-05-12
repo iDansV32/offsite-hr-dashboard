@@ -118,6 +118,39 @@ Required frontmatter keys:
 | `expires_at` | date | ISO-8601; the gate refuses if today is >= this date |
 | `notes` | string (optional) | free-form context for a future audit |
 
+## Approval-basis options (operator policy, 2026-05-12)
+
+The frontmatter boolean `zero_retention_or_no_training` is binary;
+the `notes:` field is the substance. A signed posture file's
+notes MUST declare which of the three acceptable approval bases
+the signoff rests on. Reading the boolean in isolation is not
+enough — the OR in the name does not by itself permit indefinite
+retention.
+
+| Template | Basis | When acceptable |
+|---|---|---|
+| **A — true zero retention** | Fireflies (or analogous vendor) does not retain content after processing AND does not train on content. Both verified by signed DPA. | Preferred. Lowest residual risk. |
+| **B — bounded retention + no-training** | Vendor retains for a documented finite period with documented deletion trigger AND does not train on content. Both verified by signed DPA. Indefinite retention is NOT acceptable under this template. | Acceptable when Template A is not available but the DPA explicitly bounds retention. |
+| **C — owner/operator risk-accepted** | No separate DPA reviewed. The operator owns the vendor account, the data is already held by the vendor under the vendor's standard terms, and the dashboard is displaying vendor-held content to authorised internal viewers only. Operator accepts the residual risk explicitly. | Acceptable when the dashboard is a viewer over vendor-held data the operator already controls. Notes MUST state this basis verbatim and name what we are NOT relying on (e.g. "no separate DPA reviewed"). |
+
+The `notes:` field's required shape varies by template:
+
+- **Template A or B**: cite the DPA document name + date, the
+  retention clause reference, the no-training clause reference,
+  the sub-processor list reference, and the reviewer's name.
+- **Template C**: state explicitly (a) no separate DPA reviewed,
+  (b) operator owns the vendor account, (c) data is vendor-held
+  already, (d) dashboard displays vendor-held content to
+  authorised viewers only, (e) any in-app safety controls that
+  bound the risk (e.g. verified-email-matched meetings only,
+  audited fetch, no transcript persistence), and (f) the
+  reviewer's name.
+
+The boolean's literal OR-shape (`zero_retention_or_no_training`)
+is currently a doc-bug logged for a rename slice (M3.0a.1, see
+`docs/M1-status.md` Open follow-ups). Until the rename lands, the
+operator policy above governs interpretation.
+
 ## What the gate intentionally does NOT do
 
 - It does not validate the *content* of the markdown body. The
