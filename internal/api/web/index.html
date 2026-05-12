@@ -510,10 +510,13 @@
       </p>
     </section>
     <!-- Gate-status footer — load-bearing "this surface is honest
-         about what it isn't" element. Stage 2/3/4 will replace this
-         with the live panels as their posture gates clear. -->
+         about what it isn't" element. Stages 2/3/4 panels show up
+         above when their posture gates clear; this footer always
+         describes the CURRENT state of which surfaces are live
+         (set by app.js per gateStatus). Static copy here is the
+         metadata-only fallback used while JS is loading. -->
     <footer class="meeting-detail__footer" id="meeting-detail-footer">
-      <p class="meeting-detail__footer-primary">Showing meeting metadata only.</p>
+      <p class="meeting-detail__footer-primary" id="meeting-detail-footer-primary">Showing meeting metadata only.</p>
       <p class="meeting-detail__footer-secondary" id="meeting-detail-footer-secondary"></p>
     </footer>
     <!-- Error / loading states. The router toggles these so a

@@ -2153,16 +2153,23 @@ async function renderMeetingDetailView(params) {
     banner.hidden = true;
   }
 
-  // Gate-status footer — copy depends on which postures the deploy
-  // declares as configured. Honest no-AI message in every state
-  // until later stages land.
+  // Gate-status footer — describes the CURRENT state of which
+  // surfaces are live, not a roadmap. Each branch says what the
+  // page is actually showing right now AND why anything missing
+  // is missing (which posture is unsigned). M3.4.1 Stages 2/3
+  // (transcript + summary) light up under the Fireflies posture;
+  // Stage 4 (lead prep) requires BOTH postures.
   const gs = resp.gateStatus || {};
+  const primary = $('#meeting-detail-footer-primary');
   const secondary = $('#meeting-detail-footer-secondary');
   if (gs.firefliesPostureSigned && gs.llmPostureSigned) {
-    secondary.textContent = 'Both provider postures signed off; transcript and lead prep will appear here in a future slice.';
+    primary.textContent = 'Showing meeting metadata, Fireflies summary, transcript, and LLM-drafted lead prep.';
+    secondary.textContent = 'Both provider postures signed off. Lead-prep drafts are encrypted at rest with a 7-day window.';
   } else if (gs.firefliesPostureSigned) {
-    secondary.textContent = 'Fireflies posture signed; transcripts and summaries will appear here in a future slice.';
+    primary.textContent = 'Showing meeting metadata, Fireflies summary, and transcript.';
+    secondary.textContent = 'Fireflies posture signed; LLM-vendor posture not signed — the lead-prep panel requires LLM sign-off before landing here.';
   } else {
+    primary.textContent = 'Showing meeting metadata only.';
     secondary.textContent = 'Provider postures not signed off; transcripts and AI-assisted prep require provider sign-off before landing here.';
   }
 

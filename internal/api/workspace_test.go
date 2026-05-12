@@ -838,3 +838,34 @@ func TestComposer_NoCitationControls(t *testing.T) {
 		}
 	}
 }
+
+// TestMeetingDetailPage_NoFutureSliceCopy (M3.4.1 Stage 4 follow-
+// up tripwire): the meeting-detail gate-status footer copy
+// described Stages 2-4 as "will appear here in a future slice"
+// while the slices were still posture-blocked. Now that all four
+// stages have shipped, that phrase is a trust problem: the page
+// says "future slice" while the panels above it are live.
+//
+// This tripwire forbids the legacy phrasing from appearing in
+// either the served HTML or the served JS. The replacement copy
+// (set by app.js per gateStatus) describes the CURRENT state of
+// which panels are live; if a future refactor accidentally
+// reintroduces the old copy, this test fails.
+//
+// Whole-phrase match — substrings of unrelated copy (e.g. "in a
+// future hardening slice" inside a code comment) would false-
+// positive a naive scan. The phrase is specific to the footer.
+func TestMeetingDetailPage_NoFutureSliceCopy(t *testing.T) {
+	for _, path := range []string{"/", "/app.js"} {
+		body := fetchEmbed(t, path)
+		for _, forbidden := range []string{
+			"will appear here in a future slice",
+			"appear here in a future slice",
+		} {
+			if strings.Contains(body, forbidden) {
+				t.Errorf("M3.4.1 follow-up: %s contains legacy gate-status footer copy %q — the panels are live, so the copy must describe the current state, not a roadmap",
+					path, forbidden)
+			}
+		}
+	}
+}
