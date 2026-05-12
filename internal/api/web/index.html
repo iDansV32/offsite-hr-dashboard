@@ -181,6 +181,69 @@
           <p class="meetings__empty" id="meetings-empty" hidden>No Fireflies meetings ingested for this contractor.</p>
         </section>
 
+        <!-- Pulse (M3.2a). Sibling of meeting intelligence and the
+             timeline; metrics are descriptive only (Amendment 4).
+             No score / sentiment / risk surface — the section is the
+             "how is this contractor feeling over time?" loop, not a
+             performance evaluation. -->
+        <section class="pulse" id="pulse" aria-labelledby="pulse-heading">
+          <header class="pulse__header">
+            <h2 class="pulse__heading" id="pulse-heading">Pulse</h2>
+            <span class="pulse__pill" title="Contractor-submitted feedback. Descriptive metrics only — no scoring or risk labels.">Contractor check-ins</span>
+            <button type="button" class="pulse__send" id="pulse-send-btn">Send pulse</button>
+          </header>
+          <p class="pulse__copy">
+            Lightweight check-ins sent to this contractor by email. Your role
+            is to read what they wrote, not interpret it.
+          </p>
+          <div class="pulse__metrics" id="pulse-metrics" aria-live="polite"></div>
+          <p class="pulse__empty" id="pulse-empty" hidden>No pulses sent yet for this contractor.</p>
+        </section>
+
+        <!-- Pulse send modal. Lives outside the section so it can
+             overlay the layout without breaking the section flow. -->
+        <div class="modal" id="pulse-send-modal" hidden>
+          <div class="modal__backdrop" data-close-pulse-send></div>
+          <div class="modal__panel" role="dialog" aria-labelledby="pulse-send-title">
+            <h2 id="pulse-send-title" class="modal__title">Send a pulse check-in</h2>
+            <p class="modal__copy">
+              The contractor will receive a single-use link. Their answers are
+              visible to you and stored encrypted at rest. Non-response is not
+              flagged as risk.
+            </p>
+            <label class="modal__field">
+              <span class="modal__field-label">Template</span>
+              <select id="pulse-send-template">
+                <option value="a17e0001-0000-0000-0000-000000000001">Weekly check-in (weekly)</option>
+                <option value="a17e0002-0000-0000-0000-000000000001">Event reflection (event-based)</option>
+              </select>
+            </label>
+            <div class="pulse__send-event" id="pulse-send-event" hidden>
+              <label class="modal__field">
+                <span class="modal__field-label">Event label (required)</span>
+                <input type="text" id="pulse-send-event-label" placeholder="e.g. Q2 offsite, churn escalation" autocomplete="off">
+              </label>
+              <label class="modal__field">
+                <span class="modal__field-label">Event date (required)</span>
+                <input type="date" id="pulse-send-event-date">
+              </label>
+            </div>
+            <div class="modal__actions">
+              <button type="button" class="modal__cancel" data-close-pulse-send>Cancel</button>
+              <button type="button" class="modal__submit" id="pulse-send-submit">Send pulse</button>
+            </div>
+            <p class="modal__error" id="pulse-send-error" hidden></p>
+            <div class="pulse__preview" id="pulse-send-preview" hidden>
+              <p class="pulse__preview-label">Dev preview link (this environment only):</p>
+              <code class="pulse__preview-url" id="pulse-send-preview-url"></code>
+              <p class="pulse__preview-hint">
+                Copy this link if you need to hand it to the contractor manually.
+                In production the contractor receives it via email.
+              </p>
+            </div>
+          </div>
+        </div>
+
         <section class="timeline" id="timeline" aria-live="polite"></section>
 
         <section class="composer" id="composer">

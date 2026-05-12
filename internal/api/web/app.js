@@ -517,10 +517,12 @@ async function refreshTimeline() {
     renderProfile();
     renderTimeline();
     renderComposerState();
-    // Meetings load in parallel — they're a sibling surface, not part
-    // of the timeline response shape. A failure here should NOT take
-    // the timeline down with it, so we catch separately.
+    // Meetings + pulses load in parallel — they're sibling
+    // surfaces, not part of the timeline response shape. A failure
+    // in either should NOT take the timeline down with it, so we
+    // catch separately.
     refreshMeetings();
+    refreshPulses();
   } catch (err) {
     // Surface the error in the UI rather than silently leaving the
     // user on the placeholder. Network errors, API 4xx/5xx, or JS
@@ -634,6 +636,195 @@ function formatMeetingTime(iso, durationMinutes) {
     return `${base} · ${durationMinutes} min`;
   }
   return base;
+}
+
+// --- Pulse (M3.2a) -------------------------------------------------
+//
+// Descriptive-only metrics per Amendment 4 — no score / sentiment /
+// risk / benchmark surface. The renderer is intentionally a
+// numbers-and-text affair; if a future change adds a colour-banded
+// "health" pill here, that's the regression to catch in code review.
+
+async function refreshPulses() {
+  if (!state.currentContractorId) return;
+  const wrap = $('#pulse-metrics');
+  const empty = $('#pulse-empty');
+  if (!wrap) return;
+  try {
+    state.pulseMetrics = await api('GET', `/api/contractors/${state.currentContractorId}/pulse`);
+  } catch (err) {
+    console.error('refreshPulses failed:', err);
+    state.pulseMetrics = null;
+  }
+  renderPulses();
+  const m = state.pulseMetrics || {};
+  const hasAny =
+    (m.responseRate && (m.responseRate.sent || m.responseRate.responded)) ||
+    (m.trendSeries && m.trendSeries.length) ||
+    (m.latestFreeText && m.latestFreeText.length) ||
+    (m.eventFeedback && m.eventFeedback.length);
+  empty.hidden = !!hasAny;
+}
+
+function renderPulses() {
+  const wrap = $('#pulse-metrics');
+  if (!wrap) return;
+  wrap.innerHTML = '';
+  const m = state.pulseMetrics;
+  if (!m) return;
+
+  // Stat row: latest avg + response rate.
+  const statRow = el('dl', { className: 'pulse__stat-row' });
+  const latestText = (m.latestAverageRating == null || m.latestAverageRating === undefined)
+    ? '—'
+    : Number(m.latestAverageRating).toFixed(1);
+  statRow.appendChild(el('div', { className: 'pulse__stat' },
+    el('dt', {}, 'Latest avg rating'),
+    el('dd', {}, latestText),
+  ));
+  const rr = m.responseRate || { responded: 0, sent: 0, windowDays: 90 };
+  statRow.appendChild(el('div', { className: 'pulse__stat' },
+    el('dt', {}, `Response rate (${rr.windowDays}d)`),
+    el('dd', {}, rr.sent === 0 ? '—' : `${rr.responded}/${rr.sent}`),
+  ));
+  wrap.appendChild(statRow);
+
+  // Trend sparkline — simple flex of bars. No moving average,
+  // no smoothing. Empty placeholder when there's nothing.
+  if (m.trendSeries && m.trendSeries.length > 0) {
+    const trendWrap = el('div', { className: 'pulse__trend',
+      'aria-label': 'Trend of latest average ratings, oldest to most recent.',
+    });
+    const max = 5; // likert_1_5 max
+    for (const p of m.trendSeries) {
+      const h = Math.max(2, Math.round((Number(p.averageRating) / max) * 32));
+      trendWrap.appendChild(el('div', {
+        className: 'pulse__trend-bar',
+        style: `height:${h}px`,
+        title: `${formatDate(p.submittedAt)} · avg ${Number(p.averageRating).toFixed(1)}`,
+      }));
+    }
+    wrap.appendChild(trendWrap);
+  } else {
+    wrap.appendChild(el('p', { className: 'pulse__trend-empty' },
+      'No trend yet — needs at least one responded pulse.'));
+  }
+
+  // Latest free-text — verbatim.
+  if (m.latestFreeText && m.latestFreeText.length > 0) {
+    wrap.appendChild(el('h3', { className: 'pulse__subhead' }, 'Latest free-text answers'));
+    const list = el('div', { className: 'pulse__list' });
+    for (const e of m.latestFreeText) {
+      list.appendChild(renderPulseFreeText(e));
+    }
+    wrap.appendChild(list);
+  }
+
+  // Event-based feedback (if any). Dated by event_date.
+  if (m.eventFeedback && m.eventFeedback.length > 0) {
+    wrap.appendChild(el('h3', { className: 'pulse__subhead' }, 'Event-specific feedback'));
+    const list = el('div', { className: 'pulse__list' });
+    for (const ev of m.eventFeedback) {
+      const item = el('div', { className: 'pulse__entry' });
+      item.appendChild(el('p', { className: 'pulse__entry-head' },
+        el('span', {}, ev.eventLabel || '(no label)'),
+        el('span', {}, ev.eventDate),
+      ));
+      if (ev.freeText && ev.freeText.length > 0) {
+        for (const f of ev.freeText) {
+          item.appendChild(el('p', { className: 'pulse__entry-prompt' }, f.questionPrompt));
+          item.appendChild(el('p', { className: 'pulse__entry-body' }, f.body));
+        }
+      }
+      list.appendChild(item);
+    }
+    wrap.appendChild(list);
+  }
+}
+
+function renderPulseFreeText(entry) {
+  const item = el('div', { className: 'pulse__entry' });
+  item.appendChild(el('p', { className: 'pulse__entry-head' },
+    el('span', { className: 'pulse__entry-prompt' }, entry.questionPrompt || ''),
+    el('span', {}, formatDate(entry.submittedAt)),
+  ));
+  item.appendChild(el('p', { className: 'pulse__entry-body' }, entry.body || ''));
+  return item;
+}
+
+// --- Pulse send modal ---
+
+function openPulseSendModal() {
+  const modal = $('#pulse-send-modal');
+  const err = $('#pulse-send-error');
+  const preview = $('#pulse-send-preview');
+  if (err) { err.hidden = true; err.textContent = ''; }
+  if (preview) preview.hidden = true;
+  // Reset event fields visibility based on the currently-selected template.
+  updatePulseSendEventFieldsVisibility();
+  if (modal && typeof openModal === 'function') {
+    openModal(modal);
+  } else if (modal) {
+    modal.hidden = false;
+  }
+}
+
+function closePulseSendModal() {
+  if (typeof closeModal === 'function') closeModal();
+  const modal = $('#pulse-send-modal');
+  if (modal) modal.hidden = true;
+}
+
+function updatePulseSendEventFieldsVisibility() {
+  const sel = $('#pulse-send-template');
+  const ev = $('#pulse-send-event');
+  if (!sel || !ev) return;
+  // Cadence is encoded in the template option's text; the heuristic
+  // is "the option label includes 'event-based'". Cleaner would be
+  // a per-option data attribute, but the seeded set is tiny.
+  const isEvent = (sel.selectedOptions[0] || {}).text.toLowerCase().includes('event');
+  ev.hidden = !isEvent;
+}
+
+async function submitPulseSend() {
+  const err = $('#pulse-send-error');
+  err.hidden = true; err.textContent = '';
+  const templateId = $('#pulse-send-template').value;
+  const isEvent = !$('#pulse-send-event').hidden;
+  const body = {
+    contractorId: state.currentContractorId,
+    templateId,
+  };
+  if (isEvent) {
+    const label = $('#pulse-send-event-label').value.trim();
+    const date = $('#pulse-send-event-date').value;
+    if (!label || !date) {
+      err.hidden = false;
+      err.textContent = 'Event label and date are required for event-based templates.';
+      return;
+    }
+    body.eventLabel = label;
+    body.eventDate = date;
+  }
+  let resp;
+  try {
+    resp = await api('POST', '/api/pulse/invitations', body);
+  } catch (e) {
+    err.hidden = false;
+    err.textContent = (e && e.message) ? e.message : 'Failed to create pulse.';
+    return;
+  }
+  if (resp && resp.previewUrl) {
+    $('#pulse-send-preview-url').textContent = resp.previewUrl;
+    $('#pulse-send-preview').hidden = false;
+    if (typeof announce === 'function') {
+      announce('Pulse created. Dev preview link is shown below the form.');
+    }
+  } else if (typeof announce === 'function') {
+    announce('Pulse created. The contractor will receive an email.');
+  }
+  // Refresh metrics so the lead sees the new "sent" tick.
+  refreshPulses();
 }
 
 async function submitNote() {
@@ -1342,6 +1533,13 @@ async function init() {
   $('#queue-tab-resolved').addEventListener('click', () => setQueueTab('resolved'));
   $('#queue-tab-pending').addEventListener('keydown', onQueueTabKeydown);
   $('#queue-tab-resolved').addEventListener('keydown', onQueueTabKeydown);
+
+  // Pulse (M3.2a) — modal open / close / submit + template
+  // selector flips the event-fields visibility.
+  $('#pulse-send-btn').addEventListener('click', openPulseSendModal);
+  $$('[data-close-pulse-send]').forEach(b => b.addEventListener('click', closePulseSendModal));
+  $('#pulse-send-submit').addEventListener('click', submitPulseSend);
+  $('#pulse-send-template').addEventListener('change', updatePulseSendEventFieldsVisibility);
 
   // Auth info has to load before we hit /api/me — the latter may
   // attach the dev header, and the sign-in view's affordances depend
