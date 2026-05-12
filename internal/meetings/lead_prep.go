@@ -214,7 +214,11 @@ The words "sentiment", "score", "risk", "ranking", "performance", "evaluation", 
 
 This is a coaching prep, not a scorecard. You are reasoning ABOUT a meeting, not GRADING it.
 
-Output the JSON object now. Do not include any prose before or after the JSON.`
+OUTPUT FORMAT (binding):
+- Output a single RAW JSON object — nothing else.
+- DO NOT wrap the JSON in Markdown code fences (no triple backticks, no language tags).
+- DO NOT include any prose before or after the JSON.
+- The first character of your output MUST be "{". The last character MUST be "}".`
 
 // leadPrepUserPromptTemplate is filled per-generation with the
 // meeting metadata + transcript sentences. Kept as a template
@@ -318,11 +322,6 @@ func GenerateLeadPrep(
 	transcript, err := LoadTranscript(ctx, pool, in.FirefliesClient,
 		in.ActorID, in.MeetingID, uuid.New())
 	if err != nil {
-		// Fail the generation; write a 'failed' audit row to
-		// record the attempt. The transcript-fetch failure is
-		// already captured in audit.transcript_fetches; this
-		// audit.write_attempts row is the generate-side
-		// counterpart.
 		_ = writeGenerateAuditRow(ctx, pool, in, res.Detail.SubjectPersonID,
 			uuid.Nil, "create_failed")
 		return nil, fmt.Errorf("%w: transcript fetch: %w", ErrLeadPrepGenerationFailed, err)
@@ -341,8 +340,25 @@ func GenerateLeadPrep(
 			{Role: "system", Content: leadPrepSystemPrompt},
 			{Role: "user", Content: userPrompt},
 		},
-		Temperature: 0.2, // low — deterministic enough for evidence anchoring
-		MaxTokens:   4096,
+		// Temperature: Moonshot's K-series (incl. kimi-k2.5) refuses
+		// any value other than 1.0 — HTTP 400 "invalid temperature:
+		// only 1 is allowed for this model". The design called for
+		// 0.2 (low-variance, deterministic enough for evidence
+		// anchoring), but the vendor's hard constraint overrides:
+		// we hand off the determinism contract to the post-decode
+		// validator (banned-vocab + no-evidence-no-item + 200-char
+		// quote cap reject ANY hallucinated output). A future
+		// hardening slice could surface this in the posture file
+		// so vendor swaps adjust the value declaratively.
+		Temperature: 1.0,
+		// MaxTokens: kimi-k2.5 is a reasoning model that uses a
+		// separate `reasoning_content` budget for chain-of-thought
+		// BEFORE producing `content`. With max_tokens=4096 the
+		// model burns the budget on reasoning and returns empty
+		// content. Raised to 16k so reasoning + JSON output both
+		// fit. Same future hardening note as Temperature: surface
+		// via posture/config so vendor swaps adjust declaratively.
+		MaxTokens: 16384,
 	})
 	if err != nil {
 		_ = writeGenerateAuditRow(ctx, pool, in, res.Detail.SubjectPersonID,
@@ -572,6 +588,17 @@ func ParseAndValidateLeadPrep(content string) (*LeadPrepReview, error) {
 	if content == "" {
 		return nil, fmt.Errorf("%w: empty content", ErrLeadPrepValidationFailed)
 	}
+	// Defensive: strip a Markdown ```json ... ``` fence if the
+	// model emits one despite the system-prompt instruction not
+	// to. This is SYNTAX repair (removing wrapper tokens), not
+	// content repair — the validator still rejects banned vocab /
+	// missing evidence / oversized quotes inside the JSON. Empty
+	// fence body still fails the json decode below. Kimi-k2.5
+	// (the v1 model) was observed wrapping its JSON in
+	// ```json\n{...}\n``` even with explicit instructions; rather
+	// than fail the generation on a parseable response, the
+	// validator unwraps and proceeds.
+	content = stripJSONCodeFence(content)
 	// Decode + disallow unknown top-level keys. json.Decoder
 	// with DisallowUnknownFields catches the model adding e.g.
 	// "sentiment_score" as a 7th category.
@@ -678,6 +705,41 @@ func hasWord(haystack, word string) bool {
 
 func isWordChar(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+// stripJSONCodeFence removes a Markdown code-fence wrapper if
+// present. Handles:
+//
+//	```json\n{...}\n```
+//	```\n{...}\n```
+//
+// Returns the inner content (trimmed) on a successful unwrap;
+// returns the original input (trimmed) otherwise. The intent is
+// to be a robust forgiveness path for vendor output drift — the
+// system prompt instructs the model to emit raw JSON; this
+// fallback handles the Kimi-k2.5 observation that the model
+// wraps its output in a fence anyway.
+func stripJSONCodeFence(s string) string {
+	s = strings.TrimSpace(s)
+	if !strings.HasPrefix(s, "```") {
+		return s
+	}
+	// Find the end of the opening fence line.
+	nl := strings.Index(s, "\n")
+	if nl < 0 {
+		return s
+	}
+	openTag := strings.TrimSpace(s[3:nl])
+	// Accept "json", "", or any single-token language tag.
+	if openTag != "" && openTag != "json" && strings.ContainsAny(openTag, " \t") {
+		return s
+	}
+	rest := s[nl+1:]
+	end := strings.LastIndex(rest, "```")
+	if end < 0 {
+		return s
+	}
+	return strings.TrimSpace(rest[:end])
 }
 
 // ---- ReadLatestLeadPrep ----

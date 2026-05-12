@@ -60,6 +60,52 @@ func TestParseAndValidateLeadPrep_EmptyContent(t *testing.T) {
 	}
 }
 
+// TestParseAndValidateLeadPrep_StripsMarkdownCodeFence: Kimi
+// K2.5 (and many other instruction-tuned models) wraps JSON
+// output in a ```json ... ``` Markdown fence even when the
+// system prompt explicitly forbids it. The validator strips a
+// well-formed fence before decoding so a parseable response
+// isn't lost to a wrapping syntax quirk. The strip is purely
+// SYNTAX — content validation (banned vocab / evidence rules)
+// still applies to the unwrapped JSON.
+//
+// Sub-cases cover: ```json + ```\n (bare) + leading/trailing
+// whitespace + the lang-tag-on-first-line variant.
+func TestParseAndValidateLeadPrep_StripsMarkdownCodeFence(t *testing.T) {
+	wrapped := []string{
+		"```json\n" + validReviewJSON() + "\n```",
+		"```\n" + validReviewJSON() + "\n```",
+		"   ```json\n" + validReviewJSON() + "\n```   ",
+	}
+	for i, content := range wrapped {
+		review, err := meetings.ParseAndValidateLeadPrep(content)
+		if err != nil {
+			t.Errorf("case %d: validate after fence strip: %v", i, err)
+			continue
+		}
+		if len(review.ClientSignals) != 1 {
+			t.Errorf("case %d: ClientSignals: got %d, want 1", i, len(review.ClientSignals))
+		}
+	}
+}
+
+// TestParseAndValidateLeadPrep_FenceStripStillEnforcesContent:
+// stripping a code fence is syntax-only — banned vocabulary
+// inside the unwrapped JSON still rejects. Defends against a
+// regression where a future fence-stripper rewrite accidentally
+// bypasses the content scan.
+func TestParseAndValidateLeadPrep_FenceStripStillEnforcesContent(t *testing.T) {
+	wrapped := "```json\n" + `{
+		"client_signals": [{"claim": "Client sentiment was positive", "evidence": [{"startTime": 1.0, "quote": "ok"}]}],
+		"wins_to_reinforce": [], "follow_up_questions": [],
+		"possible_friction": [], "unanswered_items": [], "next_1_1_prompts": []
+	}` + "\n```"
+	_, err := meetings.ParseAndValidateLeadPrep(wrapped)
+	if !errors.Is(err, meetings.ErrLeadPrepValidationFailed) {
+		t.Errorf("expected validation failure on banned vocab inside fenced JSON, got %v", err)
+	}
+}
+
 // TestParseAndValidateLeadPrep_InvalidJSON: not-JSON or JSON
 // that doesn't match the schema → rejected.
 func TestParseAndValidateLeadPrep_InvalidJSON(t *testing.T) {
