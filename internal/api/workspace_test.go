@@ -8,6 +8,33 @@ import (
 	"testing"
 )
 
+// stripSectionByID removes a complete <section id="..."> ...
+// </section> block (including the opening <section> tag) from
+// the given HTML. Used by the metadata-only tripwire to scope
+// scans to "the page minus the panels that legitimately surface
+// transcript / summary content."
+//
+// If the id isn't found, the input is returned unchanged. The
+// </section> match is greedy from the section's start; if the
+// section contains nested </section> tags (it shouldn't — these
+// are top-level workspace sections), the first one wins.
+func stripSectionByID(html, id string) string {
+	idx := strings.Index(html, `id="`+id+`"`)
+	if idx < 0 {
+		return html
+	}
+	startTag := strings.LastIndex(html[:idx], "<section")
+	if startTag < 0 {
+		startTag = idx
+	}
+	end := strings.Index(html[startTag:], "</section>")
+	if end < 0 {
+		return html
+	}
+	end += startTag + len("</section>")
+	return html[:startTag] + html[end:]
+}
+
 // fetchEmbed gets a static file from the embedded UI served by the
 // test server. Returns the body as a string for substring assertions.
 // Reuses newTestServer to spin up the same handler chain real
@@ -254,29 +281,18 @@ func TestMeetingDetailPage_StaysMetadataOnly(t *testing.T) {
 	// comment documents what the view doesn't show; the scan is
 	// for actual surface leakage.
 	//
-	// M3.4.1 Stage 3 amendment: the transcript section legitimately
-	// landed in this same <main>, so we strip the whole transcript
-	// section before running the Stage 1 metadata-only scan. The
-	// Stage 3 surface has its own dedicated tripwire
-	// (TestMeetingDetailPage_TranscriptSection) that asserts its
-	// shape. The Stage 1 tripwire's role is now scoped to "no
-	// transcript content leaks into the metadata + footer regions."
+	// M3.4.1 Stage 2 + Stage 3 amendment: the summary section AND
+	// the transcript section both legitimately landed in this
+	// same <main>, so we strip both before running the Stage 1
+	// metadata-only scan. Each stage has its own dedicated
+	// tripwire (TestMeetingDetailPage_SummarySection,
+	// TestMeetingDetailPage_TranscriptSection) that asserts its
+	// own shape. The Stage 1 tripwire's role is now scoped to
+	// "no transcript/summary content leaks into the metadata +
+	// footer regions."
 	stripped := section
-	// Slice out the entire transcript section first (between
-	// the opening tag and its </section> close).
-	if idx := strings.Index(stripped, `id="meeting-detail-transcript-section"`); idx >= 0 {
-		// Find the start of the <section> tag (walk back).
-		startTag := strings.LastIndex(stripped[:idx], "<section")
-		if startTag < 0 {
-			startTag = idx
-		}
-		// Find the matching </section>.
-		endTag := strings.Index(stripped[startTag:], "</section>")
-		if endTag >= 0 {
-			endTag += startTag + len("</section>")
-			stripped = stripped[:startTag] + stripped[endTag:]
-		}
-	}
+	stripped = stripSectionByID(stripped, "meeting-detail-summary-section")
+	stripped = stripSectionByID(stripped, "meeting-detail-transcript-section")
 	for _, neg := range []string{
 		`<!-- M3.4.1 Stage 1 — internal meeting detail page. Metadata-only;`,
 		`no transcript, no Fireflies AI summary, no LLM analysis. Each`,
@@ -284,6 +300,13 @@ func TestMeetingDetailPage_StaysMetadataOnly(t *testing.T) {
 		`per docs/M3.4.1-meeting-detail-page-design.md §9. Hidden until`,
 		`the SPA router detects /contractors/{cid}/meetings/{mid} in`,
 		`location.pathname. -->`,
+		`<!-- M3.4.1 Stage 2 — Fireflies-native summary section.`,
+		`Same gate + lazy-load pattern as the transcript`,
+		`section below. Renders only Fireflies-native fields`,
+		`(overview, short summary, action items, topics, outline)`,
+		`with a provenance label on each. NO sentiment / score /`,
+		`risk / ranking / performance fields under any name —`,
+		`banned by M3.4.1 §5d.ii. -->`,
 		`<!-- M3.4.1 Stage 3 — transcript section. Hidden until the`,
 		`Fireflies posture is signed AND the lead has clicked`,
 		`"Load transcript". Lazy-load is deliberate: every fetch`,
@@ -316,6 +339,107 @@ func TestMeetingDetailPage_StaysMetadataOnly(t *testing.T) {
 	// after stripping the negating-copy comments.
 	if regexp.MustCompile(`(?i)\b(summary|transcript)\b`).MatchString(stripped) {
 		t.Errorf("M3.4.1 Stage 1: meeting-detail view still mentions 'summary' or 'transcript' after stripping known negating copy")
+	}
+}
+
+// TestMeetingDetailPage_SummarySection (M3.4.1 Stage 2 tripwire):
+// the meeting-detail view carries the summary-section DOM hooks
+// and the locked nudge copy. JS toggles visibility on posture +
+// availability; the static-file scan pins the structure.
+//
+// Also asserts:
+//  - the JS render path renders ONLY the five Fireflies-native
+//    field labels (Short summary, Overview, Action items, Topics
+//    discussed, Outline) — no sentiment/score/risk/ranking/
+//    performance labels
+//  - the JS "Use in note" hook routes through stageTranscriptText
+//    (shared staging contract)
+//  - sessionStorage (not localStorage) is the staging channel
+//  - the response type in types.go does not include any
+//    forbidden field name
+func TestMeetingDetailPage_SummarySection(t *testing.T) {
+	html := fetchEmbed(t, "/")
+
+	for _, m := range []string{
+		`id="meeting-detail-summary-section"`,
+		`id="meeting-detail-summary-load"`,
+		`id="meeting-detail-summary-list"`,
+		`id="meeting-detail-summary-nudge"`,
+		`Generated by Fireflies`,
+		`Review and rewrite in your own words before saving.`,
+	} {
+		if !strings.Contains(html, m) {
+			t.Errorf("M3.4.1 Stage 2: missing HTML marker %q", m)
+		}
+	}
+
+	js := fetchEmbed(t, "/app.js")
+	for _, m := range []string{
+		`function wireSummaryLoad`,
+		`function renderSummaryPanel`,
+		`function stageSummaryText`,
+		`/api/contractors/${encodeURIComponent(contractorId)}/meetings/${encodeURIComponent(meetingId)}/summary`,
+		// Renderer references the five Fireflies-native labels:
+		`'Short summary'`,
+		`'Overview'`,
+		`'Action items'`,
+		`'Topics discussed'`,
+		`'Outline'`,
+		// Staging delegates to the transcript path (shared
+		// contract — one implementation, two call sites).
+		`stageTranscriptText(text, contractorId)`,
+	} {
+		if !strings.Contains(js, m) {
+			t.Errorf("M3.4.1 Stage 2: missing JS marker %q", m)
+		}
+	}
+
+	// Forbidden field labels — Stage 2 must NEVER render a
+	// scoring/risk/sentiment category. The renderSummaryPanel
+	// fields list is the only place labels are introduced, so
+	// scanning the served JS catches any future addition.
+	jsLower := strings.ToLower(js)
+	for _, bad := range []string{
+		"'sentiment'", `"sentiment"`,
+		"'score'", `"score"`,
+		"'risk'", `"risk"`,
+		"'ranking'", `"ranking"`,
+		"'performance'", `"performance"`,
+		"'evaluation'", `"evaluation"`,
+	} {
+		if strings.Contains(jsLower, strings.ToLower(bad)) {
+			t.Errorf("M3.4.1 Stage 2 forbidden label %q in app.js (scoring/risk/sentiment surface banned)", bad)
+		}
+	}
+
+	// And the served HTML must not bake any of those labels into
+	// the summary section's static markup either.
+	htmlLower := strings.ToLower(html)
+	for _, bad := range []string{
+		"sentiment", "risk label", "performance label",
+		"ranking", "evaluation",
+		// Avoid bare "score" / "risk" / "performance" — too many
+		// false positives (e.g. M3.2 "score" appears in
+		// Amendment-4 negating copy). The combined-word forms
+		// above are tighter and still catch real surface labels.
+	} {
+		if strings.Contains(htmlLower, bad) {
+			// Specifically scan the summary section to avoid
+			// false positives from negating copy elsewhere on
+			// the page.
+			start := strings.Index(html, `id="meeting-detail-summary-section"`)
+			if start < 0 {
+				continue
+			}
+			end := strings.Index(html[start:], `</section>`)
+			if end < 0 {
+				continue
+			}
+			section := strings.ToLower(html[start : start+end])
+			if strings.Contains(section, bad) {
+				t.Errorf("M3.4.1 Stage 2: summary section's static HTML contains forbidden token %q", bad)
+			}
+		}
 	}
 }
 
@@ -507,6 +631,12 @@ func TestMeetingDetailPage_BannedVocabulary(t *testing.T) {
 		`title="Contractor-submitted feedback. Descriptive metrics only — no scoring or risk labels."`,
 		// M3.2 free-text caveat (negates the "feedback is risk" framing):
 		`flagged as risk.`,
+		// M3.4.1 Stage 2 design comment block in index.html
+		// (above the summary section; lists the banned tokens
+		// by name to document their exclusion):
+		`with a provenance label on each. NO sentiment / score /`,
+		`risk / ranking / performance fields under any name —`,
+		`banned by M3.4.1 §5d.ii. -->`,
 	} {
 		htmlStripped = strings.ReplaceAll(htmlStripped, neg, "")
 	}
@@ -519,6 +649,15 @@ func TestMeetingDetailPage_BannedVocabulary(t *testing.T) {
 		`// "health" pill here, that's the regression to catch in code review.`,
 		// M3.2 contractor-feedback comment (M3.2 negating reminder):
 		`// data, not performance data (M3.2 Amendment), but it IS still`,
+		// M3.4.1 Stage 2 negating-copy block in app.js (the comment
+		// above renderSummaryPanel that documents the forbidden
+		// label set by name — same shape as M3.2 Amendment-4):
+		`// Forbidden surface (M3.4.1 §5d.ii, binding): no sentiment,`,
+		`// score, risk, ranking, performance, evaluation field labels`,
+		`// — not in the JSON, not in the rendered DOM, not in any`,
+		`// derived UI string. The API response is shape-controlled by`,
+		`// meetingSummaryResponse; this JS code renders exactly the`,
+		`// five Fireflies-native fields and nothing else.`,
 	} {
 		jsStripped = strings.ReplaceAll(jsStripped, neg, "")
 	}

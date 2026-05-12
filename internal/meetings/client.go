@@ -30,6 +30,22 @@ type FirefliesClient interface {
 	// failure, non-2xx, GraphQL errors, or auth failure.
 	GetTranscriptSentences(ctx context.Context, firefliesMeetingID string) ([]FirefliesSentence, int, error)
 
+	// GetSummary fetches Fireflies' native summary fields for
+	// ONE meeting on demand (M3.4.1 Stage 2). Same memory-only
+	// contract as GetTranscriptSentences: the FirefliesSummary
+	// is returned for one render's lifetime and MUST NOT be
+	// persisted. Returns the response body size in bytes so the
+	// service layer can record bytes_fetched in
+	// audit.transcript_fetches (under fetch_kind='summary')
+	// without recording the content.
+	//
+	// Projects only Fireflies-native non-scoring fields
+	// (overview, short_summary, action_items, topics_discussed,
+	// outline). Sentiment, engagement, talk-time, and any
+	// scoring surface is NOT projected — banned by M3.4.1
+	// §5d.ii product-copy rules.
+	GetSummary(ctx context.Context, firefliesMeetingID string) (FirefliesSummary, int, error)
+
 	// ListTranscripts paginates the documented transcripts(...) query.
 	// Returns up to `limit` transcripts starting at offset `skip`. The
 	// caller is responsible for paging until a short page comes back.
@@ -150,6 +166,28 @@ query TranscriptSentences($id: String!) {
       text
       speaker_name
       start_time
+    }
+  }
+}
+`
+
+// M3.4.1 Stage 2 — single-transcript query for the summary
+// projection. Five Fireflies-native fields, NO sentiment / no
+// scoring / no engagement metrics. The exclusion is binding:
+// even if Fireflies' API exposes those fields, this query MUST
+// NOT pull them. A future contributor tempted to add them
+// should re-read M3.4.1 §5d.ii (banned vocabulary) + the
+// design's "no scoring surface" position.
+const transcriptSummaryQuery = `
+query TranscriptSummary($id: String!) {
+  transcript(id: $id) {
+    id
+    summary {
+      overview
+      short_summary
+      action_items
+      topics_discussed
+      outline
     }
   }
 }
@@ -315,6 +353,93 @@ type transcriptSentenceRaw struct {
 	StartTime   float64 `json:"start_time"`
 }
 
+// GetSummary implements the Stage 2 summary-fetch contract over
+// HTTPS GraphQL. Same transport + auth shape as the other
+// LiveClient methods. Returns the FirefliesSummary projection
+// (overview, short_summary, action_items, topics_discussed,
+// outline) and len(response body bytes) so the service layer
+// can audit the fetch without inspecting content.
+//
+// Stage 2 audit goes to audit.transcript_fetches with
+// fetch_kind='summary' (migration 023). The transport layer
+// here is content-agnostic; the no-persistence invariant lives
+// in the service caller.
+func (c *LiveClient) GetSummary(ctx context.Context, firefliesMeetingID string) (FirefliesSummary, int, error) {
+	if firefliesMeetingID == "" {
+		return FirefliesSummary{}, 0, errors.New("meetings: GetSummary requires firefliesMeetingID")
+	}
+	vars := map[string]interface{}{"id": firefliesMeetingID}
+	payload, err := json.Marshal(graphqlPayload{Query: transcriptSummaryQuery, Variables: vars})
+	if err != nil {
+		return FirefliesSummary{}, 0, fmt.Errorf("meetings: marshal graphql: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return FirefliesSummary{}, 0, fmt.Errorf("meetings: build request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+c.APIKey)
+
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return FirefliesSummary{}, 0, fmt.Errorf("meetings: post fireflies: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return FirefliesSummary{}, 0, fmt.Errorf("meetings: read response: %w", err)
+	}
+	bytesFetched := len(body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return FirefliesSummary{}, bytesFetched, fmt.Errorf("meetings: fireflies http %d: %s",
+			resp.StatusCode, truncate(string(body), 256))
+	}
+
+	var parsed transcriptSummaryResponse
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return FirefliesSummary{}, bytesFetched, fmt.Errorf("meetings: decode response: %w", err)
+	}
+	if len(parsed.Errors) > 0 {
+		return FirefliesSummary{}, bytesFetched, fmt.Errorf("meetings: fireflies graphql error: %s", parsed.Errors[0].Message)
+	}
+
+	s := parsed.Data.Transcript.Summary
+	out := FirefliesSummary{
+		Overview:        s.Overview,
+		ShortSummary:    s.ShortSummary,
+		ActionItems:     s.ActionItems,
+		Outline:         s.Outline,
+		TopicsDiscussed: make([]string, 0, len(s.TopicsDiscussed)),
+	}
+	out.TopicsDiscussed = append(out.TopicsDiscussed, s.TopicsDiscussed...)
+	return out, bytesFetched, nil
+}
+
+// transcriptSummaryResponse is the wire shape of the summary
+// GraphQL query. Nested under data.transcript.summary{} per
+// Fireflies' schema. Field names match the documented schema's
+// snake_case; we project into FirefliesSummary's camel-cased Go
+// field names.
+type transcriptSummaryResponse struct {
+	Data struct {
+		Transcript struct {
+			ID      string             `json:"id"`
+			Summary transcriptSummary  `json:"summary"`
+		} `json:"transcript"`
+	} `json:"data"`
+	Errors []graphqlError `json:"errors"`
+}
+
+type transcriptSummary struct {
+	Overview        string   `json:"overview"`
+	ShortSummary    string   `json:"short_summary"`
+	ActionItems     string   `json:"action_items"`
+	TopicsDiscussed []string `json:"topics_discussed"`
+	Outline         string   `json:"outline"`
+}
+
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
@@ -348,6 +473,16 @@ type FakeClient struct {
 	// SentenceCalls records each GetTranscriptSentences invocation so
 	// tests can assert call sites + counts.
 	SentenceCalls []string
+
+	// M3.4.1 Stage 2 — canned summary responses keyed by
+	// fireflies_meeting_id. Same shape as Sentences. Missing key
+	// returns ErrSummaryNotFound.
+	Summaries map[string]FirefliesSummary
+	// SummariesErr, if non-nil for a given ffID, is returned on
+	// that id's GetSummary call. Per-id error injection.
+	SummariesErr map[string]error
+	// SummaryCalls records each GetSummary invocation.
+	SummaryCalls []string
 }
 
 // ErrTranscriptNotFound is returned by the FakeClient when
@@ -381,6 +516,42 @@ func (f *FakeClient) GetTranscriptSentences(_ context.Context, firefliesMeetingI
 	bytes := 0
 	for _, s := range out {
 		bytes += len(s.Text) + len(s.SpeakerName)
+	}
+	return out, bytes, nil
+}
+
+// ErrSummaryNotFound mirrors ErrTranscriptNotFound — returned by
+// the FakeClient when GetSummary is called with no canned payload.
+// Real Fireflies would return a transcript with empty summary
+// fields in many cases (e.g. live or short meetings); for tests
+// that want that shape, populate Summaries[ffID] with a
+// zero-value FirefliesSummary.
+var ErrSummaryNotFound = errors.New("meetings: summary not found (fake client)")
+
+// GetSummary is the FakeClient's Stage 2 hook. Same shape as
+// GetTranscriptSentences: records the call, returns canned
+// response or error. Deterministic bytes from the projection's
+// string-length sum so tests can assert audit.bytes_fetched.
+func (f *FakeClient) GetSummary(_ context.Context, firefliesMeetingID string) (FirefliesSummary, int, error) {
+	f.SummaryCalls = append(f.SummaryCalls, firefliesMeetingID)
+	if f.SummariesErr != nil {
+		if err, ok := f.SummariesErr[firefliesMeetingID]; ok && err != nil {
+			return FirefliesSummary{}, 0, err
+		}
+	}
+	if f.Summaries == nil {
+		return FirefliesSummary{}, 0, ErrSummaryNotFound
+	}
+	out, ok := f.Summaries[firefliesMeetingID]
+	if !ok {
+		return FirefliesSummary{}, 0, ErrSummaryNotFound
+	}
+	// Deterministic byte estimate: sum every string field's
+	// length. Topics array sums each element's length.
+	bytes := len(out.Overview) + len(out.ShortSummary) +
+		len(out.ActionItems) + len(out.Outline)
+	for _, t := range out.TopicsDiscussed {
+		bytes += len(t)
 	}
 	return out, bytes, nil
 }

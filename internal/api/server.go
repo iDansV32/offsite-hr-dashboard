@@ -439,6 +439,14 @@ func (s *Server) Handler() http.Handler {
 	// availability). Writes one audit.transcript_fetches row per
 	// attempt; transcript content is NEVER persisted.
 	apiMux.HandleFunc("GET /api/contractors/{cid}/meetings/{mid}/transcript", s.handleContractorMeetingTranscript)
+	// M3.4.1 Stage 2 — Fireflies-native summary endpoint. Same
+	// three-gate stack as the transcript endpoint. Writes one
+	// audit.transcript_fetches row with fetch_kind='summary'
+	// per attempt; summary content is NEVER persisted.
+	// Response carries only Fireflies-native fields (overview,
+	// shortSummary, actionItems, topicsDiscussed, outline) —
+	// no sentiment / score / risk / ranking / performance.
+	apiMux.HandleFunc("GET /api/contractors/{cid}/meetings/{mid}/summary", s.handleContractorMeetingSummary)
 	// M3.5 sync-status indicator. RLS-only, lead-scoped, no audit
 	// purpose (aggregate counts only). Registered before
 	// /api/meetings/{id} so Go 1.22+ ServeMux's literal-preferred

@@ -258,6 +258,119 @@ func (s *Server) handleContractorMeetingTranscript(w http.ResponseWriter, r *htt
 	writeJSON(w, http.StatusOK, out)
 }
 
+// handleContractorMeetingSummary is the M3.4.1 Stage 2
+// endpoint. URL shape:
+//
+//	GET /api/contractors/{cid}/meetings/{mid}/summary
+//
+// Same three-gate stack as the Stage 3 transcript endpoint:
+//
+//   1. Posture gate (runtime): refuse if the Fireflies posture
+//      isn't configured in the deploy's env.
+//   2. Route-level scope assertion (M3.4.1 §6a): the meeting's
+//      subject_person_id must equal {cid}. Mismatch → uniform 404.
+//   3. RLS + availability gates (inside meetings.LoadSummary):
+//      lead must be able to see the meeting under meeting_view,
+//      and the meeting must be 'available' (M3.6 tombstones
+//      refuse summary fetch — same reason as transcript).
+//
+// On allow: the service fetches Fireflies-native summary fields
+// live, writes one audit.transcript_fetches row with
+// fetch_kind='summary' (bytes + outcome, NEVER content), and
+// returns the in-memory summary as JSON. The lead UI MUST NOT
+// persist the response.
+//
+// On any deny: uniform 404 with the same shape as the M3.1a
+// list endpoint's deny path. Live-fetch failures map to 502 so
+// the UI can render a "couldn't reach Fireflies" message
+// rather than silently hiding the panel.
+//
+// Forbidden response shape: the API response carries ONLY the
+// Fireflies-native fields the design lists (overview,
+// shortSummary, actionItems, topicsDiscussed, outline). NO
+// sentiment, score, risk, ranking, performance, or evaluation
+// fields under any name. Enforced by the FirefliesSummary type
+// + a tripwire test scanning the response for forbidden tokens.
+func (s *Server) handleContractorMeetingSummary(w http.ResponseWriter, r *http.Request) {
+	// Gate 1: posture configured at runtime?
+	if !gateStatus().FirefliesPostureSigned {
+		writeNotFound(w)
+		return
+	}
+	if s.firefliesClient == nil {
+		writeNotFound(w)
+		return
+	}
+
+	actor, _ := actorFromContext(r.Context())
+	contractorID, err := uuid.Parse(r.PathValue("cid"))
+	if err != nil {
+		writeNotFound(w)
+		return
+	}
+	meetingID, err := uuid.Parse(r.PathValue("mid"))
+	if err != nil {
+		writeNotFound(w)
+		return
+	}
+
+	// Gate 2: route-level scope assertion. Load the meeting
+	// under the existing audited path (one ReadMeeting audit
+	// pair lands), then assert subject==cid.
+	res, err := meetings.ReadMeeting(r.Context(), s.pool, actor.PersonID, meetingID, uuid.New())
+	if err != nil {
+		if errors.Is(err, meetings.ErrUniformNotFound) {
+			writeNotFound(w)
+			return
+		}
+		writeServerError(w, err)
+		return
+	}
+	if res.Detail.SubjectPersonID != contractorID {
+		writeNotFound(w)
+		return
+	}
+
+	// Gate 3 inside LoadSummary. Fresh request_id so the
+	// transcript_fetches row correlates with this specific
+	// summary fetch (not the ReadMeeting audit pair).
+	summaryReqID := uuid.New()
+	result, err := meetings.LoadSummary(
+		r.Context(), s.pool, s.firefliesClient,
+		actor.PersonID, meetingID, summaryReqID,
+	)
+	if err != nil {
+		if errors.Is(err, meetings.ErrUniformNotFound) ||
+			errors.Is(err, meetings.ErrSummaryNotFound) {
+			writeNotFound(w)
+			return
+		}
+		// Live-fetch failure (Fireflies 5xx, network, etc.).
+		// Audit row already landed inside LoadSummary with
+		// outcome='failed' or 'timeout'. Surface 502 to the
+		// UI so it can render a retryable error state.
+		writeJSON(w, http.StatusBadGateway, APIError{
+			Code:    "fireflies_unavailable",
+			Message: "Summary could not be fetched. Try again in a moment.",
+		})
+		return
+	}
+
+	out := meetingSummaryResponse{
+		Overview:        result.Summary.Overview,
+		ShortSummary:    result.Summary.ShortSummary,
+		ActionItems:     result.Summary.ActionItems,
+		Outline:         result.Summary.Outline,
+		TopicsDiscussed: append([]string{}, result.Summary.TopicsDiscussed...),
+	}
+	// Cache-Control: no-store is binding. The summary
+	// response must not cache across reloads — Stage 2's
+	// "never persisted" invariant extends to the client side.
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	writeJSON(w, http.StatusOK, out)
+}
+
 // handleMeetingsSyncStatus answers the M3.5 sync-status surface for
 // the Meeting intelligence section header. Lead-scoped via RLS —
 // no contractor id in the path because the indicator describes

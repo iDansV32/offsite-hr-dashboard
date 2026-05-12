@@ -117,8 +117,8 @@ func LoadTranscript(
 		_, err := tx.Exec(ctx, `
 			INSERT INTO audit.transcript_fetches (
 				request_id, actor_id, fireflies_meeting_id,
-				meeting_record_id, bytes_fetched, fetch_outcome
-			) VALUES ($1, $2, $3, $4, $5, $6)`,
+				meeting_record_id, bytes_fetched, fetch_outcome, fetch_kind
+			) VALUES ($1, $2, $3, $4, $5, $6, 'transcript')`,
 			requestID, actorID, firefliesID, meetingID, bytesFetched, outcome,
 		)
 		return err

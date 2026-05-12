@@ -928,3 +928,80 @@ func TestMeetings_Transcript_UnauthenticatedDenied(t *testing.T) {
 		t.Errorf("unauthenticated: status %d, want 401", resp.StatusCode)
 	}
 }
+
+// ---- M3.4.1 Stage 2 summary endpoint ----
+
+// TestMeetings_Summary_RefusedWithoutPosture: gate-1 refusal —
+// posture env not set → uniform 404 before any Fireflies call
+// or audit row. Mirrors the transcript-endpoint posture gate.
+func TestMeetings_Summary_RefusedWithoutPosture(t *testing.T) {
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	url := fmt.Sprintf("/api/contractors/%s/meetings/%s/summary",
+		mf.contractorA, mf.matchedID)
+	resp := rawRequest(t, srv, "GET", url, mf.lead1, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Errorf("posture not configured: status %d, want 404", resp.StatusCode)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(body), `"code":"not_found"`) {
+		t.Errorf("expected uniform not_found shape; got %s", body)
+	}
+}
+
+// TestMeetings_Summary_RouteAssertionEnforced: posture configured
+// but the URL's contractor id doesn't match the meeting's subject
+// — uniform 404 before any Fireflies call. The lead may RLS-see
+// both records; the URL itself encodes the scope.
+func TestMeetings_Summary_RouteAssertionEnforced(t *testing.T) {
+	t.Setenv("M3_AI_ENABLED", "true")
+	t.Setenv("M3_PROVIDER_POSTURE_PATH", "providers/fireflies/posture.md")
+	t.Setenv("M3_MODEL_ID", "fireflies-transcript-api")
+
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	url := fmt.Sprintf("/api/contractors/%s/meetings/%s/summary",
+		mf.contractorB, mf.matchedID)
+	resp := rawRequest(t, srv, "GET", url, mf.lead1, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Errorf("cid/mid mismatch: status %d, want 404", resp.StatusCode)
+	}
+}
+
+// TestMeetings_Summary_RefusedWhenClientNotWired: posture
+// configured BUT no Fireflies client wired (the test server
+// doesn't call WithFirefliesClient) → uniform 404 (fail-closed
+// misconfigured deploy guard).
+func TestMeetings_Summary_RefusedWhenClientNotWired(t *testing.T) {
+	t.Setenv("M3_AI_ENABLED", "true")
+	t.Setenv("M3_PROVIDER_POSTURE_PATH", "providers/fireflies/posture.md")
+	t.Setenv("M3_MODEL_ID", "fireflies-transcript-api")
+
+	srv, fx := newTestServer(t)
+	mf := seedMeetingsFixture(t, fx)
+
+	url := fmt.Sprintf("/api/contractors/%s/meetings/%s/summary",
+		mf.contractorA, mf.matchedID)
+	resp := rawRequest(t, srv, "GET", url, mf.lead1, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Errorf("no client wired: status %d, want 404", resp.StatusCode)
+	}
+}
+
+// TestMeetings_Summary_UnauthenticatedDenied: outside the auth
+// chain → 401, not 404.
+func TestMeetings_Summary_UnauthenticatedDenied(t *testing.T) {
+	srv, _ := newTestServer(t)
+	resp := rawRequest(t, srv, "GET",
+		"/api/contractors/"+uuid.New().String()+"/meetings/"+uuid.New().String()+"/summary",
+		uuid.Nil, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 401 {
+		t.Errorf("unauthenticated: status %d, want 401", resp.StatusCode)
+	}
+}

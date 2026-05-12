@@ -32,6 +32,10 @@
 >
 > The endpoint stacks three gates: (1) runtime posture gate via `gateStatus()` (Fireflies posture configured in env); (2) route-level scope assertion (`subject_person_id == cid`, same as M3.4.1 Stage 1); (3) RLS + availability gates inside `meetings.LoadTranscript` (lead must see the meeting under `meeting_view`; M3.6-unavailable meetings refuse the fetch). Any pre-fetch deny leaves NO audit row; fetch-phase outcomes (deliver / fail / timeout) all write one row.
 >
+> **M3.4.1 Stage 2 amendment (within v2.1)**: migration 023 extends `audit.transcript_fetches` with a `fetch_kind` column (`'transcript' | 'summary'`) so the same audit table covers both Stage 2 (Fireflies-native summary fetches) and Stage 3 (transcript-sentences fetches). Same RLS shape; same content-never-stored invariant.
+>
+> Endpoint: `GET /api/contractors/{cid}/meetings/{mid}/summary`. Same three-gate stack as Stage 3 (posture configured + client wired + route-level scope + RLS + availability). Response carries ONLY Fireflies-native fields (overview, shortSummary, actionItems, topicsDiscussed, outline). NO sentiment / score / risk / ranking / performance fields under any name — banned by M3.4.1 §5d.ii product-copy rules, enforced by a static-file tripwire that scans the served JS for forbidden label tokens.
+>
 > **Changes from v1.0 → v2.0** (further refinements logged inline; M2.6 swapped the `/api/sources/{id}/open` 302 for an audited HTML interstitial — see edge-case note below):
 > - Added purposes: `request_redaction`, `source_view`.
 > - Added decisions: `deny_already_pending`, `deny_already_redacted`.
