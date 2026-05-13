@@ -1261,17 +1261,139 @@ func TestM4Profiles_StaticFiles(t *testing.T) {
 		t.Errorf("M4.2 slice D: routeByRole must call renderContractorDashboardRoot for contractor actors")
 	}
 
-	// Slice D specifically does NOT ship the lead-side bio
-	// view. Slice E adds it. If markers for it appear here,
-	// scope creep — fail.
+	// Slice E now ships the lead-side bio view. The forward-
+	// scope tripwire that lived here as "renderLeadProfileView
+	// MUST NOT appear" is now replaced by the inverse pin in
+	// TestM4Profiles_StaticFiles_LeadBioView below — the
+	// canonical slice-E renderer is renderLeadBioView (the
+	// naming the implementation actually used). When slice E
+	// lands the bio view, both markers are positive pins
+	// there; this slice-D test no longer needs to forbid
+	// them.
+}
+
+// TestM4Profiles_StaticFiles_LeadBioView (M4.2 slice E
+// tripwire): pins the lead-facing read-only bio view + the
+// Bio link from the coaching profile header. Asserts:
+//
+//   * The lead-bio main view + its meta cells + about
+//     section + empty-state copy + read-only note are
+//     present in the served HTML.
+//   * The Bio link element in the coaching profile header
+//     is present with the canonical data-attr hook.
+//   * The slice-E renderer (renderLeadBioView), the route
+//     regex (LEAD_BIO_PATH_RE), the route parser
+//     (leadBioRouteParams), and the cell helpers
+//     (setLeadBioField, setLeadBioMeta) are present in
+//     /app.js.
+//
+// Negative pins:
+//   * Lead bio view contains zero <form>, <input>,
+//     <textarea>, <select>, save / discard buttons.
+//   * No phoneVisibleToLead string in the lead-bio view
+//     subtree (the projection drops the boolean entirely
+//     before the wire reaches the lead; the UI shouldn't
+//     reference it).
+//   * Same A9 anti-leak pins from slice D still hold (no
+//     DISC, no compensation/performance/salary/rating/
+//     score tokens in the lead-bio surface).
+func TestM4Profiles_StaticFiles_LeadBioView(t *testing.T) {
+	html := fetchEmbed(t, "/")
+	js := fetchEmbed(t, "/app.js")
+
 	for _, m := range []string{
-		// The slice-E renderer name we'll add later.
-		`renderLeadProfileView`,
-		// The slice-E URL pattern.
-		`/dashboard/contractors/{id}/profile`,
+		// Lead bio view DOM hooks.
+		`id="lead-bio-view"`,
+		`id="lead-bio-avatar"`,
+		`id="lead-bio-name"`,
+		`id="lead-bio-role"`,
+		`id="lead-bio-position-title"`,
+		`id="lead-bio-current-location"`,
+		`id="lead-bio-hometown"`,
+		`id="lead-bio-timezone"`,
+		`id="lead-bio-hire-date"`,
+		`id="lead-bio-lead-name"`,
+		`id="lead-bio-phone"`,
+		`id="lead-bio-about-me"`,
+		`id="lead-bio-empty"`,
+		`Read-only. The contractor authors and updates this page themselves.`,
+		// Bio link in the coaching profile header.
+		`id="profile-bio-link"`,
+		`data-profile-bio-link="1"`,
+		`View bio →`,
 	} {
-		if strings.Contains(js+html, m) {
-			t.Errorf("M4.2 slice D: out-of-scope slice-E marker %q present", m)
+		if !strings.Contains(html, m) {
+			t.Errorf("M4.2 slice E: /index.html missing required marker %q", m)
+		}
+	}
+
+	for _, m := range []string{
+		`LEAD_BIO_PATH_RE`,
+		`function leadBioRouteParams(`,
+		`function renderLeadBioView(`,
+		`function setLeadBioField(`,
+		`function setLeadBioMeta(`,
+		// The Bio link href wiring (in renderProfile).
+		`/dashboard/contractors/`,
+	} {
+		if !strings.Contains(js, m) {
+			t.Errorf("M4.2 slice E: /app.js missing required marker %q", m)
+		}
+	}
+
+	// Negative: the lead-bio view must be read-only. We
+	// extract the substring between <main id="lead-bio-view">
+	// and the next </main> and scan THAT subtree for any
+	// edit-affordance markers. Forbidden in the lead-bio
+	// subtree:
+	//   * <form, <input, <textarea, <select tags
+	//   * save / discard buttons
+	//   * phoneVisibleToLead reference (projection drops the
+	//     bool; the lead UI should never read it).
+	start := strings.Index(html, `<main class="lead-bio"`)
+	end := -1
+	if start >= 0 {
+		// Find the closing </main> for THIS view. The next
+		// </main> after start is ours since views don't nest.
+		rel := strings.Index(html[start:], `</main>`)
+		if rel >= 0 {
+			end = start + rel + len(`</main>`)
+		}
+	}
+	if start < 0 || end < 0 {
+		t.Fatal("could not isolate lead-bio subtree in /index.html")
+	}
+	subtree := html[start:end]
+	for _, m := range []string{
+		"<form",
+		"<input",
+		"<textarea",
+		"<select",
+		"profile-editor-save",
+		"profile-editor-cancel",
+		"phoneVisibleToLead",
+		"phone_visible_to_lead",
+	} {
+		if strings.Contains(subtree, m) {
+			t.Errorf("M4.2 slice E: lead-bio subtree contains forbidden marker %q (read-only contract)", m)
+		}
+	}
+
+	// A9 anti-leak (still): DISC / compensation / performance
+	// / etc. tokens must not appear in the lead-bio subtree.
+	// Tokenised lowercase scan as in TestM4Profiles_StaticFiles.
+	lowerSub := strings.ToLower(subtree)
+	for _, badWord := range []string{
+		"disc assessment",
+		"compensation",
+		"salary",
+		"hourly rate",
+		"performance rating",
+		"performance score",
+		"risk score",
+	} {
+		if strings.Contains(lowerSub, strings.ToLower(badWord)) {
+			t.Errorf("M4.2 A9 anti-leak: forbidden token %q in lead-bio subtree", badWord)
 		}
 	}
 }

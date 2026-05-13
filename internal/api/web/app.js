@@ -360,6 +360,16 @@ function renderProfile() {
     ? `Past · ${formatDateOnly(state.currentContractor.relationshipSince)} → ${formatDateOnly(state.currentContractor.relationshipEnded)}`
     : `Active · since ${formatDateOnly(state.currentContractor.relationshipSince)}`;
   $('#profile-stewardship').textContent = stewardship;
+
+  // M4.2 slice E — Bio link to the contractor's read-only
+  // M4.2 profile page. The href carries the current
+  // contractor id so a lead clicking the link lands on
+  // /dashboard/contractors/{id}/profile.
+  const bioLink = $('#profile-bio-link');
+  if (bioLink && state.currentContractor.id) {
+    bioLink.href = '/dashboard/contractors/' + state.currentContractor.id + '/profile';
+    bioLink.hidden = false;
+  }
 }
 
 function renderTimeline() {
@@ -3099,6 +3109,16 @@ async function init() {
     await renderProfileEditorView();
     return;
   }
+  // M4.2 slice E — Lead read-only bio view. Matches
+  // /dashboard/contractors/{contractorId}/profile. The
+  // server's GET /api/people/{personId}/profile is the
+  // boundary: cross-stewardship reads return 404, audit
+  // row pair lands per A8.
+  const leadBioParams = leadBioRouteParams(window.location.pathname);
+  if (leadBioParams) {
+    await renderLeadBioView(leadBioParams);
+    return;
+  }
   await routeByRole();
 }
 
@@ -4600,10 +4620,145 @@ function hideAllTopLevel() {
     '#signin-view', '#layout', '#queue-view', '#meeting-detail-view',
     '#clients-view', '#contractor-clients-view',
     '#contractor-root-view', '#profile-editor-view',
+    '#lead-bio-view',
   ]) {
     const el = $(id);
     if (el) el.hidden = true;
   }
+}
+
+// ============================================================
+// M4.2 slice E — Lead read-only bio view
+// ============================================================
+//
+// Renders /dashboard/contractors/{contractorId}/profile when
+// the actor leads (current or past stewardship) the target.
+// Source of truth is GET /api/people/{personId}/profile —
+// the server's projection drops phone unless the subject
+// opted in (A4) and the type itself has no email field (A10).
+// The renderer never recomputes those projections client-
+// side; it surfaces whatever the wire shape carries.
+//
+// Phone in particular: the wire shape includes the `phone`
+// field iff the projection chose to. The renderer surfaces
+// the phone block iff the response carries a non-empty
+// `phone` string. No client-side inference about visibility;
+// no `phoneVisibleToLead` rendering on the lead surface.
+
+const LEAD_BIO_PATH_RE = /^\/dashboard\/contractors\/([0-9a-fA-F-]{36})\/profile\/?$/;
+
+function leadBioRouteParams(pathname) {
+  const m = LEAD_BIO_PATH_RE.exec(pathname || '');
+  if (!m) return null;
+  return { contractorId: m[1] };
+}
+
+async function renderLeadBioView(params) {
+  hideAllTopLevel();
+  const root = $('#lead-bio-view');
+  if (!root) return;
+  root.hidden = false;
+
+  const loading = $('#lead-bio-loading');
+  const notfound = $('#lead-bio-notfound');
+  if (loading) loading.hidden = false;
+  if (notfound) notfound.hidden = true;
+
+  let profile;
+  try {
+    profile = await api('GET', '/api/people/' + encodeURIComponent(params.contractorId) + '/profile');
+  } catch (e) {
+    if (loading) loading.hidden = true;
+    if (e && e.status === 404) {
+      if (notfound) notfound.hidden = false;
+      return;
+    }
+    if (notfound) {
+      notfound.textContent = 'Could not load this profile.';
+      notfound.hidden = false;
+    }
+    return;
+  }
+  if (loading) loading.hidden = true;
+
+  // Header — name + role + position + location + avatar.
+  $('#lead-bio-name').textContent = profile.displayName || '—';
+  $('#lead-bio-role').textContent = profile.role || '';
+  setLeadBioField('#lead-bio-position-title', profile.positionTitle);
+  setLeadBioField('#lead-bio-current-location', profile.currentLocation);
+  paintAvatar($('#lead-bio-avatar'), profile.displayName, profile.profilePhotoUrl);
+
+  // Meta cells — each surfaces only when the field is
+  // non-empty. About-me likewise.
+  setLeadBioMeta('#lead-bio-hometown-cell',     '#lead-bio-hometown',     profile.hometown);
+  setLeadBioMeta('#lead-bio-timezone-cell',     '#lead-bio-timezone',     profile.timezone);
+  setLeadBioMeta('#lead-bio-hire-date-cell',    '#lead-bio-hire-date',    profile.hireDate);
+  setLeadBioMeta('#lead-bio-lead-cell',         '#lead-bio-lead-name',    profile.leadDisplayName);
+
+  // Phone: surface ONLY when the wire shape carries a
+  // non-empty `phone` string. The server's projection drops
+  // the field entirely when phone_visible_to_lead=false, so
+  // the renderer doesn't need to know about the flag — its
+  // absence is the signal.
+  setLeadBioMeta('#lead-bio-phone-cell', '#lead-bio-phone', profile.phone);
+
+  // About-me section.
+  const aboutSection = $('#lead-bio-about-section');
+  const aboutBody = $('#lead-bio-about-me');
+  if (profile.aboutMe && profile.aboutMe.trim() !== '') {
+    if (aboutBody) aboutBody.textContent = profile.aboutMe;
+    if (aboutSection) aboutSection.hidden = false;
+  } else {
+    if (aboutSection) aboutSection.hidden = true;
+  }
+
+  // Empty-state catch: if the contractor hasn't filled in
+  // any of the meta fields AND about_me is empty AND there's
+  // no photo, show the "hasn't filled in a profile yet"
+  // copy. The header still renders (name + role come from
+  // the joined people row, not the profile).
+  const empty = $('#lead-bio-empty');
+  if (empty) {
+    const anyField =
+      !!profile.hometown || !!profile.currentLocation || !!profile.timezone ||
+      !!profile.positionTitle || !!profile.hireDate || !!profile.aboutMe ||
+      !!profile.profilePhotoUrl || !!profile.phone;
+    empty.hidden = anyField;
+  }
+
+  // Wire the back link to point to the dashboard (which
+  // routes the lead back to the layout shell). If a future
+  // surface wants to preserve "back to the previous
+  // contractor's coaching record", that's a deeper history
+  // navigation than v1 needs.
+}
+
+// setLeadBioField writes textContent if v is non-empty;
+// empty/undefined values become empty strings so the DOM is
+// reset between navigations.
+function setLeadBioField(sel, v) {
+  const el = $(sel);
+  if (!el) return;
+  el.textContent = (v == null || v === '') ? '' : v;
+  el.hidden = (v == null || v === '');
+}
+
+// setLeadBioMeta toggles a (cell, value-target) pair: shows
+// the cell with the value when present; hides the cell when
+// the field is empty/undefined. Used for the meta `<dl>`
+// where each `<div class="lead-bio__meta-cell">` is either
+// rendered or omitted as a unit.
+function setLeadBioMeta(cellSel, valueSel, v) {
+  const cell = $(cellSel);
+  const value = $(valueSel);
+  if (!cell || !value) return;
+  if (v == null || v === '') {
+    cell.hidden = true;
+    value.textContent = '';
+    return;
+  }
+  cell.hidden = false;
+  value.textContent = v;
 }
 
 document.addEventListener('DOMContentLoaded', init);

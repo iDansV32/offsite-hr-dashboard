@@ -155,7 +155,16 @@
 
       <article class="profile" id="profile" hidden>
         <header class="profile__header">
-          <h1 class="profile__name" id="profile-name"></h1>
+          <div class="profile__name-row">
+            <h1 class="profile__name" id="profile-name"></h1>
+            <!-- M4.2 slice E — Bio link to the lead's read-
+                 only view of the contractor's M4.2 profile.
+                 The JS sets href when rendering the
+                 contractor's coaching record so the link
+                 carries the right contractor id. -->
+            <a class="profile__bio-link" id="profile-bio-link" href="/dashboard"
+               data-profile-bio-link="1">View bio →</a>
+          </div>
           <dl class="profile__meta">
             <div class="profile__meta-cell">
               <dt>Stewardship</dt><dd id="profile-stewardship">—</dd>
@@ -1060,6 +1069,71 @@
         <span class="profile-editor__status" id="profile-editor-status"></span>
       </div>
     </form>
+  </main>
+
+  <!-- M4.2 slice E — Lead read-only bio view.
+       Rendered at /dashboard/contractors/{contractorId}/profile
+       when the actor leads (current or past stewardship) the
+       target contractor. Phone is shown ONLY if the wire
+       response includes it (the server's projection drops
+       phone unless the subject opted in via
+       phone_visible_to_lead). No form / no inputs / no
+       textarea / no save anywhere in this DOM tree — the
+       slice-E tripwire pins that contract. -->
+  <main class="lead-bio" id="lead-bio-view" hidden>
+    <p class="lead-bio__back-row">
+      <a class="lead-bio__back" id="lead-bio-back" href="/dashboard">← Back to dashboard</a>
+    </p>
+
+    <header class="lead-bio__header">
+      <div class="lead-bio__avatar" id="lead-bio-avatar"></div>
+      <div class="lead-bio__id">
+        <h1 class="lead-bio__name" id="lead-bio-name">—</h1>
+        <p class="lead-bio__role" id="lead-bio-role"></p>
+        <p class="lead-bio__sub" id="lead-bio-position-title"></p>
+        <p class="lead-bio__sub" id="lead-bio-current-location"></p>
+      </div>
+    </header>
+
+    <section class="lead-bio__body">
+      <!-- Each block renders only when the API response has
+           a non-empty value for the corresponding field. The
+           empty-state copy at the bottom catches the all-
+           empty case. -->
+      <dl class="lead-bio__meta">
+        <div class="lead-bio__meta-cell" id="lead-bio-hometown-cell" hidden>
+          <dt>Hometown</dt><dd id="lead-bio-hometown"></dd>
+        </div>
+        <div class="lead-bio__meta-cell" id="lead-bio-timezone-cell" hidden>
+          <dt>Timezone</dt><dd id="lead-bio-timezone"></dd>
+        </div>
+        <div class="lead-bio__meta-cell" id="lead-bio-hire-date-cell" hidden>
+          <dt>Hire date</dt><dd id="lead-bio-hire-date"></dd>
+        </div>
+        <div class="lead-bio__meta-cell" id="lead-bio-lead-cell" hidden>
+          <dt>Lead</dt><dd id="lead-bio-lead-name"></dd>
+        </div>
+        <div class="lead-bio__meta-cell" id="lead-bio-phone-cell" hidden>
+          <dt>Phone</dt><dd id="lead-bio-phone"></dd>
+        </div>
+      </dl>
+
+      <section class="lead-bio__about" id="lead-bio-about-section" hidden>
+        <h2 class="lead-bio__section-heading">About</h2>
+        <p class="lead-bio__about-body" id="lead-bio-about-me"></p>
+      </section>
+
+      <p class="lead-bio__empty" id="lead-bio-empty" hidden>
+        This contractor hasn't filled in a profile yet.
+      </p>
+
+      <p class="lead-bio__readonly-note">
+        Read-only. The contractor authors and updates this page themselves.
+      </p>
+    </section>
+
+    <p class="clients-view__loading" id="lead-bio-loading" hidden>Loading…</p>
+    <p class="clients-view__notfound" id="lead-bio-notfound" hidden>This profile is not available.</p>
   </main>
 
   <!-- Redaction request modal -->
