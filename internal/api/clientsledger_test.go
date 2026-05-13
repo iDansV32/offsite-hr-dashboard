@@ -10,17 +10,16 @@ import (
 	"github.com/google/uuid"
 )
 
-// TestM4Clients_FlagGate_DarkByDefault: every M4.3 route returns
-// uniform 404 when M4_CLIENTS_ENABLED is unset (the default in
-// test). A1 binding — schema may exist; product surface stays
-// dark.
-func TestM4Clients_FlagGate_DarkByDefault(t *testing.T) {
-	srv, fx := newTestServer(t)
+// flagRoutes is the canonical M4.3 route inventory used by both
+// the default-on enabled smoke and the explicit-false kill-
+// switch test. Kept as one declaration so the two tests can't
+// drift apart.
+func flagRoutes() []struct {
+	method, path string
+	body         string
+} {
 	id := uuid.New().String()
-	routes := []struct {
-		method, path string
-		body         string
-	}{
+	return []struct{ method, path, body string }{
 		{"GET", "/api/clients", ""},
 		{"POST", "/api/clients", `{"name":"x"}`},
 		{"GET", "/api/clients/" + id, ""},
@@ -28,17 +27,66 @@ func TestM4Clients_FlagGate_DarkByDefault(t *testing.T) {
 		{"POST", "/api/clients/" + id + "/events", `{"name":"e","timingText":"t"}`},
 		{"GET", "/api/events/" + id, ""},
 		{"POST", "/api/events/" + id + "/offers", `{}`},
-		// Commit D — send-offer route also gated by the same flag.
+		// Commit D — send-offer route.
 		{"POST", "/api/events/" + id + "/offers/" + uuid.New().String() + "/send", ""},
-		// Commit E — assignment + contractor surface routes
-		// all share the M4_CLIENTS_ENABLED gate.
+		// Commit E — assignment + contractor surface routes.
 		{"POST", "/api/events/" + id + "/assignments", `{"contractorId":"` + uuid.New().String() + `"}`},
 		{"GET", "/api/me/client-events", ""},
 		{"GET", "/api/me/client-events/" + id, ""},
-		// Commit F — ledger append also gated by the flag.
+		// Commit F — ledger append.
 		{"POST", "/api/events/" + id + "/ledger", `{"field":"estimated_headcount","newValue":"30"}`},
 	}
-	for _, r := range routes {
+}
+
+// TestM4Clients_FlagGate_DefaultOn: with M4_CLIENTS_ENABLED
+// unset, the lead's list endpoint returns 200 with an empty
+// clients array. Same for the contractor's client-events list.
+// These two endpoints are the cleanest signal of default-on
+// behavior: the flag gate is the only mechanism that could
+// produce a 404 on a list-style read against an empty fixture
+// (RLS produces an empty list, not 404, when there are no
+// matching rows).
+//
+// We don't iterate every route here — the kill-switch test
+// already pins per-route flag-deny shape, and the rest of the
+// test suite covers per-route behavior on the happy path with
+// `t.Setenv("M4_CLIENTS_ENABLED", "true")` (still valid post-G
+// because "true" is not "false"; default-on accepts any non-
+// false value).
+func TestM4Clients_FlagGate_DefaultOn(t *testing.T) {
+	// Explicitly NOT setting M4_CLIENTS_ENABLED — verifying the
+	// default-on behavior introduced in commit G.
+	srv, fx := newTestServer(t)
+
+	// Lead-side list: 200 with empty array.
+	resp := rawRequest(t, srv, "GET", "/api/clients", fx.lead1, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("default-on lead list: got %d, want 200; body=%s", resp.StatusCode, body)
+	}
+
+	// Contractor-side list: 200 with empty array for a fresh
+	// contractor with no assignments.
+	resp2 := rawRequest(t, srv, "GET", "/api/me/client-events", fx.contractorA, nil)
+	defer resp2.Body.Close()
+	if resp2.StatusCode != 200 {
+		body, _ := io.ReadAll(resp2.Body)
+		t.Fatalf("default-on contractor list: got %d, want 200; body=%s", resp2.StatusCode, body)
+	}
+}
+
+// TestM4Clients_FlagGate_ExplicitFalseDisables: when the env var
+// is explicitly set to "false" (case-insensitive), every M4.3
+// route returns uniform 404 with the canonical not_found
+// envelope. This is the kill-switch contract: operators set
+// `M4_CLIENTS_ENABLED=false` to disable the surface without a
+// code change, and the wire shape is byte-identical to the
+// original dark-by-default response.
+func TestM4Clients_FlagGate_ExplicitFalseDisables(t *testing.T) {
+	t.Setenv("M4_CLIENTS_ENABLED", "false")
+	srv, fx := newTestServer(t)
+	for _, r := range flagRoutes() {
 		t.Run(r.method+r.path, func(t *testing.T) {
 			var body []byte
 			if r.body != "" {
@@ -47,38 +95,54 @@ func TestM4Clients_FlagGate_DarkByDefault(t *testing.T) {
 			resp := rawRequest(t, srv, r.method, r.path, fx.lead1, body)
 			defer resp.Body.Close()
 			if resp.StatusCode != 404 {
-				t.Errorf("flag off, %s %s: got status %d, want 404", r.method, r.path, resp.StatusCode)
+				t.Errorf("kill switch, %s %s: got status %d, want 404", r.method, r.path, resp.StatusCode)
 			}
 			data, _ := io.ReadAll(resp.Body)
 			if !strings.Contains(string(data), `"code":"not_found"`) {
-				t.Errorf("flag off, %s %s: body=%s (want uniform not_found shape)", r.method, r.path, data)
+				t.Errorf("kill switch, %s %s: body=%s (want uniform not_found shape)", r.method, r.path, data)
 			}
 		})
 	}
 }
 
-// TestM4Clients_FlagGate_EnabledLetsThrough: when the flag is
-// set to "true", at least the read paths succeed (with empty
-// results since no clients exist for fresh fixture leads).
-// We don't deep-test functionality here — that's the service
-// test's job. We pin the gate's enable shape only.
-func TestM4Clients_FlagGate_EnabledLetsThrough(t *testing.T) {
-	t.Setenv("M4_CLIENTS_ENABLED", "true")
-	srv, fx := newTestServer(t)
-	resp := rawRequest(t, srv, "GET", "/api/clients", fx.lead1, nil)
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("flag on, GET /api/clients: got status %d, body=%s", resp.StatusCode, body)
+// TestM4Clients_FlagGate_CaseInsensitive: confirms the flag
+// parses "FALSE", "False", "false" identically, and that other
+// values (typos, empty) leave the surface enabled. This is the
+// fail-OPEN contract: a misconfigured env var shouldn't
+// silently take the product surface offline.
+func TestM4Clients_FlagGate_CaseInsensitive(t *testing.T) {
+	cases := []struct {
+		envValue string
+		enabled  bool
+	}{
+		{"", true},          // unset / empty → enabled
+		{"true", true},      // historical opt-in value still works → enabled
+		{"TRUE", true},      // capital → enabled
+		{"false", false},    // explicit lower → disabled
+		{"FALSE", false},    // explicit upper → disabled
+		{"False", false},    // mixed case → disabled
+		{" false ", false},  // padded — TrimSpace before comparison
+		{"ture", true},      // typo → enabled (fail-open)
+		{"1", true},         // common bool-y value, but not "false" → enabled
+		{"yes", true},       // ditto → enabled
 	}
-	var got struct {
-		Clients []any `json:"clients"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if got.Clients == nil {
-		t.Errorf("clients should be empty array not null; got nil")
+	for _, c := range cases {
+		t.Run("env="+c.envValue, func(t *testing.T) {
+			t.Setenv("M4_CLIENTS_ENABLED", c.envValue)
+			srv, fx := newTestServer(t)
+			resp := rawRequest(t, srv, "GET", "/api/clients", fx.lead1, nil)
+			defer resp.Body.Close()
+			if c.enabled && resp.StatusCode != 200 {
+				body, _ := io.ReadAll(resp.Body)
+				t.Errorf("env=%q expected enabled (200); got %d; body=%s",
+					c.envValue, resp.StatusCode, body)
+			}
+			if !c.enabled && resp.StatusCode != 404 {
+				body, _ := io.ReadAll(resp.Body)
+				t.Errorf("env=%q expected kill-switch (404); got %d; body=%s",
+					c.envValue, resp.StatusCode, body)
+			}
+		})
 	}
 }
 
@@ -714,18 +778,21 @@ func TestM4Clients_SendOffer_CrossLead_404(t *testing.T) {
 	}
 }
 
-// TestM4Clients_SendOffer_FlagOff_404: redundant with the dark
-// tripwire above, but pinned here as a unit test so a future
+// TestM4Clients_SendOffer_KillSwitchDisables_404: with the
+// emergency kill switch on (`M4_CLIENTS_ENABLED=false`), the
+// send-offer route returns the uniform 404 envelope, same as
+// every other M4.3 route. Redundant with the kill-switch
+// tripwire above; pinned here as a unit test so a future
 // refactor that re-orders flag/auth/handler stays honest.
-func TestM4Clients_SendOffer_FlagOff_404(t *testing.T) {
-	// No t.Setenv — flag stays off.
+func TestM4Clients_SendOffer_KillSwitchDisables_404(t *testing.T) {
+	t.Setenv("M4_CLIENTS_ENABLED", "false")
 	srv, fx := newTestServer(t)
 	resp := rawRequest(t, srv, "POST",
 		"/api/events/"+uuid.New().String()+"/offers/"+uuid.New().String()+"/send",
 		fx.lead1, nil)
 	defer resp.Body.Close()
 	if resp.StatusCode != 404 {
-		t.Errorf("flag-off send: status %d, want 404", resp.StatusCode)
+		t.Errorf("kill-switch send: status %d, want 404", resp.StatusCode)
 	}
 }
 

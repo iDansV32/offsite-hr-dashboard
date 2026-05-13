@@ -1041,3 +1041,134 @@ detail page → load the Fireflies-native transcript + summary
 composer → press Save (the human-authored coaching note path
 from M1) — all in a coherent dashboard surface where no
 record is mistaken for an HR-of-record by construction.
+
+## Acceptance check, 2026-05-13 (M4.3 commits A–G)
+
+The Clients / Events / Offers / Ledger slice ships end to
+end. The seven-stage staging from the M4.3 design's A13
+binding maps to the landed surface:
+
+| Commit | Slice | Status |
+|---|---|---|
+| A | Design doc + `M4_CLIENTS_ENABLED` feature flag plumbing | shipped (2026-05-12) |
+| B | Migration 026 schema, enums, RLS policies, GRANT shape, SECURITY DEFINER visibility helpers | shipped (2026-05-12) |
+| C | Lead Clients tab — service package + 7 HTTP handlers + UI (list / detail / event detail / inline forms) | shipped + smoke-accepted (2026-05-13) |
+| D | Offer send/freeze semantics — POST `/api/events/{id}/offers/{id}/send`, 409 `OFFER_FROZEN` for double-send, A4 snapshot immutability backstop via DB trigger | shipped + smoke-accepted (2026-05-13) |
+| E | Assignment write + contractor Clients tab (read-only) — A8 contractor commercial-read audit row pair under `record_type='client_event'`, A10 contact email never on the wire | shipped + smoke-accepted (2026-05-13) |
+| F | Ledger append + invoice helper — `POST /api/events/{id}/ledger`, server-side `computeInvoiceHelper`, A7 append-only at the GRANT layer | shipped + smoke-accepted (2026-05-13) |
+| G | Acceptance: access-control matrix + this status entry + design-doc status flip + flag default-on (`M4_CLIENTS_ENABLED=false` is now the explicit kill switch) | shipped (2026-05-13) |
+
+**Migrations landed:**
+
+- `026_clients_events_ledger.sql` — six tables
+  (`client_orgs`, `client_contacts`, `events`, `offers`,
+  `event_assignments`, `event_ledger`), four enums
+  (`plan_type`, `offer_status`, `event_status`,
+  `ledger_field`), three purposes (`client_view`,
+  `client_write`, `ledger_append`), full RLS with
+  SECURITY DEFINER helpers
+  (`m4_event_visible_to_contractor`,
+  `m4_client_org_visible_to_contractor`) to break the
+  cross-table policy cycle that would otherwise produce
+  42P17. A7 INSERT-only grant on `event_ledger` for the
+  app role; A4 snapshot-immutability trigger on `offers`.
+- `027_clients_lead_update.sql` — fills the lead-side
+  UPDATE policy on `client_orgs` + `client_contacts` that
+  the C `AddContact` is_primary-toggle needs.
+- `028_record_type_client_event.sql` — adds the
+  `client_event` value to the `record_type` enum for the
+  A8 audit-row contract.
+
+**APSM smoke fixture (A12 binding):**
+
+- Client: APSM
+- Primary contact: Tyson · Director of Sales / Co-owner
+- Event: APSM 2025 Offsite (timing: "Targeting first or
+  second week of November 2025", status: planning)
+- Offer (sent): Concierge Plus, 26 × $60 = **$1,560**
+- Assignment: Madison Crane (contractor under the same lead)
+- Ledger entry: estimated_headcount, 26 → 30, reason
+  "Final attendee count increased after client update"
+- Post-ledger invoice helper:
+  - original total **$1,560.00** (frozen offer snapshot)
+  - current projected total **$1,800.00** (server-computed)
+  - signed delta **+$240.00**
+  - current headcount source: **ledger**
+
+Both the lead's `/dashboard/clients/{id}/events/{id}` and
+Madison's `/dashboard/client-events/{id}` render the same
+numbers off the same fixture — same server, same
+projection, same wire shape (with the lead surface adding
+the ledger append form + assignment controls that the
+contractor surface does not have).
+
+**A-binding compliance (live):**
+
+| A | Surface |
+|---|---|
+| A1 | Kill switch (post-G): `M4_CLIENTS_ENABLED=false` returns uniform 404 on every M4.3 route. Default-on otherwise. |
+| A2 | Contractor sees plan + hc + rate + original total + projected total + signed delta + current headcount source + full ledger. |
+| A3 | Drafts + cancelled events structurally invisible to contractors via `m4_event_visible_to_contractor`. |
+| A4 | Service-level 409 OFFER_FROZEN + DB trigger backstop on every snapshot-field mutation post-send. |
+| A5 | Integer cents end to end; overflow guarded service-side. |
+| A6 | `computeInvoiceHelper` is the sole source of truth for projected total. |
+| A7 | `GRANT INSERT` only on `event_ledger` for the app role; no UPDATE/DELETE policy anywhere. |
+| A8 | One auth + one delivery audit row per contractor `GET /api/me/client-events/{id}` fetch. |
+| A9 | Every deny class collapses to `{"code":"not_found","message":"Resource not found or access denied."}`; OFFER_FROZEN cannot leak across leads. |
+| A10 | Contact email + phone absent from the contractor wire shape regardless of `contractor_visible`. |
+| A11 | Two literal Concierge plan-helper strings pinned by static-files tripwire. |
+| A12 | APSM fixture seeds + tests both reference it; smoke runs against the canonical fixture. |
+| A13 | Seven-commit staging shipped, every commit smoke-accepted before the next started. |
+
+**Open follow-ups (specific to M4.3; queued, not blocking,
+all captured in [`docs/M4.3-followups.md`](M4.3-followups.md)):**
+
+1. Compose-form preview doesn't initialize from the
+   pre-filled rate field; the user must touch the rate
+   input once before the preview updates. C-smoke
+   observation.
+2. Flag-off list-route copy reads "This client is not
+   available." (singular) on the list page instead of a
+   list-level "Clients are not available." string.
+   C-smoke observation.
+3. Send button uses `btn btn--primary` class names that
+   don't exist in the dashboard's CSS; renders with
+   default browser chrome. D-smoke observation.
+4. `sentAt` is on the wire but not rendered on the offer
+   card after send. D-smoke observation.
+5. No `audit.write_attempts` row on the lead-side `send`
+   action (or any C-create surface). A8 does not require
+   it; if SOC-2 evidence later demands it, do C + D
+   together as one audit-shape pass.
+6. The dev-actor switch modal's UUID input listener
+   misses programmatic `value` sets — affects test
+   automation only, real users typing into the field
+   work fine. E-smoke observation.
+7. Contractors landing on `/dashboard` root see the
+   lead-shell placeholder "Select a contractor to view
+   their coaching record." E-smoke observation; outside
+   M4.3 chrome scope but newly user-visible since the
+   contractor sidebar link routes contractors through the
+   dashboard root.
+
+M4.3 (all seven commits A–G) is accepted.
+
+With this slice the dashboard now covers the full
+operational arc the lead's role spans: identifying who they
+steward (M1 / M2.5 / M3 surfaces), preparing for + recording
+the conversations that constitute coaching (M2.3 sources +
+M3.1a meetings + M3.2a pulses + M3.4.1 lead-prep + M3.3
+review surface), and — with M4.3 — the commercial side of
+the client engagements those people are actually delivering
+on. Contractors finally have invoice clarity (A2): a
+read-only view of the original agreement, the current
+projected total, and the immutable trail of changes between
+them. The product makes the same commitment to leads (no
+silent reinterpretation of recorded changes) and contractors
+(no edit, no surprise charge) at the same time.
+
+Out of scope for M4.3 (forward by design, not by accident):
+payments, invoice PDFs, e-signature, client portal,
+QuickBooks integration, contractor edit of commercial terms.
+Each of those is its own design slice and would have its own
+A-binding contract.

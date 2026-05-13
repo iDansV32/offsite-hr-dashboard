@@ -2,26 +2,42 @@ package api
 
 import "testing"
 
-// TestLoadM4ClientsFlag pins the strict-equality contract on
-// "true": typo'd values ("1", "yes", "TRUE") accept only on the
-// EqualFold case-insensitive "true" match; everything else
-// disables the M4.3 surface. The dark-by-default posture is the
-// load-bearing property — an operator who isn't sure should
-// leave it unset.
+// TestLoadM4ClientsFlag pins the post-G default-on contract:
+// the M4.3 surface is enabled UNLESS the env var is set to a
+// case-insensitive "false" (with TrimSpace). Anything else —
+// unset, empty, "true", "1", "yes", a typo'd "ture", whatever —
+// leaves the feature enabled. Fail-OPEN is the load-bearing
+// property: a misconfigured env var must not silently take the
+// product surface offline.
+//
+// Historical (commits A–F): inverse semantics, "true" required
+// to opt in; everything else dark. Flipped in commit G after
+// end-to-end smoke acceptance.
 func TestLoadM4ClientsFlag(t *testing.T) {
 	cases := []struct {
 		env  string
 		want bool
 	}{
+		// Default-on: every value other than literal "false"
+		// leaves the surface enabled.
+		{"", true},
 		{"true", true},
 		{"TRUE", true},
 		{"True", true},
+		{"1", true},
+		{"yes", true},
+		{"on", true},
+		{"ture", true}, // typo → fail open
+		{"anything", true},
+
+		// Kill switch: case-insensitive "false" (with
+		// TrimSpace) disables.
 		{"false", false},
-		{"", false},
-		{"1", false},
-		{"yes", false},
-		{"on", false},
-		{" true", false}, // leading whitespace not stripped — strict
+		{"FALSE", false},
+		{"False", false},
+		{"fAlSe", false},
+		{" false ", false}, // padded
+		{"false\n", false}, // trailing newline trimmed
 	}
 	for _, c := range cases {
 		got := loadM4ClientsFlag(func(k string) string {

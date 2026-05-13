@@ -78,6 +78,20 @@ This matrix is the canonical test input for RLS policies, the `read_record` serv
 | P  | policy_owner  | yes | n/a | redaction and SAR fulfillment authority; in interim same person as E |
 | SVC | service      | yes | n/a | Fireflies sync principal (M3.1a). Single seeded UUID; no human session. Writes meeting_records under `fireflies_ingest`; cannot read or write anything else. |
 
+### M4.3 actor additions
+
+The clients/events/ledger surface adds no new role values — it
+reuses `lead` and `contractor`. It DOES add an additional usage
+pattern of the existing roles:
+
+| ID | Role | M4.3 usage |
+|---|---|---|
+| L1 | lead | Creates client orgs / contacts / events / draft offers; sends offers; assigns contractors to sent events; appends ledger entries. All under `client_write` or `ledger_append`. |
+| L2 | lead | Same surface, scoped to L2's own crew. Cross-lead writes and reads of L1's events collapse to uniform 404 (A9). |
+| A | contractor | When assigned to a sent/accepted event, reads the event-detail surface (commercial card + ledger + invoice helper) under `client_view`. Reads are audited per A8. Has no write surface anywhere on the M4.3 stack. |
+| B | contractor | Same surface; demonstrates the "assigned to lead 1 but not to this specific event" deny path (uniform 404). |
+| C | contractor | Lead 2's contractor — demonstrates cross-stewardship deny on assignment INSERT (L1 cannot assign C; L2 cannot assign A). |
+
 ## Record Fixtures
 
 | ID | Kind | Subject | Notes |
@@ -110,6 +124,26 @@ This matrix is the canonical test input for RLS policies, the `read_record` serv
 | D-A   | draft_artifact   | A | reserved fixture, drafts are **Later** |
 | K-A   | compiled_packet  | A | reserved fixture, packets are **Later** |
 
+### M4.3 record fixtures
+
+The M4.3 schema does not subject-scope its rows the way coaching
+notes do — clients/events/offers/ledger entries are tenant data
+about external organisations, not HR records about people.
+Visibility rules differ accordingly: lead-owned (events / offers /
+ledger / assignments) vs. cross-lead-shared (client_orgs per
+§7) vs. assignment-gated (the contractor surface). Subject-rights
+mechanics (consent, SAR) don't apply.
+
+| ID | Kind | Owner / scope | Notes |
+|---|---|---|---|
+| CO-APSM       | client_org    | L1 (created_by); §7 shared with all leads | The canonical A12 fixture used by every M4.3 smoke and integration test. Name="APSM". |
+| CC-Tyson      | client_contact | child of CO-APSM | Primary; name="Tyson", title="Director of Sales / Co-owner". `contractor_visible=false` by default. v1 hides the `email` column from every contractor projection regardless of the flag (A10). |
+| EV-APSM2025   | event         | L1 (created_by) | Name="APSM 2025 Offsite", timing="Targeting first or second week of November 2025", status='planning'. |
+| OF-APSM-sent  | offer (sent)  | L1 (created_by), child of EV-APSM2025 | plan_type='concierge_plus', estimated_headcount=26, rate_per_person_cents=6000, original_total_cents=156000. Status='sent' (D smoke transitioned it from 'draft'). A4 freezes the snapshot quartet. |
+| EA-APSM-A     | event_assignment | child of EV-APSM2025 | contractor_id=A, assigned_by=L1, ended_at=NULL. Visibility of the event to A is gated by this row + the offer.status check inside `m4_event_visible_to_contractor`. |
+| EL-APSM-hc30  | event_ledger  | child of EV-APSM2025 | field='estimated_headcount', old_value='26', new_value='30', reason='Final attendee count increased after client update', author_id=L1. The F binding fixture — drives current_projected=$1,800 and signed_delta=+$240 via `computeInvoiceHelper`. |
+| OF-DraftOnly  | offer (draft) | L1 | An event with no sent/accepted offer demonstrates the A3 deny: contractors see no event at all (the helper requires status IN sent/accepted). |
+
 ## Consent Fixtures
 
 | Subject | Source | Purpose | Granted | Revoked |
@@ -133,6 +167,8 @@ This matrix is the canonical test input for RLS policies, the `read_record` serv
 **M3.2a (live):** `pulse_send` (lead creates a pulse invitation; service executes email send under the same purpose), `pulse_view` (lead reads pulse metric list + invitation list), `pulse_view_content` (lead reads a single decrypted free-text body; audited via `audit.ReadRecord`), `pulse_submit` (pulse-token-verifier service principal consumes a single-use token, writes responses), `pulse_intake_review` (policy_owner reviews / redacts pulse data; SELECT/UPDATE policy in place; UI deferred).
 
 **M3.4.1 Stage 4 (live):** `call_review_generate` (lead triggers a structured lead-prep review generation; one row per click; INSERT-only under this purpose), `call_review_view` (lead reads the latest non-expired non-redacted review for a meeting; audited via `audit.ReadRecord` against `meeting_call_reviews`).
+
+**M4.3 (live):** `client_view` (lead or contractor reads client / event / offer / ledger detail; contractor reads of commercial terms are audited under A8 via `audit.ReadRecord` with `record_type='client_event'`), `client_write` (lead creates or edits client / contact / event / draft offer / assignment), `ledger_append` (lead appends an immutable ledger entry to a non-draft event; INSERT-only at the GRANT layer per A7).
 
 **Later:** `packet_view`, `packet_compile`, `draft_promote`.
 
@@ -274,6 +310,33 @@ Lead-prep reviews are LLM-drafted from the meeting transcript and persisted with
 | L1 | call_review_view | GET when Fireflies posture is NOT configured | uniform_not_found (both postures required) | none | M3 | `TestMeetings_LeadPrep_RefusedWithOnlyLLMPosture` |
 | L1 | call_review_view | GET when LLM client is not wired (`KIMI_API_KEY` empty) | uniform_not_found (fail-closed misconfigured deploy) | none | M3 | `TestMeetings_LeadPrep_RefusedWhenClientsNotWired` |
 
+### Clients / Events / Offers / Ledger (M4.3) — Read Visibility
+
+The lead-side surface is bulk-read scoped by RLS (events / offers
+/ ledger / assignments are lead-owned; client_orgs and contacts
+are shared per §7). The contractor-side surface is locked-down
+to assignment-gated reads of sent/accepted offers, with per-
+event-detail-fetch audit (A8). Drafts are structurally invisible
+to contractors (A3). Contact email + phone are NEVER on the wire
+for contractors in v1 (A10).
+
+| Viewer | Purpose | Record / Surface | External | Audit | Scope | Test Coverage |
+|---|---|---|---|---|---|---|
+| L1 | client_view | GET /api/clients | 200 with every visible client_org + per-row latest-offer summary | (no per-list audit; bulk read per §10.3) | M4 | `TestM4Clients_FlagGate_DefaultOn` + `TestM4Clients_CreateClient_HappyPath` (covers list shape) |
+| L1 | client_view | GET /api/clients/{orgID} for CO-APSM | 200 with org + contacts + events list | (no per-list audit) | M4 | `TestService_APSMFixture` |
+| L2 | client_view | GET /api/clients/{orgID} for CO-APSM | 200 — org visible per §7 (orgs are not lead-scoped); but events list is filtered to L2's own events | (no per-list audit) | M4 | `TestService_ListClients_OrgsAreNotLeadScoped` |
+| L1 | client_view | GET /api/events/{EV-APSM2025} | 200 with event + every offer (incl. drafts) + assignments + ledger entries + server-computed invoice helper | (no per-fetch audit on the lead side in M4.3; A8 binds only the contractor read) | M4 | `TestService_CreateDraftOffer_HappyPath` + `TestM4Clients_AppendLedger_HappyPath` (covers the GET-side shape) |
+| L2 | client_view | GET /api/events/{EV-APSM2025} | uniform_not_found | deny_no_grant (RLS filters; events_lead_select requires created_by=actor) | M4 | `TestService_ReadEvent_CrossLeadDeny` + `TestM4Clients_CrossLead_ReadEventReturns404` |
+| L1 | client_view | GET /api/me/client-events | uniform_not_found | (handler short-circuits non-contractor roles BEFORE the audit boundary; no audit row written) | M4 | `TestM4Clients_ContractorList_RoleGate_404` |
+| A | client_view | GET /api/me/client-events | 200 with EV-APSM2025 in the list (assignment + sent offer make it visible via `m4_event_visible_to_contractor`) | (no per-list audit; bulk read per §10.3) | M4 | `TestService_ContractorRead_SeesAssignedSentEvent` + `TestM4Clients_ContractorList_Empty` |
+| A | client_view | GET /api/me/client-events/{EV-APSM2025} | 200 with the A2 commercial card + ledger + invoice helper; contact name+title only (no email field anywhere in the response, regardless of `contractor_visible`) | allow + delivery row via `audit.ReadRecord` (record_type='client_event', record_id=EV-APSM2025); one auth + one delivery per fetch (A8 + §10.3) | M4 | `TestService_ContractorRead_SeesAssignedSentEvent` + `TestM4Clients_ContractorDetail_EndToEnd` + `TestService_ReadContractorEventDetailAudited_EmitsRowPair` + `TestM4Clients_AppendLedger_ContractorReadsLedger` |
+| A | client_view | GET contractor detail with `contractor_visible=true` on the contact row | 200 with the same shape (name+title only) — v1 hides email regardless of the column value (A10 v1 binding) | allow + delivery row | M4 | `TestService_ContractorRead_ContactEmailHiddenA10` |
+| B | client_view | GET /api/me/client-events/{EV-APSM2025} (B is assigned to L1's crew but not to THIS event) | uniform_not_found | deny_no_grant via `audit.ReadRecord` (auth row writes `deny_no_grant`; no delivery row) | M4 | `TestService_ContractorRead_UnassignedDeny` + `TestM4Clients_ContractorDetail_Unassigned_404` |
+| A | client_view | GET /api/me/client-events/{EV-DraftOnly} (assignment exists; offer is draft, not sent) | uniform_not_found | deny_no_grant — `m4_event_visible_to_contractor` requires `offer.status IN ('sent','accepted')` (A3) | M4 | `TestService_ContractorRead_DraftHiddenA3` |
+| A | client_view | GET contractor detail on a cancelled event (assignment + sent offer, but event.status='cancelled') | uniform_not_found | deny_no_grant — helper requires `event.status != 'cancelled'` | M4 | `TestService_ContractorRead_CancelledHidden` |
+| L1 | client_view | GET /api/me/client-events/{EV-APSM2025} (lead probes the contractor surface) | uniform_not_found | (handler short-circuits non-contractor roles BEFORE the audit boundary) | M4 | `TestM4Clients_ContractorDetail_LeadAccess_404` |
+| Any | client_view | unauthenticated GET on any M4.3 read route | 401 (auth chain fires before the flag gate) | n/a | M4 | `TestM4Clients_UnauthenticatedDenied` |
+
 ### Redaction Queue (M2.1) — Read Visibility
 
 | Viewer | Purpose | Record | External | Audit | Scope | Test Coverage |
@@ -366,6 +429,43 @@ Lead-prep generation is lead-triggered ONLY (no auto-generate, no scheduler path
 | L1 | call_review_generate | POST when LLM client not wired at boot (`KIMI_API_KEY` empty) | uniform_not_found | none | M3 | `TestMeetings_LeadPrep_RefusedWhenClientsNotWired` |
 | Any non-lead role | call_review_generate | POST (admin, policy_owner, contractor) | uniform_not_found | (RLS WITH CHECK predicate requires `actor.role='lead'`) | M3 | structural (no UI surface; the route is in the same authenticated chain as the meeting-view path) |
 
+### Clients / Events / Offers / Ledger (M4.3) — Write Authorization
+
+Three write surfaces: lead-only `client_write` (create org /
+contact / event / draft offer / assign contractor), lead-only
+state transitions (send offer), and lead-only `ledger_append`.
+Contractors have NO write surface on M4.3 — every contractor
+POST collapses to uniform 404 BEFORE the audit boundary (the
+handler short-circuits non-lead roles). The A4 snapshot
+immutability trigger fires at the DB layer as a backstop for
+the service-level "OFFER_FROZEN" 409 contract.
+
+| Viewer | Purpose | Operation | External | Audit | Scope | Test Coverage |
+|---|---|---|---|---|---|---|
+| L1 | client_write | POST /api/clients (create org + optional primary contact) | 201 with orgId + contactId | (no audit row in M4.3; lead-side writes deferred to a future audit-shape pass — see follow-up #5) | M4 | `TestService_CreateClient_HappyPath` + `TestM4Clients_CreateClient_HappyPath` |
+| L1 | client_write | POST /api/clients/{orgID}/contacts (add contact) | 201 with contactId | (no audit row in M4.3) | M4 | `TestService_AddContact` |
+| L1 | client_write | POST /api/clients/{orgID}/events (create event) | 201 with eventId | (no audit row in M4.3) | M4 | `TestService_CreateEvent_HappyPath` |
+| L2 | client_write | POST /api/clients/{orgID-of-L1}/events (cross-lead — org is shared but events are lead-scoped) | 201 with eventId — events_lead_insert policy only requires `created_by=actor AND actor.role='lead'`; orgs are not lead-scoped per §7 | (no audit) | M4 | structural — covered by the orgs-not-lead-scoped test |
+| L1 | client_write | POST /api/events/{EV-APSM2025}/offers (create draft offer) | 201 with offerId + server-computed originalTotalCents (A5/A6) | (no audit) | M4 | `TestService_CreateDraftOffer_HappyPath` + `TestM4Clients_CreateDraftOffer_ServerComputesTotal` |
+| L1 | client_write | POST /api/events/{EV-APSM2025}/offers with overflow headcount × rate | 400 invalid_input (service-layer `safeMultiplyCents` rejects before DB CHECK) | (none) | M4 | `TestService_CreateDraftOffer_MoneyOverflow` + `TestM4Clients_CreateDraftOffer_RejectsBadMath` |
+| L1 | client_write | POST /api/events/{EV-APSM2025}/offers/{offerID}/send (transition draft → sent) | 200 with refreshed offer view (status='sent', sent_at populated) | (no audit) | M4 | `TestService_SendOffer_HappyPath` + `TestM4Clients_SendOffer_HappyPath` |
+| L1 | client_write | POST /api/events/{eventID}/offers/{offerID}/send when offer is already sent | 409 with body `{"code":"OFFER_FROZEN","message":"This offer has already been sent and cannot be modified."}` | (no audit) | M4 | `TestService_SendOffer_DoubleSend_OfferFrozen` + `TestM4Clients_SendOffer_DoubleSend_409_OFFER_FROZEN` |
+| L2 | client_write | POST send on L1's offer | uniform_not_found (404, never 409 — the 409 code would be an existence oracle, A9 collapses this to the same envelope as "no such offer") | (no audit) | M4 | `TestService_SendOffer_CrossLeadDeny_UniformNotFound` + `TestM4Clients_SendOffer_CrossLead_404` |
+| L1 | client_write | POST send with URL-tampered (eventID, offerID) pair (valid offer from different event) | uniform_not_found — service WHERE clause requires the (id, event_id) compound to match | (no audit) | M4 | `TestService_SendOffer_WrongEventScope_UniformNotFound` |
+| any | client_write | mutate snapshot fields (plan_type / hc / rate / total / currency / notes / client_contact_id) on a non-draft offer via direct SQL | DB raises `M4.3 A4: <field> is immutable after offer leaves draft` (PL/pgSQL RAISE EXCEPTION) | n/a | M4 | `TestM4ClientsSchema/A4 snapshot trigger rejects mutation of frozen fields` |
+| L1 | client_write | POST /api/events/{eventID}/assignments (assign A to EV-APSM2025) | 201 with assignedAt | (no audit) | M4 | `TestService_AssignContractor_HappyPath` + `TestM4Clients_AssignContractor_HappyPath` |
+| L1 | client_write | POST assignments with contractor=C (whom L2 leads) | uniform_not_found — service-side stewardship gate fails (relationships.ended_at IS NULL required between actor and contractor) | (no audit) | M4 | `TestService_AssignContractor_CrossStewardship_UniformNotFound` + `TestM4Clients_AssignContractor_CrossStewardship_404` |
+| L1 | client_write | POST assignments on L2's event with own contractor A | uniform_not_found — RLS WITH CHECK fails (event not owned by actor) | (no audit) | M4 | `TestService_AssignContractor_CrossLeadEvent_UniformNotFound` + `TestM4Clients_AssignContractor_CrossLeadEvent_404` |
+| L1 | client_write | POST assignments with `contractorId=actor.id` (self-assign) | 400 invalid_input — service refuses structurally (a lead is not their own contractor) | (no audit) | M4 | `TestService_AssignContractor_SelfAssign_InvalidInput` |
+| L1 | ledger_append | POST /api/events/{EV-APSM2025}/ledger field='estimated_headcount' newValue='30' | 201 with the new entry + post-state invoice helper (currentProjectedTotalCents=180000, signedDeltaCents=24000, currentHeadcountSource='ledger'); old_value resolved from offer snapshot ('26') for the first entry on this field | (no audit) | M4 | `TestService_AppendLedger_HappyPath` + `TestM4Clients_AppendLedger_HappyPath` (asserts both the entry shape AND the subsequent GET carrying the same numbers) |
+| L1 | ledger_append | Second + third + N-th append on the same field | 201; old_value chains to the prior entry's new_value (e.g. 26→30→32→35) | (no audit) | M4 | `TestService_AppendLedger_ChainOldValue` |
+| L1 | ledger_append | POST ledger on a draft-only event (no sent/accepted offer) | uniform_not_found — RLS WITH CHECK on event_ledger_lead_insert requires offer.status IN ('sent','accepted','declined','withdrawn'); a draft-only event fails the EXISTS | (no audit) | M4 | `TestService_AppendLedger_DraftOnlyRejected` |
+| L2 | ledger_append | POST ledger on L1's event | uniform_not_found — RLS refuses (event not owned by actor) | (no audit) | M4 | `TestService_AppendLedger_CrossLeadDeny` + `TestM4Clients_AppendLedger_CrossLead_404` |
+| A (or any contractor) | ledger_append | POST ledger on any event | uniform_not_found — handler short-circuits non-lead roles BEFORE the audit boundary; defense in depth, RLS would also refuse | (no audit) | M4 | `TestService_AppendLedger_ContractorReadOnly` + `TestM4Clients_AppendLedger_ContractorCannotAppend_404` |
+| L1 | ledger_append | POST ledger field=`made_up_field` | 400 invalid_input — service-layer validator rejects any field outside the migration 026 `ledger_field` enum before the DB round trip | (no audit) | M4 | `TestService_AppendLedger_InvalidField` + `TestM4Clients_AppendLedger_InvalidField_400` |
+| L1 | ledger_append | POST ledger field='estimated_headcount' newValue='not-a-number' / '0' / '-5' | 400 invalid_input — field-specific parser refuses non-positive / non-integer values | (no audit) | M4 | `TestService_AppendLedger_HeadcountMustBePositiveInt` |
+| any | ledger_append | direct SQL UPDATE / DELETE on event_ledger via app role | DB rejects at GRANT layer (`hr_dashboard_app` has INSERT only; A7 binding) | n/a | M4 | `TestService_AppendLedger_AppendOnly` + `TestM4ClientsSchema/A7 event_ledger grants` |
+
 ### Source Lifecycle (M2.3 / M2.4)
 
 | Viewer | Purpose | Operation | External | Audit | Scope | Test Coverage |
@@ -420,6 +520,19 @@ Lead-prep generation is lead-triggered ONLY (no auto-generate, no scheduler path
 - **(M3.4.1 Stage 4) Banned-vocabulary contract is service-side AND surface-side.** The service-side validator (`ParseAndValidateLeadPrep`) does a whole-word case-insensitive scan for `sentiment`, `score`, `risk`, `ranking`, `performance`, `evaluation`, `negatives` in the model response and rejects the ENTIRE response on any match (no per-item dropping — the model failed to produce coachable output, so the lead retries). The static-file tripwire (`TestMeetings_LeadPrep_StaticFiles_NoBannedVocabInUI`) strips HTML/JS comments from the lead-prep section then scans for the same seven tokens — catches a UI label drift that the JSON-shape tripwire can't see. Comments documenting WHY each word is banned are allowed (they're stripped before the scan); bare occurrences anywhere user-visible fail.
 - **(M3.4.1 Stage 4) Encryption-at-rest reuses HR_COACHING_NOTE_KEY.** The persisted body (JSON-serialized validated review) is pgcrypto-`pgp_sym_encrypt`-ed at the service layer using `HR_COACHING_NOTE_KEY` — the SAME key that protects coaching note bodies (M1) and pulse free-text bodies (M3.2a). One key, three encrypted surfaces. Per-purpose subkeys remain on the post-M2 hardening list (same item M3.0 logged). The migration role can SELECT + UPDATE encrypted rows for ops + test-fixture mutations (e.g. backdating `expires_at`) but NOT decrypt the body — `pgp_sym_decrypt` lives in the service layer with the key.
 - **(M3.4.1 Stage 4) Expiry is a calendar window, not a status value.** `expires_at` is the SOLE source of truth for the TTL. There is NO `status='expired'` value and NO sweeper job. The read path filters `WHERE status='ready' AND expires_at > NOW()`; expired rows become structurally invisible. Status remains `'ready'` even past the TTL boundary so a future analytics surface that needs to count "leads who generated prep" can do so without joining against a derived expiry flag. Future M3.4.6 may add a sweeper if needed.
+- **(M4.3 A1) Feature flag is a kill switch, not a dark-launch gate.** `M4_CLIENTS_ENABLED` defaults ON for every deploy that doesn't explicitly set it to a case-insensitive "false". The historical dark-by-default behavior shipped in commits A–F and was inverted in commit G after end-to-end smoke acceptance. Setting `M4_CLIENTS_ENABLED=false` returns the same uniform-404 envelope every M4.3 route emitted under the original dark mode; SPA nav probes (lead `wireClientsTabNav`, contractor `wireContractorClientsTabNav`) interpret the 404 as "hide the link" and have since C/E. Tests: `TestM4Clients_FlagGate_DefaultOn`, `TestM4Clients_FlagGate_ExplicitFalseDisables`, `TestM4Clients_FlagGate_CaseInsensitive`.
+- **(M4.3 A2) Contractor commercial visibility is total, not partial.** Once a contractor is assigned to a sent/accepted event, they see plan_type, original estimated_headcount, rate_per_person_cents, original_total_cents, current_projected_total_cents, signed_delta_cents, current_headcount_value, current_headcount_source, AND the full immutable ledger. This is deliberate per the M4.3 design: contractors need invoice clarity, and the rate/total disclosure is the price of asking them to bill against the event.
+- **(M4.3 A3) Draft offers and cancelled events are STRUCTURALLY invisible to contractors.** The `m4_event_visible_to_contractor` SECURITY DEFINER helper requires `offer.status IN ('sent','accepted')` AND `event.status != 'cancelled'`. RLS uses the helper, so a draft-only event with an active assignment yields zero rows for the contractor — not "row visible but offer fields nulled". The contractor cannot distinguish "no such event" from "draft only" or "cancelled"; A9 uniform deny holds at the row level.
+- **(M4.3 A4) Offer snapshot immutability is enforced at three layers.** (1) The service-level `SendOffer` refuses to transition a non-draft offer (returns `ErrOfferStateInvalid` → 409 OFFER_FROZEN). (2) The `offers_snapshot_immutable_trigger` BEFORE UPDATE trigger raises `M4.3 A4: <field> is immutable after offer leaves draft` if any caller bypasses the service and mutates plan_type / hc / rate / total / currency / notes / client_contact_id on a non-draft row. (3) The `total_matches_components` DB CHECK pins the arithmetic invariant `original_total_cents = estimated_headcount * rate_per_person_cents` — the row cannot lie about its own math regardless of which layer wrote it. Test: `TestM4ClientsSchema/A4 snapshot trigger rejects mutation of frozen fields`.
+- **(M4.3 A5) Money is integer cents end to end.** No float operations anywhere in the M4.3 stack — offer storage, ledger storage, invoice-helper math, and wire-shape projections all carry integer cents. The service-level `safeMultiplyCents` helper rejects hc × rate combinations that would overflow `int32`; the DB CHECK on `original_total_cents` is the floor. Display formatting is the only client-side concern. Test: `TestService_CreateDraftOffer_MoneyOverflow`.
+- **(M4.3 A6) `currentProjectedTotalCents` is computed server-side every request.** `computeInvoiceHelper` is the single source of truth: it walks the ledger newest-first for the latest `estimated_headcount` entry and multiplies by the frozen rate. The client never recomputes the persisted projected total; the lead compose form has a preview formatter (`clientsFormatMoneyCents`) for the duration of the form session, but the persisted value is whatever the server returns. Test: `TestService_AppendLedger_HappyPath` (asserts the helper math; the same numbers appear in `TestM4Clients_AppendLedger_HappyPath` over the wire).
+- **(M4.3 A7) `event_ledger` is INSERT-only at the GRANT layer.** The `hr_dashboard_app` Postgres role has `GRANT SELECT, INSERT` only — no UPDATE, no DELETE, ever. The service layer has no Update or Delete API. Mistakes are corrected by appending a new entry with the same field name; the old entries remain visible in the chronological list as part of the audit trail. The migration role also has SELECT only on event_ledger (not UPDATE/DELETE) so test fixtures that need to mutate ledger rows must truncate-and-reinsert or write new rows via the app role under `purpose='ledger_append'`. Test: `TestService_AppendLedger_AppendOnly`.
+- **(M4.3 A8) Contractor commercial reads are per-fetch audited.** Every `GET /api/me/client-events/{eventId}` writes one `audit.read_authorization_decisions` row + one `audit.read_delivery_results` row (or one auth row with `deny_no_grant` + zero delivery rows on a deny). Lead-side reads of the same data are NOT audited under M4.3 — the design's A8 binding covers contractor reads specifically, and bulk-list reads (lead's `GET /api/clients`, contractor's `GET /api/me/client-events`) are unaudited per §10.3. Test: `TestService_ReadContractorEventDetailAudited_EmitsRowPair`.
+- **(M4.3 A9) Uniform deny is the WHOLE deny surface.** Every cross-lead / cross-stewardship / cross-tenant / role-gate / kill-switch / draft-only / cancelled / unassigned / unknown-id case collapses to the same `{"code":"not_found","message":"Resource not found or access denied."}` envelope. The 409 `OFFER_FROZEN` is the only exception, and it fires ONLY when the actor demonstrably owns the offer — cross-lead send returns 404 (test pins this explicitly to forbid `OFFER_FROZEN` leaking as an existence oracle). Test: `TestM4Clients_SendOffer_CrossLead_404` (asserts the response body contains no `OFFER_FROZEN` substring).
+- **(M4.3 A10) Contact email + phone are hidden from contractors regardless of the `contractor_visible` flag.** Defense in depth: (1) the `ContractorContactView` Go struct has no Email field — the type system enforces the invariant at compile time. (2) The service projection populates only id/name/title. (3) The HTTP test pins the raw response body must NOT contain the literal substring `"email"`. The `contractor_visible` column exists on `client_contacts` for forward compatibility (a future per-contact opt-in) but v1 binding is "hidden regardless of the flag's value". Test: `TestService_ContractorRead_ContactEmailHiddenA10` + `TestM4Clients_ContractorDetail_EndToEnd` (asserts absence of `"email"` in raw body).
+- **(M4.3 A11) Concierge plan-helper copy strings are static and tripwire-pinned.** Two exact strings live in `index.html`: "Client pays Offsite upfront for the event; Offsite covers approved event expenses." and "Concierge plans bill the client for the per-person concierge fee only. Event expenses are not part of this total." Static-files tripwire (`TestM4Clients_StaticFiles`) asserts both literals are present. Changing either requires a written amendment to the M4.3 design doc.
+- **(M4.3 §7) `client_orgs` are NOT lead-scoped.** Every lead sees every client org's name + metadata via `GET /api/clients` — the rationale is that two leads at Offsite may approach the same client at different times, and hiding the org-level row would make the dashboard lie about who exists. Events / offers / ledger / assignments ARE lead-scoped (`created_by=actor` on the lead-side SELECT policies). Contractor visibility of orgs piggybacks on event visibility via `m4_client_org_visible_to_contractor`. Test: `TestService_ListClients_OrgsAreNotLeadScoped`.
+- **(M4.3 §10.3) The audited unit is the API fetch, not the rendered card.** A contractor event-detail page rendering five cards (event header, client, original agreement, commercial summary, ledger) produces ONE audit row pair on the underlying `GET /api/me/client-events/{eventId}` — not five. Re-rendering the same data from a fresh fetch produces a fresh audit pair. The boundary is the network round trip; the UI is downstream.
 - **(M3.4.1 Stage 4) Strict read / write purpose separation.** The lead has SELECT only under `call_review_view` and INSERT only under `call_review_generate`. The two RLS policies do NOT overlap on action — a writer cannot SELECT its own row back through `RETURNING id` (the INSERT in the service handler pre-generates the UUID client-side and omits `RETURNING` for this reason). The handler returns the just-generated artifact directly from in-memory state; a subsequent GET issues a separate audited read pair. Caching the POST response client-side is forbidden (`Cache-Control: no-store`).
 
 ## Test Contract

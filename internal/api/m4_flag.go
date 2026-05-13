@@ -5,32 +5,51 @@ import (
 	"strings"
 )
 
-// m4_flag.go — M4.3 feature gate (`M4_CLIENTS_ENABLED`).
+// m4_flag.go — M4.3 emergency kill switch (`M4_CLIENTS_ENABLED`).
 //
-// Per amendment A1 of `docs/M4.3-clients-events-ledger-design.md`,
-// every new lead + contractor Clients/Events/Ledger UI route and
-// every new /api/clients, /api/events, /api/me/client-events
-// route MUST return uniform 404 when the env var is unset or not
-// equal to "true". This file is the single source of truth for
-// that check.
+// Historical context: commits A–F shipped the Clients surface
+// behind a dark-by-default flag — the routes stayed hidden
+// until an operator opted in with `M4_CLIENTS_ENABLED=true`.
+// That shape gave us a safe rollout: schema landed, then
+// service + handlers, then UI, all behind a flag that ops
+// could flip per environment.
 //
-// Same env-read pattern as gate_status.go: production reads via
-// os.Getenv on every call; tests drive loadM4ClientsFlag with a
-// fake getenv. No boot-time caching — the flag is a deploy-time
-// configuration that the operator can toggle by restarting the
-// process with the env var set.
+// Commit G (M4.3 acceptance) inverts the default. The feature
+// has been smoke-tested end-to-end (lead + contractor; A2/A6/A7/
+// A8/A10 all validated live) and is now expected behavior. The
+// env var stays in place as an emergency kill switch the
+// operator can flip without a code change.
 //
-// The flag is removed in commit G (M4.3 acceptance) once the
-// access-control matrix + tests land. Until then, every M4.3
-// route handler MUST call m4ClientsEnabled() at the top and
-// writeNotFound when the flag is false.
+// Current semantics:
+//
+//   - unset, empty, or any value other than literal "false"
+//     (case-insensitive) → ENABLED. Includes "true", "yes",
+//     "1", a typo'd "ture", or anything else. Defaults fail
+//     OPEN — a misconfigured env var shouldn't silently take
+//     the product surface offline.
+//
+//   - literal "false" (case-insensitive) → DISABLED. The
+//     handler chain returns the same uniform-404 envelope it
+//     did when the feature was dark, so the kill-switch deploy
+//     path is byte-identical to the original dark-by-default
+//     path. The SPA nav probes (lead + contractor) already
+//     interpret 404 as "hide the link" and have since C/E.
+//
+// The env-var NAME is preserved through the semantic flip so
+// the operator's runbook keeps working: the lever is the same;
+// only its default position changes.
 
-// loadM4ClientsFlag reports whether the M4.3 Clients surface is
-// enabled in the current deploy. Strict equality on "true" so a
-// typo'd "1" or "yes" doesn't accidentally enable the dark
-// surface — operators must opt in explicitly.
+// loadM4ClientsFlag reports whether the M4.3 Clients surface
+// is enabled for the current request. Same env-read pattern as
+// gate_status.go: production calls os.Getenv on every request
+// so an operator can flip the kill switch by restarting the
+// process with the env var set, no rebuild required.
+//
+// Returns true unless the env var is explicitly set to a
+// case-insensitive "false". Empty / unset / any other value
+// returns true — fail-open per the G binding.
 func loadM4ClientsFlag(getenv func(string) string) bool {
-	return strings.EqualFold(getenv("M4_CLIENTS_ENABLED"), "true")
+	return !strings.EqualFold(strings.TrimSpace(getenv("M4_CLIENTS_ENABLED")), "false")
 }
 
 // m4ClientsEnabled is the production caller — reads os.Getenv.
