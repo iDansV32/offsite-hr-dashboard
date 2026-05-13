@@ -185,6 +185,14 @@ type EventDetail struct {
 	// so the first-assigned contractor sits at the top of the
 	// lead's UI list. C left this nil; E populates it.
 	Assignments []EventAssignment
+	// F: append-only ledger of state-change entries (newest first)
+	// + the server-computed invoice helper. Both are populated
+	// only when the event has a non-draft offer (the helper
+	// computation needs the frozen offer snapshot for the
+	// rate). Until a sent offer exists, LedgerEntries is empty
+	// and InvoiceHelper carries zero totals.
+	LedgerEntries []LedgerEntry
+	Invoice       InvoiceHelper
 }
 
 // EventAssignment is one row from event_assignments joined to
@@ -303,10 +311,8 @@ type ContractorEventDetail struct {
 	OrgName               string
 	Contact               *ContractorContactView // nil if no primary contact; never carries email in v1
 	Offer                 Offer                  // the live offer (status IN sent/accepted); RLS guarantees no draft leaks
-	OriginalTotalCents    int                    // mirror of Offer.OriginalTotalCents — surfaced explicitly for the contractor card
-	ProjectedTotalCents   int                    // E: == OriginalTotalCents. F: original + Σ ledger.delta_cents
-	SignedDeltaCents      int                    // E: 0. F: ProjectedTotalCents − OriginalTotalCents
-	LedgerEntries         []LedgerEntry          // E: empty slice (F populates)
+	Invoice               InvoiceHelper          // server-computed totals + delta (A6)
+	LedgerEntries         []LedgerEntry          // F: chronological (newest first); empty when no rows
 }
 
 // ContractorContactView is the contractor-projected slice of a
@@ -321,18 +327,90 @@ type ContractorContactView struct {
 	// NO Email field, by design. The struct's shape is the privacy contract.
 }
 
-// LedgerEntry is the per-row shape for event_ledger projections.
-// E ships the type so the JSON contract is stable; F populates
-// the slice.
+// LedgerField mirrors the ledger_field Postgres enum from
+// migration 026. The enum-bound set of fields is a deliberate
+// constraint: ledger entries record state transitions on a
+// known, audited surface, not free-form metadata. A future
+// amendment can extend the enum; the service refuses any
+// value not on this list at validation time.
+type LedgerField string
+
+const (
+	LedgerFieldEventStatus        LedgerField = "event_status"
+	LedgerFieldEventTimingText    LedgerField = "event_timing_text"
+	LedgerFieldEventName          LedgerField = "event_name"
+	LedgerFieldEstimatedHeadcount LedgerField = "estimated_headcount"
+	LedgerFieldActualHeadcount    LedgerField = "actual_headcount"
+	LedgerFieldPlanType           LedgerField = "plan_type"
+	LedgerFieldRatePerPersonCents LedgerField = "rate_per_person_cents"
+	LedgerFieldClientContact      LedgerField = "client_contact"
+	LedgerFieldNotes              LedgerField = "notes"
+	LedgerFieldAssignment         LedgerField = "assignment"
+)
+
+// IsValidLedgerField is the canonical service-layer guard for
+// the enum. Returns true iff the supplied value matches one of
+// the migration 026 ledger_field values. Used by validators on
+// the lead-side append path.
+func (f LedgerField) IsValid() bool {
+	switch f {
+	case LedgerFieldEventStatus, LedgerFieldEventTimingText, LedgerFieldEventName,
+		LedgerFieldEstimatedHeadcount, LedgerFieldActualHeadcount,
+		LedgerFieldPlanType, LedgerFieldRatePerPersonCents,
+		LedgerFieldClientContact, LedgerFieldNotes, LedgerFieldAssignment:
+		return true
+	}
+	return false
+}
+
+// LedgerEntry is the projected shape of an event_ledger row.
+// Append-only at the DB layer (A7); the service never UPDATEs
+// or DELETEs entries. Old/new values are TEXT; the service
+// interpreter is responsible for parsing (e.g. integer cents
+// from a numeric field).
 type LedgerEntry struct {
-	ID          uuid.UUID
-	EventID     uuid.UUID
-	DeltaCents  int
-	NewValue    string
-	Reason      string
-	CreatedAt   time.Time
-	AuthorID    uuid.UUID
-	AuthorName  string
+	ID         uuid.UUID
+	EventID    uuid.UUID
+	Field      LedgerField
+	OldValue   string // empty when the entry was a first-set with no predecessor
+	NewValue   string
+	Reason     string
+	CreatedAt  time.Time
+	AuthorID   uuid.UUID
+	AuthorName string
+}
+
+// InvoiceHelper is the server-computed commercial summary that
+// appears on both the lead's and contractor's event-detail
+// surfaces. The four fields are derived from the frozen offer
+// snapshot plus the latest applicable ledger entries; the
+// client never recomputes the persisted projected total (A6).
+//
+// Computation rules (F binding):
+//   - OriginalTotalCents = offer.OriginalTotalCents (frozen
+//     snapshot; A4 guarantees immutability after the offer
+//     leaves draft).
+//   - CurrentHeadcountValue = the integer value of the most
+//     recent ledger entry with field='estimated_headcount' if
+//     one exists; otherwise offer.EstimatedHeadcount.
+//   - CurrentHeadcountSource = "ledger" when the ledger
+//     supplies the value, "offer_estimate" otherwise. Surfaces
+//     to the UI so the user can see whether the number reflects
+//     a recorded change or the original estimate.
+//   - CurrentProjectedTotalCents = CurrentHeadcountValue ×
+//     offer.RatePerPersonCents (the rate is part of the frozen
+//     snapshot and never changes post-send; A4).
+//   - SignedDeltaCents = CurrentProjectedTotalCents −
+//     OriginalTotalCents. Positive when scope grew, negative
+//     when it shrank, zero at baseline.
+//
+// All math is in integer cents (A5). No float, ever.
+type InvoiceHelper struct {
+	OriginalTotalCents         int
+	CurrentProjectedTotalCents int
+	SignedDeltaCents           int
+	CurrentHeadcountValue      int
+	CurrentHeadcountSource     string // "ledger" or "offer_estimate"
 }
 
 // ---- sentinel errors ----

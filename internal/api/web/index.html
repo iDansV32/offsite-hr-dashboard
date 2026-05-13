@@ -718,6 +718,66 @@
         </div>
       </section>
 
+      <!-- M4.3 commit F — invoice helper + ledger (lead surface).
+           Helper card mirrors the contractor's commercial-summary
+           strip so both dashboards display the same totals. The
+           ledger section below it lists existing entries and
+           offers the append form. Form fields are enum-bound
+           per migration 026's ledger_field type; the server
+           rejects any unknown field. -->
+      <section class="event-detail__invoice" id="event-detail-invoice"
+               aria-labelledby="event-detail-invoice-heading">
+        <h2 class="event-detail__section-heading" id="event-detail-invoice-heading">Invoice helper</h2>
+        <p class="event-detail__invoice-source" id="event-detail-invoice-source"></p>
+        <div class="event-detail__offer-stats">
+          <div class="event-detail__offer-stat">
+            <div class="event-detail__offer-stat-label">Original total</div>
+            <div class="event-detail__offer-stat-value" id="event-detail-invoice-original">—</div>
+          </div>
+          <div class="event-detail__offer-stat">
+            <div class="event-detail__offer-stat-label">Current projected total</div>
+            <div class="event-detail__offer-stat-value" id="event-detail-invoice-projected">—</div>
+          </div>
+          <div class="event-detail__offer-stat">
+            <div class="event-detail__offer-stat-label">Signed delta</div>
+            <div class="event-detail__offer-stat-value" id="event-detail-invoice-delta">—</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="event-detail__ledger" id="event-detail-ledger"
+               aria-labelledby="event-detail-ledger-heading">
+        <h2 class="event-detail__section-heading" id="event-detail-ledger-heading">Ledger</h2>
+        <p class="event-detail__ledger-help">Append-only. Records changes to headcount, plan, status, and other tracked fields. Entries cannot be edited or deleted.</p>
+        <ul class="event-detail__ledger-list" id="event-detail-ledger-list"></ul>
+        <p class="event-detail__ledger-empty" id="event-detail-ledger-empty" hidden>
+          No ledger entries yet.
+        </p>
+        <div class="event-detail__ledger-form" id="event-detail-ledger-form">
+          <label class="event-detail__ledger-label" for="event-detail-ledger-field">Field:</label>
+          <select id="event-detail-ledger-field">
+            <option value="estimated_headcount" selected>Estimated headcount</option>
+            <option value="actual_headcount">Actual headcount</option>
+            <option value="event_status">Event status</option>
+            <option value="event_timing_text">Event timing</option>
+            <option value="event_name">Event name</option>
+            <option value="plan_type">Plan type</option>
+            <option value="rate_per_person_cents">Rate per person (cents)</option>
+            <option value="client_contact">Client contact</option>
+            <option value="notes">Notes</option>
+            <option value="assignment">Assignment</option>
+          </select>
+          <label class="event-detail__ledger-label" for="event-detail-ledger-newvalue">New value:</label>
+          <input type="text" id="event-detail-ledger-newvalue" autocomplete="off">
+          <label class="event-detail__ledger-label" for="event-detail-ledger-reason">Reason (optional):</label>
+          <input type="text" id="event-detail-ledger-reason" autocomplete="off">
+          <button type="button" class="event-detail__ledger-append-btn"
+                  id="event-detail-ledger-append-btn"
+                  data-ledger-append-btn="1">Append entry</button>
+          <span class="event-detail__ledger-status" id="event-detail-ledger-status"></span>
+        </div>
+      </section>
+
       <!-- Compose-offer inline form. Hidden until + Compose offer clicked. -->
       <section class="clients-form clients-form--offer" id="event-compose-offer-form" hidden aria-labelledby="event-compose-offer-form-title">
         <h2 class="clients-form__title" id="event-compose-offer-form-title">Compose offer</h2>

@@ -3512,6 +3512,166 @@ async function renderEventDetailPane(clientId, eventId) {
 
   // M4.3 commit E — assignments list + Assign-contractor form.
   await renderEventAssignments(eventId, detail);
+
+  // M4.3 commit F — invoice helper + ledger.
+  renderInvoiceHelperCard('#event-detail-invoice', detail.invoice);
+  renderEventLedger(eventId, detail);
+}
+
+// renderInvoiceHelperCard is the shared helper for the lead +
+// contractor invoice-helper strip. Drives off the wire shape
+// returned by /api/events/{id} and /api/me/client-events/{id}.
+// All values are server-computed; the client does not recompute
+// the projected total (A6 binding).
+function renderInvoiceHelperCard(rootSel, invoice) {
+  const root = $(rootSel);
+  if (!root || !invoice) return;
+  // Source banner — discriminates "based on latest recorded
+  // change" vs "based on original estimate".
+  const srcEl = root.querySelector('.event-detail__invoice-source') ||
+                $(rootSel + '-source') ||
+                $('#event-detail-invoice-source');
+  if (srcEl) {
+    if (invoice.currentHeadcountSource === 'ledger') {
+      srcEl.textContent = 'Headcount from latest ledger entry: ' + invoice.currentHeadcountValue + ' people';
+    } else {
+      srcEl.textContent = 'Headcount from original offer estimate: ' + invoice.currentHeadcountValue + ' people';
+    }
+  }
+  // Tiles
+  setTileText(root, 'original', invoice.originalTotalCents);
+  setTileText(root, 'projected', invoice.projectedTotalCents);
+  // Delta gets a signed prefix so $0 doesn't render bare.
+  const deltaEl = root.querySelector('[id$="-delta"]');
+  if (deltaEl) {
+    const d = invoice.signedDeltaCents || 0;
+    const prefix = d > 0 ? '+' : (d < 0 ? '-' : '±');
+    deltaEl.textContent = prefix + clientsFormatMoneyCents(Math.abs(d));
+  }
+}
+
+function setTileText(root, suffix, cents) {
+  const el = root.querySelector('[id$="-' + suffix + '"]');
+  if (el) el.textContent = clientsFormatMoneyCents(cents || 0);
+}
+
+// renderEventLedger lists the lead's existing ledger entries
+// for the event + wires the append form. The form fields
+// (Field / New value / Reason) submit via POST /api/events/{id}/ledger;
+// on 201 the response includes the freshly-appended entry and
+// the post-state invoice helper so we can repaint both
+// sections off the same payload without a second GET.
+function renderEventLedger(eventId, detail) {
+  const list = $('#event-detail-ledger-list');
+  const empty = $('#event-detail-ledger-empty');
+  if (!list || !empty) return;
+  list.innerHTML = '';
+  const entries = (detail && detail.ledgerEntries) || [];
+  if (entries.length === 0) {
+    empty.hidden = false;
+  } else {
+    empty.hidden = true;
+    for (const e of entries) {
+      list.appendChild(renderLedgerRow(e));
+    }
+  }
+  // Wire the append button. Pin via dataset so re-renders of
+  // the parent pane don't double-bind.
+  const btn = $('#event-detail-ledger-append-btn');
+  if (btn && btn._fMappedTo !== eventId) {
+    btn.addEventListener('click', () => appendLedgerEntryAction(eventId));
+    btn._fMappedTo = eventId;
+  }
+}
+
+function renderLedgerRow(e) {
+  const li = document.createElement('li');
+  li.className = 'event-detail__ledger-row';
+  li.dataset.ledgerEntry = e.id;
+  // "field: old → new" header
+  const header = document.createElement('strong');
+  const fieldLabel = ledgerFieldLabel(e.field);
+  if (e.oldValue) {
+    header.textContent = fieldLabel + ': ' + e.oldValue + ' → ' + e.newValue;
+  } else {
+    header.textContent = fieldLabel + ': ' + e.newValue;
+  }
+  li.appendChild(header);
+  // Optional reason on its own line.
+  if (e.reason) {
+    const r = document.createElement('div');
+    r.className = 'event-detail__ledger-row-reason';
+    r.textContent = e.reason;
+    li.appendChild(r);
+  }
+  // Audit trail: who + when.
+  const meta = document.createElement('div');
+  meta.className = 'event-detail__ledger-row-meta';
+  const when = e.createdAt ? new Date(e.createdAt).toLocaleString() : '';
+  meta.textContent = (e.authorName || 'unknown') + ' · ' + when;
+  li.appendChild(meta);
+  return li;
+}
+
+function ledgerFieldLabel(field) {
+  switch (field) {
+    case 'estimated_headcount':   return 'Estimated headcount';
+    case 'actual_headcount':      return 'Actual headcount';
+    case 'event_status':          return 'Event status';
+    case 'event_timing_text':     return 'Event timing';
+    case 'event_name':            return 'Event name';
+    case 'plan_type':             return 'Plan type';
+    case 'rate_per_person_cents': return 'Rate per person (cents)';
+    case 'client_contact':        return 'Client contact';
+    case 'notes':                 return 'Notes';
+    case 'assignment':            return 'Assignment';
+    default:                      return field;
+  }
+}
+
+async function appendLedgerEntryAction(eventId) {
+  const fieldSel = $('#event-detail-ledger-field');
+  const valueIn = $('#event-detail-ledger-newvalue');
+  const reasonIn = $('#event-detail-ledger-reason');
+  const status = $('#event-detail-ledger-status');
+  const btn = $('#event-detail-ledger-append-btn');
+  if (!fieldSel || !valueIn || !status || !btn) return;
+  const field = fieldSel.value;
+  const newValue = valueIn.value.trim();
+  const reason = reasonIn ? reasonIn.value.trim() : '';
+  if (!newValue) {
+    status.textContent = 'New value is required.';
+    status.classList.add('event-detail__ledger-status--error');
+    return;
+  }
+  btn.disabled = true;
+  status.textContent = '';
+  status.classList.remove('event-detail__ledger-status--error');
+  try {
+    await api('POST', '/api/events/' + encodeURIComponent(eventId) + '/ledger', {
+      field, newValue, reason
+    });
+    // Reset inputs.
+    valueIn.value = '';
+    if (reasonIn) reasonIn.value = '';
+    // Re-render the parent pane to pick up the new entry +
+    // the post-state invoice helper from authoritative
+    // server state (A6).
+    const params = clientsRouteParams(location.pathname);
+    if (params && params.clientId && params.eventId) {
+      await renderEventDetailPane(params.clientId, params.eventId);
+    }
+  } catch (e) {
+    btn.disabled = false;
+    if (e.code === 'invalid_input') {
+      status.textContent = e.message || 'Invalid ledger entry.';
+    } else if (e.status === 404) {
+      status.textContent = 'Cannot append: event not available or not modifiable.';
+    } else {
+      status.textContent = 'Could not append entry. Please try again.';
+    }
+    status.classList.add('event-detail__ledger-status--error');
+  }
 }
 
 // renderEventAssignments paints the lead-side assignments
@@ -4044,16 +4204,25 @@ async function renderContractorEventDetailPane(eventId) {
     clientsFormatMoneyCents(detail.offer.originalTotalCents);
   cardHost.appendChild(sub);
 
-  // Commercial summary strip.
+  // Commercial summary strip. F: the totals come from the
+  // server-computed invoice helper. The wire shape kept the
+  // top-level fields (originalTotalCents / projectedTotalCents
+  // / signedDeltaCents) from E for backwards compatibility,
+  // and added currentHeadcountValue + currentHeadcountSource
+  // for the "based on ledger" vs "based on offer estimate"
+  // surface.
   $('#contractor-event-detail-original-total').textContent =
     clientsFormatMoneyCents(detail.originalTotalCents);
   $('#contractor-event-detail-projected-total').textContent =
     clientsFormatMoneyCents(detail.projectedTotalCents);
   const delta = detail.signedDeltaCents || 0;
-  const deltaStr = (delta >= 0 ? '+' : '') + clientsFormatMoneyCents(delta);
-  $('#contractor-event-detail-signed-delta').textContent = deltaStr;
+  const deltaPrefix = delta > 0 ? '+' : (delta < 0 ? '-' : '±');
+  $('#contractor-event-detail-signed-delta').textContent =
+    deltaPrefix + clientsFormatMoneyCents(Math.abs(delta));
 
-  // Ledger. E ships an always-empty list; F populates.
+  // Ledger entries — read-only on the contractor side. No
+  // append controls anywhere in this view (the static-files
+  // tripwire pins that contract).
   const ledger = $('#contractor-event-detail-ledger');
   const ledgerEmpty = $('#contractor-event-detail-ledger-empty');
   ledger.innerHTML = '';
@@ -4065,8 +4234,23 @@ async function renderContractorEventDetailPane(eventId) {
     for (const e of entries) {
       const li = document.createElement('li');
       li.className = 'contractor-event-detail__ledger-row';
-      li.textContent = e.reason + ' · ' + clientsFormatMoneyCents(e.deltaCents)
-        + ' · by ' + (e.authorName || 'unknown');
+      const head = document.createElement('strong');
+      const fieldLabel = ledgerFieldLabel(e.field);
+      head.textContent = e.oldValue
+        ? fieldLabel + ': ' + e.oldValue + ' → ' + e.newValue
+        : fieldLabel + ': ' + e.newValue;
+      li.appendChild(head);
+      if (e.reason) {
+        const r = document.createElement('div');
+        r.className = 'event-detail__ledger-row-reason';
+        r.textContent = e.reason;
+        li.appendChild(r);
+      }
+      const meta = document.createElement('div');
+      meta.className = 'event-detail__ledger-row-meta';
+      const when = e.createdAt ? new Date(e.createdAt).toLocaleString() : '';
+      meta.textContent = (e.authorName || 'unknown') + ' · ' + when;
+      li.appendChild(meta);
       ledger.appendChild(li);
     }
   }

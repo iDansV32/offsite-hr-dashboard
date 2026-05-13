@@ -242,10 +242,12 @@ func (s *Server) handleReadEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := eventDetailResponse{
-		Event:       projectEvent(detail.Event),
-		Client:      projectOrg(detail.Client),
-		Offers:      []offerView{},
-		Assignments: []eventAssignmentView{},
+		Event:         projectEvent(detail.Event),
+		Client:        projectOrg(detail.Client),
+		Offers:        []offerView{},
+		Assignments:   []eventAssignmentView{},
+		LedgerEntries: projectLedgerEntriesLead(detail.LedgerEntries),
+		Invoice:       projectInvoiceHelper(detail.Invoice),
 	}
 	if detail.Contact != nil {
 		c := projectContact(*detail.Contact)
@@ -264,6 +266,74 @@ func (s *Server) handleReadEvent(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, out)
+}
+
+// handleAppendLedgerEntry serves
+// POST /api/events/{eventId}/ledger — the lead's "append ledger
+// entry" action (M4.3 commit F).
+//
+// Append-only by contract (A7). The server enforces both:
+//   - DB-grant level: app role has INSERT only on event_ledger
+//   - RLS layer: insert requires lead-owns-event + a non-draft
+//     offer present + event not cancelled, all gated by
+//     purpose='ledger_append'.
+//
+// Service-side: validates field is an enum member, parses the
+// new value per field (e.g. headcount must be a positive int).
+//
+// The response includes the freshly-appended entry + the
+// updated invoice helper so the UI can repaint the commercial
+// summary off a single round trip.
+func (s *Server) handleAppendLedgerEntry(w http.ResponseWriter, r *http.Request) {
+	if !m4ClientsEnabled() {
+		writeNotFound(w)
+		return
+	}
+	actor, _ := actorFromContext(r.Context())
+	if actor.Role != "lead" {
+		// Contractor-side append is forbidden by A7 + by the
+		// role gate. RLS would refuse anyway; we collapse the
+		// surface to uniform 404 at the handler so the
+		// contractor never even sees a 403/400 oracle.
+		writeNotFound(w)
+		return
+	}
+	eventID, err := uuid.Parse(r.PathValue("eventId"))
+	if err != nil {
+		writeNotFound(w)
+		return
+	}
+	var req appendLedgerEntryRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeInvalidInput(w, "invalid JSON body")
+		return
+	}
+	out, err := clientsledger.AppendLedgerEntryAndProject(r.Context(), s.pool, clientsledger.AppendLedgerEntryInput{
+		ActorID:   actor.PersonID,
+		RequestID: uuid.New(),
+		EventID:   eventID,
+		Field:     clientsledger.LedgerField(strings.TrimSpace(req.Field)),
+		NewValue:  strings.TrimSpace(req.NewValue),
+		Reason:    strings.TrimSpace(req.Reason),
+	})
+	if err != nil {
+		if errors.Is(err, clientsledger.ErrInvalidInput) {
+			writeInvalidInput(w, err.Error())
+			return
+		}
+		if errors.Is(err, clientsledger.ErrUniformNotFound) {
+			writeNotFound(w)
+			return
+		}
+		writeServerError(w, err)
+		return
+	}
+	resp := appendLedgerEntryResponse{
+		Entry:   projectLedgerEntry(out.Entry),
+		Invoice: projectInvoiceHelper(out.Invoice),
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusCreated, resp)
 }
 
 // handleCreateDraftOffer serves POST /api/events/{id}/offers.
@@ -544,13 +614,15 @@ func (s *Server) handleReadContractorEvent(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	out := contractorEventDetailResponse{
-		Event:               projectEvent(detail.Event),
-		OrgName:             detail.OrgName,
-		Offer:               projectOffer(detail.Offer),
-		OriginalTotalCents:  detail.OriginalTotalCents,
-		ProjectedTotalCents: detail.ProjectedTotalCents,
-		SignedDeltaCents:    detail.SignedDeltaCents,
-		LedgerEntries:       []contractorLedgerEntryView{},
+		Event:                  projectEvent(detail.Event),
+		OrgName:                detail.OrgName,
+		Offer:                  projectOffer(detail.Offer),
+		OriginalTotalCents:     detail.Invoice.OriginalTotalCents,
+		ProjectedTotalCents:    detail.Invoice.CurrentProjectedTotalCents,
+		SignedDeltaCents:       detail.Invoice.SignedDeltaCents,
+		CurrentHeadcountValue:  detail.Invoice.CurrentHeadcountValue,
+		CurrentHeadcountSource: detail.Invoice.CurrentHeadcountSource,
+		LedgerEntries:          projectLedgerEntries(detail.LedgerEntries),
 	}
 	if detail.Contact != nil {
 		out.Contact = &contractorContactView{
@@ -650,4 +722,60 @@ func timePtrToString(t *time.Time) *string {
 	}
 	s := formatTime(*t)
 	return &s
+}
+
+// projectLedgerEntries / projectInvoiceHelper / projectLedgerEntry —
+// F shaping helpers. Lead and contractor surfaces use slightly
+// different wire types but identical projection logic; the
+// contractor projector returns []contractorLedgerEntryView and
+// the lead projector returns []ledgerEntryView. Both shapes
+// have the same fields — the parallel types exist so future
+// drift can land cleanly on one side without breaking the
+// other (and so the contractor view never accidentally
+// references a future field that is lead-only).
+
+func projectLedgerEntry(e clientsledger.LedgerEntry) ledgerEntryView {
+	return ledgerEntryView{
+		ID:         e.ID.String(),
+		Field:      string(e.Field),
+		OldValue:   e.OldValue,
+		NewValue:   e.NewValue,
+		Reason:     e.Reason,
+		CreatedAt:  formatTime(e.CreatedAt),
+		AuthorName: e.AuthorName,
+	}
+}
+
+func projectLedgerEntries(entries []clientsledger.LedgerEntry) []contractorLedgerEntryView {
+	out := make([]contractorLedgerEntryView, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, contractorLedgerEntryView{
+			ID:         e.ID.String(),
+			Field:      string(e.Field),
+			OldValue:   e.OldValue,
+			NewValue:   e.NewValue,
+			Reason:     e.Reason,
+			CreatedAt:  formatTime(e.CreatedAt),
+			AuthorName: e.AuthorName,
+		})
+	}
+	return out
+}
+
+func projectLedgerEntriesLead(entries []clientsledger.LedgerEntry) []ledgerEntryView {
+	out := make([]ledgerEntryView, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, projectLedgerEntry(e))
+	}
+	return out
+}
+
+func projectInvoiceHelper(h clientsledger.InvoiceHelper) invoiceHelperView {
+	return invoiceHelperView{
+		OriginalTotalCents:     h.OriginalTotalCents,
+		ProjectedTotalCents:    h.CurrentProjectedTotalCents,
+		SignedDeltaCents:       h.SignedDeltaCents,
+		CurrentHeadcountValue:  h.CurrentHeadcountValue,
+		CurrentHeadcountSource: h.CurrentHeadcountSource,
+	}
 }

@@ -192,15 +192,21 @@ func TestService_ContractorRead_SeesAssignedSentEvent(t *testing.T) {
 	if detail.Offer.OriginalTotalCents != 156000 {
 		t.Errorf("original total: got %d, want 156000", detail.Offer.OriginalTotalCents)
 	}
-	if detail.ProjectedTotalCents != detail.OriginalTotalCents {
-		t.Errorf("E binding: projected == original until ledger lands; got proj=%d orig=%d",
-			detail.ProjectedTotalCents, detail.OriginalTotalCents)
+	// F: contractor now reads invoice helper. With no ledger
+	// entries the projected total equals the original and the
+	// source is "offer_estimate".
+	if detail.Invoice.CurrentProjectedTotalCents != detail.Invoice.OriginalTotalCents {
+		t.Errorf("F binding (no ledger): projected == original; got proj=%d orig=%d",
+			detail.Invoice.CurrentProjectedTotalCents, detail.Invoice.OriginalTotalCents)
 	}
-	if detail.SignedDeltaCents != 0 {
-		t.Errorf("E binding: signedDelta should be 0; got %d", detail.SignedDeltaCents)
+	if detail.Invoice.SignedDeltaCents != 0 {
+		t.Errorf("F binding (no ledger): signedDelta should be 0; got %d", detail.Invoice.SignedDeltaCents)
+	}
+	if detail.Invoice.CurrentHeadcountSource != "offer_estimate" {
+		t.Errorf("F binding (no ledger): source should be offer_estimate; got %q", detail.Invoice.CurrentHeadcountSource)
 	}
 	if len(detail.LedgerEntries) != 0 {
-		t.Errorf("E binding: ledger should be empty; got %d entries", len(detail.LedgerEntries))
+		t.Errorf("no-ledger case: should be empty; got %d entries", len(detail.LedgerEntries))
 	}
 }
 

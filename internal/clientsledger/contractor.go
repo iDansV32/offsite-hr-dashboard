@@ -363,17 +363,25 @@ func ReadContractorEventDetail(ctx context.Context, pool *pgxpool.Pool, contract
 			return fmt.Errorf("clientsledger: contractor contact scan: %w", err)
 		}
 
-		// Commercial computation. F replaces the ProjectedTotal
-		// / SignedDelta with the ledger-folded value.
+		// F: fold ledger entries into the projected total.
+		// loadLedgerEntries returns the chronological list
+		// (newest first) under the contractor's RLS view, and
+		// computeInvoiceHelper derives the four invoice fields
+		// server-side from the offer snapshot + the latest
+		// headcount entry (if any). Both helpers are shared
+		// with the lead-side ReadEvent path.
+		entries, err := loadLedgerEntries(ctx, tx, eventID)
+		if err != nil {
+			return err
+		}
+		invoice := computeInvoiceHelper(o, entries)
 		detail = &ContractorEventDetail{
-			Event:               ev,
-			OrgName:             orgName,
-			Contact:             contact,
-			Offer:               o,
-			OriginalTotalCents:  o.OriginalTotalCents,
-			ProjectedTotalCents: o.OriginalTotalCents,
-			SignedDeltaCents:    0,
-			LedgerEntries:       []LedgerEntry{},
+			Event:         ev,
+			OrgName:       orgName,
+			Contact:       contact,
+			Offer:         o,
+			Invoice:       invoice,
+			LedgerEntries: entries,
 		}
 		return nil
 	})

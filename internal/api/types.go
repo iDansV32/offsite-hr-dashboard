@@ -584,6 +584,13 @@ type eventDetailResponse struct {
 	// slice (never nil) when none — the JSON contract is "an
 	// assignments array always exists".
 	Assignments []eventAssignmentView `json:"assignments"`
+	// F: append-only ledger entries (newest first) + the
+	// server-computed invoice helper. Both surfaces always
+	// appear in the response shape; entries is an empty array
+	// when no rows exist; invoice carries zero totals until a
+	// sent offer + a recorded change exist together.
+	LedgerEntries []ledgerEntryView `json:"ledgerEntries"`
+	Invoice       invoiceHelperView `json:"invoice"`
 }
 
 // eventAssignmentView is the per-row shape for the lead-side
@@ -696,28 +703,72 @@ type contractorEventListResponse struct {
 }
 
 // contractorLedgerEntryView is the per-row shape inside
-// contractorEventDetailResponse.LedgerEntries. E always returns
-// an empty slice; F populates the rows.
+// contractorEventDetailResponse.LedgerEntries. F populates the
+// rows. Same shape as the lead-side ledger entry view so both
+// dashboards can render off identical JSON.
 type contractorLedgerEntryView struct {
 	ID         string `json:"id"`
-	DeltaCents int    `json:"deltaCents"`
+	Field      string `json:"field"`
+	OldValue   string `json:"oldValue,omitempty"`
 	NewValue   string `json:"newValue"`
-	Reason     string `json:"reason"`
+	Reason     string `json:"reason,omitempty"`
 	CreatedAt  string `json:"createdAt"`
 	AuthorName string `json:"authorName"`
 }
 
 // contractorEventDetailResponse is the 200 body for
 // GET /api/me/client-events/{eventId}. Carries the A2 fields:
-// plan, original / projected / signed delta, and the immutable
-// ledger placeholder.
+// plan, original / projected / signed delta, current
+// headcount source, and the immutable ledger.
 type contractorEventDetailResponse struct {
-	Event               eventView                   `json:"event"`
-	OrgName             string                      `json:"orgName"`
-	Contact             *contractorContactView      `json:"contact,omitempty"`
-	Offer               offerView                   `json:"offer"`
-	OriginalTotalCents  int                         `json:"originalTotalCents"`
-	ProjectedTotalCents int                         `json:"projectedTotalCents"`
-	SignedDeltaCents    int                         `json:"signedDeltaCents"`
-	LedgerEntries       []contractorLedgerEntryView `json:"ledgerEntries"`
+	Event                  eventView                   `json:"event"`
+	OrgName                string                      `json:"orgName"`
+	Contact                *contractorContactView      `json:"contact,omitempty"`
+	Offer                  offerView                   `json:"offer"`
+	OriginalTotalCents     int                         `json:"originalTotalCents"`
+	ProjectedTotalCents    int                         `json:"projectedTotalCents"`
+	SignedDeltaCents       int                         `json:"signedDeltaCents"`
+	CurrentHeadcountValue  int                         `json:"currentHeadcountValue"`
+	CurrentHeadcountSource string                      `json:"currentHeadcountSource"`
+	LedgerEntries          []contractorLedgerEntryView `json:"ledgerEntries"`
+}
+
+// ---- M4.3 commit F — lead-side append ledger entry ----
+
+type appendLedgerEntryRequest struct {
+	Field    string `json:"field"`
+	NewValue string `json:"newValue"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+// ledgerEntryView is the lead-side row shape. Same fields as
+// contractorLedgerEntryView (shared on the wire), kept as a
+// separate type so the lead surface can grow independent
+// metadata later without touching the contractor projection.
+type ledgerEntryView struct {
+	ID         string `json:"id"`
+	Field      string `json:"field"`
+	OldValue   string `json:"oldValue,omitempty"`
+	NewValue   string `json:"newValue"`
+	Reason     string `json:"reason,omitempty"`
+	CreatedAt  string `json:"createdAt"`
+	AuthorName string `json:"authorName"`
+}
+
+// invoiceHelperView is the wire-shape for the server-computed
+// commercial summary. The four numeric fields are integer
+// cents; the source string discriminates between "ledger" and
+// "offer_estimate" so the UI can surface "based on latest
+// recorded change" vs "based on original estimate".
+type invoiceHelperView struct {
+	OriginalTotalCents     int    `json:"originalTotalCents"`
+	ProjectedTotalCents    int    `json:"projectedTotalCents"`
+	SignedDeltaCents       int    `json:"signedDeltaCents"`
+	CurrentHeadcountValue  int    `json:"currentHeadcountValue"`
+	CurrentHeadcountSource string `json:"currentHeadcountSource"`
+}
+
+type appendLedgerEntryResponse struct {
+	Entry   ledgerEntryView   `json:"entry"`
+	Invoice invoiceHelperView `json:"invoice"`
 }

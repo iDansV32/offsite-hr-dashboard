@@ -685,7 +685,37 @@ func ReadEvent(ctx context.Context, pool *pgxpool.Pool, actorID, requestID, even
 			}
 			detail.Assignments = append(detail.Assignments, a)
 		}
-		return arows.Err()
+		if err := arows.Err(); err != nil {
+			return err
+		}
+
+		// F: ledger entries + invoice helper. loadLedgerEntries
+		// returns rows visible under the actor's RLS view;
+		// computeInvoiceHelper folds the latest applicable
+		// entry into the projected total / signed delta.
+		// The helper math runs over the live offer if one
+		// exists — find it by scanning the offers slice we
+		// already loaded. The "live" offer for the helper is
+		// the one in sent/accepted; a draft-only event has no
+		// helper math (CurrentProjectedTotalCents == 0).
+		entries, err := loadLedgerEntries(ctx, tx, eventID)
+		if err != nil {
+			return err
+		}
+		detail.LedgerEntries = entries
+		var live *Offer
+		for i := range detail.Offers {
+			if detail.Offers[i].Status == OfferSent || detail.Offers[i].Status == OfferAccepted {
+				live = &detail.Offers[i]
+				break
+			}
+		}
+		if live != nil {
+			detail.Invoice = computeInvoiceHelper(*live, entries)
+		}
+		// else: leave InvoiceHelper zero-valued. The handler
+		// surfaces zeros as-is; the UI shows "—" placeholders.
+		return nil
 	})
 	if err != nil {
 		return nil, err

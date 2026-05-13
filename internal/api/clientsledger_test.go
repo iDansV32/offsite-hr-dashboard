@@ -35,6 +35,8 @@ func TestM4Clients_FlagGate_DarkByDefault(t *testing.T) {
 		{"POST", "/api/events/" + id + "/assignments", `{"contractorId":"` + uuid.New().String() + `"}`},
 		{"GET", "/api/me/client-events", ""},
 		{"GET", "/api/me/client-events/" + id, ""},
+		// Commit F — ledger append also gated by the flag.
+		{"POST", "/api/events/" + id + "/ledger", `{"field":"estimated_headcount","newValue":"30"}`},
 	}
 	for _, r := range routes {
 		t.Run(r.method+r.path, func(t *testing.T) {
@@ -724,5 +726,245 @@ func TestM4Clients_SendOffer_FlagOff_404(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != 404 {
 		t.Errorf("flag-off send: status %d, want 404", resp.StatusCode)
+	}
+}
+
+// ---- M4.3 commit F — append ledger + invoice helper HTTP ----
+
+// setupSentAPSMHTTP creates an APSM-shaped event with a sent
+// offer (Concierge Plus, 26 × $60 = $1,560) and returns the
+// IDs the F HTTP tests need. Shared so each test stays focused
+// on the API behaviour, not fixture wrangling.
+func setupSentAPSMHTTP(t *testing.T, srv *httptest.Server, lead uuid.UUID) (orgID, eventID, offerID string) {
+	t.Helper()
+	o, c := createClientAPI(t, srv, lead, "APSM-F-HTTP", "Tyson")
+	ev := createEventAPI(t, srv, lead, o, "APSM 2025 Offsite", "Nov 2025")
+	off := createDraftOfferAPI(t, srv, lead, ev, c, 26, 6000)
+	if r := rawRequest(t, srv, "POST",
+		"/api/events/"+ev+"/offers/"+off+"/send", lead, nil); r.StatusCode != 200 {
+		buf, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		t.Fatalf("setup send: status %d body=%s", r.StatusCode, buf)
+	}
+	return o, ev, off
+}
+
+// TestM4Clients_AppendLedger_HappyPath: lead appends estimated
+// headcount 30 → 201 with the new entry + post-state invoice
+// helper. APSM 26 → 30 produces:
+//   - originalTotalCents = 156000
+//   - projectedTotalCents = 180000
+//   - signedDeltaCents = 24000 (+$240)
+//   - currentHeadcountSource = "ledger"
+//
+// Subsequent GET /api/events/{id} reflects the same numbers.
+func TestM4Clients_AppendLedger_HappyPath(t *testing.T) {
+	t.Setenv("M4_CLIENTS_ENABLED", "true")
+	srv, fx := newTestServer(t)
+	_, eventID, _ := setupSentAPSMHTTP(t, srv, fx.lead1)
+
+	body, _ := json.Marshal(map[string]string{
+		"field":    "estimated_headcount",
+		"newValue": "30",
+		"reason":   "client added 4 more delegates",
+	})
+	resp := rawRequest(t, srv, "POST", "/api/events/"+eventID+"/ledger", fx.lead1, body)
+	defer resp.Body.Close()
+	if resp.StatusCode != 201 {
+		buf, _ := io.ReadAll(resp.Body)
+		t.Fatalf("append: status %d body=%s", resp.StatusCode, buf)
+	}
+	var out struct {
+		Entry struct {
+			ID         string `json:"id"`
+			Field      string `json:"field"`
+			OldValue   string `json:"oldValue"`
+			NewValue   string `json:"newValue"`
+			Reason     string `json:"reason"`
+			AuthorName string `json:"authorName"`
+		} `json:"entry"`
+		Invoice struct {
+			OriginalTotalCents     int    `json:"originalTotalCents"`
+			ProjectedTotalCents    int    `json:"projectedTotalCents"`
+			SignedDeltaCents       int    `json:"signedDeltaCents"`
+			CurrentHeadcountValue  int    `json:"currentHeadcountValue"`
+			CurrentHeadcountSource string `json:"currentHeadcountSource"`
+		} `json:"invoice"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if out.Entry.Field != "estimated_headcount" {
+		t.Errorf("field: got %q", out.Entry.Field)
+	}
+	if out.Entry.OldValue != "26" {
+		t.Errorf("old value: got %q, want 26 (snapshot fallback)", out.Entry.OldValue)
+	}
+	if out.Entry.NewValue != "30" {
+		t.Errorf("new value: got %q", out.Entry.NewValue)
+	}
+	if out.Entry.Reason != "client added 4 more delegates" {
+		t.Errorf("reason round-trip: got %q", out.Entry.Reason)
+	}
+	if out.Entry.AuthorName == "" {
+		t.Error("authorName should be populated")
+	}
+	if out.Invoice.OriginalTotalCents != 156000 ||
+		out.Invoice.ProjectedTotalCents != 180000 ||
+		out.Invoice.SignedDeltaCents != 24000 {
+		t.Errorf("APSM 26→30 fixture: got original=%d projected=%d delta=%d; want 156000/180000/24000",
+			out.Invoice.OriginalTotalCents, out.Invoice.ProjectedTotalCents, out.Invoice.SignedDeltaCents)
+	}
+	if out.Invoice.CurrentHeadcountValue != 30 {
+		t.Errorf("currentHeadcountValue: got %d, want 30", out.Invoice.CurrentHeadcountValue)
+	}
+	if out.Invoice.CurrentHeadcountSource != "ledger" {
+		t.Errorf("currentHeadcountSource: got %q, want ledger", out.Invoice.CurrentHeadcountSource)
+	}
+
+	// Subsequent GET /api/events/{id} carries the same numbers.
+	detailResp := rawRequest(t, srv, "GET", "/api/events/"+eventID, fx.lead1, nil)
+	defer detailResp.Body.Close()
+	var detail struct {
+		LedgerEntries []struct {
+			Field    string `json:"field"`
+			NewValue string `json:"newValue"`
+		} `json:"ledgerEntries"`
+		Invoice struct {
+			ProjectedTotalCents int    `json:"projectedTotalCents"`
+			SignedDeltaCents    int    `json:"signedDeltaCents"`
+			Source              string `json:"currentHeadcountSource"`
+		} `json:"invoice"`
+	}
+	if err := json.NewDecoder(detailResp.Body).Decode(&detail); err != nil {
+		t.Fatalf("decode detail: %v", err)
+	}
+	if len(detail.LedgerEntries) != 1 || detail.LedgerEntries[0].NewValue != "30" {
+		t.Errorf("subsequent GET: ledger missing or wrong; got %+v", detail.LedgerEntries)
+	}
+	if detail.Invoice.ProjectedTotalCents != 180000 || detail.Invoice.SignedDeltaCents != 24000 {
+		t.Errorf("subsequent GET: invoice math wrong; got projected=%d delta=%d",
+			detail.Invoice.ProjectedTotalCents, detail.Invoice.SignedDeltaCents)
+	}
+	if detail.Invoice.Source != "ledger" {
+		t.Errorf("subsequent GET source: got %q", detail.Invoice.Source)
+	}
+}
+
+// TestM4Clients_AppendLedger_ContractorReadsLedger: contractor
+// assigned to an event sees ledger entries the lead appended
+// + the projected total / signed delta computed server-side.
+// APSM 26→30 fixture appears in the contractor's response.
+func TestM4Clients_AppendLedger_ContractorReadsLedger(t *testing.T) {
+	t.Setenv("M4_CLIENTS_ENABLED", "true")
+	srv, fx := newTestServer(t)
+	_, eventID, _ := setupSentAPSMHTTP(t, srv, fx.lead1)
+
+	// Assign contractor A.
+	assignBody, _ := json.Marshal(map[string]string{"contractorId": fx.contractorA.String()})
+	if r := rawRequest(t, srv, "POST",
+		"/api/events/"+eventID+"/assignments", fx.lead1, assignBody); r.StatusCode != 201 {
+		r.Body.Close()
+		t.Fatalf("assign status %d", r.StatusCode)
+	}
+	// Lead appends headcount 30.
+	body, _ := json.Marshal(map[string]string{"field": "estimated_headcount", "newValue": "30"})
+	if r := rawRequest(t, srv, "POST",
+		"/api/events/"+eventID+"/ledger", fx.lead1, body); r.StatusCode != 201 {
+		r.Body.Close()
+		t.Fatalf("append status %d", r.StatusCode)
+	}
+
+	// Contractor reads detail.
+	resp := rawRequest(t, srv, "GET",
+		"/api/me/client-events/"+eventID, fx.contractorA, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		buf, _ := io.ReadAll(resp.Body)
+		t.Fatalf("contractor detail: status %d body=%s", resp.StatusCode, buf)
+	}
+	var detail struct {
+		ProjectedTotalCents    int    `json:"projectedTotalCents"`
+		SignedDeltaCents       int    `json:"signedDeltaCents"`
+		CurrentHeadcountValue  int    `json:"currentHeadcountValue"`
+		CurrentHeadcountSource string `json:"currentHeadcountSource"`
+		LedgerEntries          []struct {
+			Field    string `json:"field"`
+			OldValue string `json:"oldValue"`
+			NewValue string `json:"newValue"`
+		} `json:"ledgerEntries"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&detail); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if detail.ProjectedTotalCents != 180000 || detail.SignedDeltaCents != 24000 {
+		t.Errorf("contractor sees server-computed totals: got projected=%d delta=%d; want 180000/24000",
+			detail.ProjectedTotalCents, detail.SignedDeltaCents)
+	}
+	if detail.CurrentHeadcountSource != "ledger" {
+		t.Errorf("contractor source: got %q, want ledger", detail.CurrentHeadcountSource)
+	}
+	if len(detail.LedgerEntries) != 1 ||
+		detail.LedgerEntries[0].Field != "estimated_headcount" ||
+		detail.LedgerEntries[0].OldValue != "26" ||
+		detail.LedgerEntries[0].NewValue != "30" {
+		t.Errorf("contractor ledger: got %+v", detail.LedgerEntries)
+	}
+}
+
+// TestM4Clients_AppendLedger_ContractorCannotAppend_404: a
+// contractor hitting POST /api/events/{id}/ledger is rejected
+// at the role gate before the audit boundary. Uniform 404.
+func TestM4Clients_AppendLedger_ContractorCannotAppend_404(t *testing.T) {
+	t.Setenv("M4_CLIENTS_ENABLED", "true")
+	srv, fx := newTestServer(t)
+	_, eventID, _ := setupSentAPSMHTTP(t, srv, fx.lead1)
+	// Assign A so the contractor can at least see the event.
+	assignBody, _ := json.Marshal(map[string]string{"contractorId": fx.contractorA.String()})
+	rawRequest(t, srv, "POST", "/api/events/"+eventID+"/assignments", fx.lead1, assignBody).Body.Close()
+
+	body, _ := json.Marshal(map[string]string{"field": "estimated_headcount", "newValue": "30"})
+	resp := rawRequest(t, srv, "POST",
+		"/api/events/"+eventID+"/ledger", fx.contractorA, body)
+	defer resp.Body.Close()
+	if resp.StatusCode != 404 {
+		buf, _ := io.ReadAll(resp.Body)
+		t.Errorf("contractor append: status %d, want 404; body=%s", resp.StatusCode, buf)
+	}
+}
+
+// TestM4Clients_AppendLedger_CrossLead_404: L2 cannot append to
+// L1's event. Uniform 404.
+func TestM4Clients_AppendLedger_CrossLead_404(t *testing.T) {
+	t.Setenv("M4_CLIENTS_ENABLED", "true")
+	srv, fx := newTestServer(t)
+	_, eventID, _ := setupSentAPSMHTTP(t, srv, fx.lead1)
+
+	body, _ := json.Marshal(map[string]string{"field": "estimated_headcount", "newValue": "30"})
+	resp := rawRequest(t, srv, "POST",
+		"/api/events/"+eventID+"/ledger", fx.lead2, body)
+	defer resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Errorf("cross-lead append: status %d, want 404", resp.StatusCode)
+	}
+}
+
+// TestM4Clients_AppendLedger_InvalidField_400: a field name
+// outside the migration 026 enum is refused as invalid input.
+func TestM4Clients_AppendLedger_InvalidField_400(t *testing.T) {
+	t.Setenv("M4_CLIENTS_ENABLED", "true")
+	srv, fx := newTestServer(t)
+	_, eventID, _ := setupSentAPSMHTTP(t, srv, fx.lead1)
+
+	body, _ := json.Marshal(map[string]string{"field": "made_up_field", "newValue": "x"})
+	resp := rawRequest(t, srv, "POST",
+		"/api/events/"+eventID+"/ledger", fx.lead1, body)
+	defer resp.Body.Close()
+	if resp.StatusCode != 400 {
+		t.Errorf("invalid field: status %d, want 400", resp.StatusCode)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(got), `"code":"invalid_input"`) {
+		t.Errorf("invalid_input envelope: body=%s", got)
 	}
 }

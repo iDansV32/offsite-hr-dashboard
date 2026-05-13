@@ -533,6 +533,11 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("GET  /api/me/client-events",             s.handleListContractorEvents)
 	apiMux.HandleFunc("GET  /api/me/client-events/{eventId}",   s.handleReadContractorEvent)
 
+	// M4.3 commit F — ledger append (lead-only) + projected
+	// total / signed delta surfaced inline on both event-detail
+	// responses. Same flag gate as the rest of M4.3.
+	apiMux.HandleFunc("POST /api/events/{eventId}/ledger",      s.handleAppendLedgerEntry)
+
 	// Pulse (M3.2a) — lead-side. Authenticated routes inside the
 	// /api/ chain (RequireSession + CSRF + per-actor rate limit).
 	apiMux.HandleFunc("POST /api/pulse/invitations", s.handleCreatePulse)

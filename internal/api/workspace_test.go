@@ -1021,7 +1021,7 @@ func TestMeetingDetailPage_LeadPrepEvidenceVerify(t *testing.T) {
 	}
 }
 
-// TestM4Clients_StaticFiles (M4.3 commit C+D+E tripwire): pins
+// TestM4Clients_StaticFiles (M4.3 commit C+D+E+F tripwire): pins
 // the Clients-tab surfaces in the served static files. Asserts:
 //
 //   - Lead-only UI from C+D: list / client detail / event detail
@@ -1032,9 +1032,12 @@ func TestMeetingDetailPage_LeadPrepEvidenceVerify(t *testing.T) {
 //     button on event detail.
 //   - Contractor-only UI from E: contractor Clients view + the
 //     read-only event-detail pane.
+//   - Lead-side ledger + invoice-helper card from F: ledger form,
+//     append button, invoice-helper section + source label.
 //
-// Negative pins still hold the line on F: no ledger UI, no
-// invoice helper, no offer accept/decline buttons.
+// Negative pins still hold the line on offer accept/decline
+// transitions (out of M4.3 scope as currently sliced) and on
+// any contractor-side append affordance.
 func TestM4Clients_StaticFiles(t *testing.T) {
 	html := fetchEmbed(t, "/")
 	js := fetchEmbed(t, "/app.js")
@@ -1064,9 +1067,18 @@ func TestM4Clients_StaticFiles(t *testing.T) {
 		`id="contractor-clients-view"`,
 		`id="contractor-clients-list-pane"`,
 		`id="contractor-event-detail-pane"`,
+		// Commit F — lead-side invoice helper + ledger.
+		`id="event-detail-invoice"`,
+		`id="event-detail-invoice-projected"`,
+		`id="event-detail-invoice-delta"`,
+		`id="event-detail-ledger"`,
+		`id="event-detail-ledger-list"`,
+		`id="event-detail-ledger-form"`,
+		`id="event-detail-ledger-append-btn"`,
+		`data-ledger-append-btn="1"`,
 	} {
 		if !strings.Contains(html, m) {
-			t.Errorf("M4.3 commit C+D+E: /index.html missing required marker %q", m)
+			t.Errorf("M4.3 commit C+D+E+F: /index.html missing required marker %q", m)
 		}
 	}
 
@@ -1098,27 +1110,30 @@ func TestM4Clients_StaticFiles(t *testing.T) {
 		`function renderContractorClientsTab(`,
 		`function renderContractorClientsListPane(`,
 		`function renderContractorEventDetailPane(`,
+		// Commit F — ledger + invoice helper renderers + the
+		// append-entry action handler.
+		`function renderEventLedger(`,
+		`function renderInvoiceHelperCard(`,
+		`function appendLedgerEntryAction(`,
+		`function ledgerFieldLabel(`,
 	} {
 		if !strings.Contains(js, m) {
-			t.Errorf("M4.3 commit C+D+E: /app.js missing required marker %q", m)
+			t.Errorf("M4.3 commit C+D+E+F: /app.js missing required marker %q", m)
 		}
 	}
 
-	// Negative: F-and-later affordances must NOT be in C/D/E.
-	// Catches a half-merged commit where F's UI leaks back.
+	// Negative: out-of-scope affordances must NOT be in C/D/E/F.
+	// Catches a half-merged commit where a future slice's UI
+	// leaks back into this one.
 	for _, m := range []string{
-		// No ledger UI yet (commit F).
-		`renderEventLedger`,
-		`renderInvoiceHelper`,
-		// No offer accept/decline buttons (post-D state
-		// transitions are out of M4.3 scope as currently sliced —
-		// only Send is in D; client-side accept/decline are F or
-		// later).
+		// No offer accept/decline buttons — post-D state
+		// transitions are out of M4.3 scope as currently
+		// sliced; only Send is in D.
 		`offer-accept-btn`,
 		`offer-decline-btn`,
 	} {
 		if strings.Contains(js+html, m) {
-			t.Errorf("M4.3 commit C+D+E: out-of-scope marker %q present (belongs in commit F)", m)
+			t.Errorf("M4.3 commit C+D+E+F: out-of-scope marker %q present (post-D transitions not in scope)", m)
 		}
 	}
 }
