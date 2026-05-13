@@ -292,8 +292,12 @@ func TestTeam_PastContractorDenied(t *testing.T) {
 }
 
 // TestTeam_RosterOmitsPhone: even after the subject opted into
-// phone_visible_to_lead, the team roster response MUST NOT
-// carry the literal "phone" substring (§3 / §11.2 binding).
+// phone_visible_to_lead, every M4.1 team-surface response MUST
+// NOT carry the literal "phone" substring (§3 / §11.2 binding).
+// Slice F hardens this from `/api/team` only to the full team
+// API surface: /api/team + /api/teams/{teamId} + /api/teams/
+// {teamId}/kudos. The pulse endpoint's anti-leak is pinned
+// separately by TestPulse_RawResponseNoFreeTextLeak.
 func TestTeam_RosterOmitsPhone(t *testing.T) {
 	srv, fx := newTestServer(t)
 	// Subject opts into phone sharing on their M4.2 profile.
@@ -303,20 +307,58 @@ func TestTeam_RosterOmitsPhone(t *testing.T) {
 	}); status != 200 {
 		t.Fatalf("seed PATCH: %d %s", status, body)
 	}
-	// Lead reads team.
+	// Post a kudos as the phone-opted-in author so the
+	// /kudos response surface carries an author projection
+	// that includes that author's profile_photo_url +
+	// display_name — but MUST NOT include any phone bytes.
+	if status, body := kudosCreate(t, srv, fx.contractorA, fx.lead1, map[string]any{
+		"body": "phone leak test post",
+	}); status != 201 {
+		t.Fatalf("seed kudos: %d %s", status, body)
+	}
+
+	assertNoPhone := func(label string, body []byte) {
+		t.Helper()
+		if strings.Contains(string(body), `"phone"`) {
+			t.Errorf("%s leaked 'phone' key; body=%s", label, body)
+		}
+		if strings.Contains(string(body), "555 TEAM") {
+			t.Errorf("%s leaked phone value; body=%s", label, body)
+		}
+		if strings.Contains(string(body), `"phoneVisibleToLead"`) {
+			t.Errorf("%s leaked phoneVisibleToLead key; body=%s", label, body)
+		}
+	}
+
+	// /api/team (self-scoped, lead actor).
 	status, body := teamGet(t, srv, fx.lead1)
 	if status != 200 {
-		t.Fatalf("status %d body=%s", status, body)
+		t.Fatalf("/api/team status %d body=%s", status, body)
 	}
-	if strings.Contains(string(body), `"phone"`) {
-		t.Errorf("team roster leaked 'phone' key; body=%s", body)
+	assertNoPhone("/api/team (lead)", body)
+
+	// /api/team (contractor self-scoped).
+	statusC, bodyC := teamGet(t, srv, fx.contractorA)
+	if statusC != 200 {
+		t.Fatalf("/api/team contractor status %d body=%s", statusC, bodyC)
 	}
-	if strings.Contains(string(body), "555 TEAM") {
-		t.Errorf("team roster leaked phone value; body=%s", body)
+	assertNoPhone("/api/team (contractor)", bodyC)
+
+	// /api/teams/{teamId} (explicit-team route, same shape).
+	statusE, bodyE := teamGetExplicit(t, srv, fx.lead1, fx.lead1)
+	if statusE != 200 {
+		t.Fatalf("/api/teams/{id} status %d body=%s", statusE, bodyE)
 	}
-	if strings.Contains(string(body), `"phoneVisibleToLead"`) {
-		t.Errorf("team roster leaked phoneVisibleToLead key; body=%s", body)
+	assertNoPhone("/api/teams/{teamId}", bodyE)
+
+	// /api/teams/{teamId}/kudos (thread surface; author has
+	// phone_visible_to_lead=true, but kudos surface still
+	// keeps the phone off the wire).
+	statusK, bodyK := kudosListGet(t, srv, fx.lead1, fx.lead1)
+	if statusK != 200 {
+		t.Fatalf("/kudos status %d body=%s", statusK, bodyK)
 	}
+	assertNoPhone("/api/teams/{teamId}/kudos", bodyK)
 }
 
 // TestTeam_TeamNameFallbackAndCustom: with no team_name set,

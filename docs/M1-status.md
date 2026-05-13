@@ -1328,3 +1328,226 @@ upload pipeline, teammate browse path, profile history
 admin UI, DISC / personality assessments, compensation /
 performance / risk fields, manager-authored bios. Each is
 its own design slice with its own A-binding contract.
+
+## Acceptance check, 2026-05-13 (M4.1 slices A–F)
+
+The M4.1 team / pod slice ships end to end. The six-stage
+staging plan from `docs/M4.1-team-pod-page-design.md` §12
+maps to the landed surface:
+
+| Slice | Surface | Commit |
+|---|---|---|
+| A | Design doc + §0 amendments (`docs/M4.1-team-pod-page-design.md`) | `e87050b` |
+| B | Migration 031 — `team_name` column on `person_profiles`; `team_kudos_posts` table + tombstone-only trigger + RLS + GRANTs; `team` + `team_kudos_post` `record_type` enum values; `team_view` + `team_kudos_write` `purposes` rows. Schema only; no service. | `a5bbc38` |
+| C | `internal/team/` service (derived-membership roster, audited reads) + `GET /api/team` + `GET /api/teams/{teamId}` + lead sidebar Team link + contractor root Team card + `/dashboard/team` renderer + migration 032 (broaden `person_profiles` SELECT to accept `team_view`). | `790e2a4` |
+| D | `internal/team/kudos.go` (List / Create / Tombstone with author + lead moderation) + `GET / POST / DELETE /api/teams/{teamId}/kudos[/{postId}]` (no PATCH per A2) + composer / thread / Remove UI. | `bd603ee` |
+| E | `internal/team/pulse.go` (latest team average + response rate + 8-week trend + lead-only per-teammate filter; cohort floor of 5 with delta suppression) + `GET /api/teams/{teamId}/pulse[?memberId=...]` + live pulse panel UI + migration 033 (broaden `pulse_invitations` + `pulse_responses` SELECT to accept `team_view`). | `6fa0fae` |
+| F | This commit — status flip, access-control matrix rows, this acceptance section, final tripwire pass. |
+
+### Why M4.1 shipped after M4.2 (and the M4.3 pre-cursor)
+
+The design order in the v0 mock placed M4.1 ahead of M4.2; we
+inverted the order during M4.x staging to (a) deliver the
+contractor `/dashboard` root fix (M4.3 follow-up #7 regression)
+via M4.2 D, and (b) give the M4.1 roster real profile fields to
+project against. M4.1 slice C's roster card surfaces
+`position_title`, `current_location`, `hometown`, `hire_date`,
+and `profile_photo_url` — every one of those columns is the
+M4.2-owned `person_profiles` table. Shipping the substrate
+first means slice C never had to render a stub.
+
+### Landed surfaces
+
+- **Lead Team tab** at `/dashboard/team` (sidebar nav link
+  appears for lead actors alongside the M4.3 Clients link).
+  Header (team name + "Lead: X · N members" line + "Edit
+  team name" → M4.2 profile editor), roster grid (lead pinned,
+  contractors alphabetised), live pulse panel, live kudos
+  thread.
+- **Contractor Team card** on the M4.2 `/dashboard` root
+  + Team tab at the same `/dashboard/team` route. Shows the
+  contractor's team (their currently-active lead's team).
+  Same shape as the lead view, with two differences:
+  - The "Edit team name" link is hidden (only the lead can
+    rename their team via the M4.2 PATCH).
+  - The pulse filter dropdown is hidden (`perMemberAvailable
+    =false`; §5.4 binding — per-teammate pulse data is
+    lead-only in v1).
+- **Roster cards** link to the M4.2 bio surface
+  (`/dashboard/contractors/{id}/profile`). Each card carries
+  `displayName`, `positionTitle`, `currentLocation`, the
+  generated-avatar fallback from M4.2 D when no photo is
+  set, and `tenureDays` derived from `hire_date`. **Phone is
+  NEVER on the team roster wire**, regardless of the
+  subject's M4.2 `phone_visible_to_lead` opt-in.
+- **Kudos thread**: composer (textarea, mention `<select>`
+  populated from current roster, Post button) + newest-first
+  thread + paged "Load more". Author + lead see "Remove"
+  on tombstonable posts; non-author / non-lead members see
+  no Remove. Tombstoned rows stay in the thread; the body
+  slot renders "[removed by author]" or "[removed by lead]"
+  from the wire's `redactedReason`. No edit pencil. No
+  anonymous toggle. No reactions.
+- **Pulse panel** (descriptive metrics only): latest team
+  average tile (one decimal, "—" when below cohort floor),
+  response-rate tile (responded / (responded + expired)
+  fraction + percent), 8-week trend strip (suppressed bars
+  grey for sub-floor weeks). §5.5 empty states ("Team pulse
+  needs at least one teammate to compute.", "No team pulse
+  data yet…"). Lead-only filter: "All team" + each active
+  teammate (alphabetical). Contractor view: no filter at
+  all. Free-text pulse bodies are NEVER on this surface;
+  the team-page reads value_int only.
+- **Audit shape** (A3 binding): one `team_view` auth +
+  delivery pair per network fetch. `/api/team` →  one pair;
+  `/api/teams/{teamId}/kudos` → one pair per page; `/api/
+  teams/{teamId}/pulse` → one pair per filter change.
+  `team_kudos_write` writes: one `audit.write_attempts` row
+  per POST (`outcome=created`) and per DELETE
+  (`outcome=redacted`). Denied explicit reads: one auth
+  row with `decision=deny_no_grant`, NO delivery row.
+
+### Privacy + audit grid
+
+| Surface | Audit | Notes |
+|---|---|---|
+| `GET /api/team` (self-scoped, any role) | 1 auth + 1 delivery under `team_view`, `record_type='team'`, `record_id=teamId` (or `actor.id` on the `noActiveTeam` shape) | NEVER 404s on missing team; contractor without a lead gets `noActiveTeam=true` shape. |
+| `GET /api/teams/{teamId}` (explicit) | same shape | Cross-team / past-team / unknown id → uniform 404 + auth deny row (no delivery). |
+| `GET /api/teams/{teamId}/kudos` | 1 auth + 1 delivery under `team_view` PER PAGE | Tombstoned rows present with `body=""`, `redactedAt`, `redactedReason`. `canTombstone` is per-actor per-row. |
+| `POST /api/teams/{teamId}/kudos` | 1 `write_attempts` row, `purpose='team_kudos_write'`, `outcome='created'` | Body-supplied `authorId` ignored; server always uses actor. |
+| `DELETE /api/teams/{teamId}/kudos/{postId}` | 1 `write_attempts` row, `outcome='redacted'` | Author OR lead allowed; sibling contractor → 403; cross-team → 404. SQL DELETE forbidden at GRANT layer. |
+| `GET /api/teams/{teamId}/pulse[?memberId=...]` | 1 auth + 1 delivery under `team_view` PER FETCH | Contractor + `memberId=*` → 404. Free-text NEVER on wire; NO `pulse_view_content` audit row from this path. |
+| `PATCH /api/me/profile` with `team_name` | 0 audit rows (M4.2 `bio_write` self-write; A5 v1 binding) | The ONLY writer of `team_name`. M4.1 has no team-rename route. |
+| Direct SQL `DELETE FROM team_kudos_posts` via app role | `permission denied` (GRANT-layer `REVOKE DELETE`) | Two-layer defense: RLS has no DELETE policy either. |
+| Direct SQL UPDATE on body / mention / created_at / team_id / author_id / `edited_at=non-null` | `check_violation` from `team_kudos_tombstone_only_trigger` | A2 binding — five immutable columns + the edited_at forward-compat pin. |
+
+### Migration inventory
+
+- **031_team_kudos.sql** — slice-B core schema. Adds the
+  `team_name` column on `person_profiles` (NULLable, 80-char
+  CHECK), the `team_kudos_posts` table (1..1200-char body
+  CHECK, redaction-completeness CHECK, three indexes incl.
+  partial on the optional mention column), the
+  `team_kudos_tombstone_only` BEFORE-UPDATE trigger
+  (rejects mutations to body / mention / team_id /
+  author_id / created_at; pins `edited_at IS NULL` on every
+  UPDATE per A2 forward-compat), RLS policies (SELECT
+  accepting `team_view OR team_kudos_write` for the
+  SELECT-visibility-during-UPDATE workaround; INSERT under
+  `team_kudos_write` with `author_id=actor`; UPDATE
+  tombstone-only by author or lead), GRANTs (`SELECT,
+  INSERT, UPDATE` to app role + `REVOKE DELETE`;
+  migration-role has full CRUD for test fixtures), and
+  the `team` + `team_kudos_post` `record_type` + the
+  `team_view` + `team_kudos_write` purposes.
+- **032_person_profiles_team_view_purpose.sql** — slice-C
+  fill-up. The roster card needs profile fields (position,
+  location, hometown, hire_date, photo URL, team_name)
+  under the team-page audit pair. Migration 029's SELECT
+  policies were gated to `bio_view` only; 032 drops +
+  recreates `person_profiles_self_select` and
+  `person_profiles_lead_select` to also accept `team_view`,
+  and adds a new `person_profiles_teammate_select` policy so
+  contractors can read their lead's and sibling-contractors'
+  rows under `team_view`. Same purpose-only broadening
+  pattern as migration 030. The active-relationships row-set
+  boundary is unchanged.
+- **033_pulse_team_view_purpose.sql** — slice-E fill-up.
+  The team-pulse aggregate reads invitations + likert
+  responses under `team_view`; migration 020's SELECT
+  policies were gated to `pulse_view | pulse_send |
+  pulse_view_content`. Migration 033 adds
+  `pulse_invitations_team_view` and `pulse_responses_team_view`
+  policies that gate on team membership (lead-of OR active
+  contractor of the team). Free-text bodies remain behind
+  `pulse_view_content` — the team-page reads only
+  `value_int`. The migration also adds `migration_insert`
+  policies on both tables so slice-E tests can seed
+  responded + expired rows directly.
+
+### A-binding compliance grid (live)
+
+| A | Surface |
+|---|---|
+| A1 | `teamId == lead.person_id` on the wire (v1 convenience); product copy never implies the team object IS the lead's person row. Future v2 with explicit `teams` table only flips `team_kudos_posts.team_id`'s FK target. |
+| A2 | NO `PATCH /api/teams/.../kudos/.../` route exists. Static tripwire `TestKudos_StaticTripwire_NoPATCHRoute` scans `server.go` + `team.go` + `app.js`. `team_kudos_posts.edited_at` stays NULL — `TestKudos_EditedAtNeverSet` pins `COUNT(*) WHERE edited_at IS NOT NULL = 0` after every v1 write. BEFORE-UPDATE trigger raises on any attempt. |
+| A3 | One `team_view` auth + delivery pair per fetch — verified by `TestTeam_AuditRowPair` (re-fetches add new pairs), `TestKudos_AuditRowCounts` (GET/POST/DELETE all hit their own row counts), `TestPulse_AuditPair` (one pair per pulse fetch), `TestPulse_NoFreeTextAuditPurpose` (zero `pulse_view_content` rows from team-pulse). No `team_pulse` purpose anywhere — tripwire `TestPulse_StaticTripwire_NoNewAuditPurpose` scans `internal/team/` + `internal/api/team.go`. |
+| §0 constraint 1–5 (no ranking / leaderboard / sentiment / risk / score) | Static tripwire `TestTeam_StaticTripwire_ForbiddenVocab` scans the team-related HTML + JS section. `TestPulse_StaticTripwire_NoBannedVocabInPulseSection` scans the pulse subsection separately. |
+| §0 constraint 6 (no anonymous kudos) | `team_kudos_posts.author_id` is `NOT NULL`. Server always sets `author_id=actor`; body-supplied author ignored. Tripwire `TestKudos_StaticTripwire_NoAnonymous` scans the kudos HTML + JS sections. |
+| §0 constraint 7 (no Slack relay) | Tripwire `TestKudos_StaticTripwire_NoSlack` scans the team HTML + JS sections for "slack" / "webhook" tokens. |
+| §0 constraint 8 (no cross-team) | Tested via `TestTeam_ExplicitOtherLeadTeam404` + `TestKudos_ContractorCrossTeamPost_404` + `TestKudos_LeadCrossTeamPost_404` + `TestPulse_LeadFilterNonMember_404`. |
+| §5.2 (no team leaderboard, no sentiment, no risk, no score, no interpretation) | `TestPulse_StaticTripwire_NoBannedVocabInPulseSection` scans the pulse panel HTML + JS for the full banned-token list (ranking, leaderboard, sentiment, at-risk, low-performer, top-performer, performance-score, composite-score, engagement-level, risk, score). `TestPulse_RawResponseNoFreeTextLeak` asserts the pulse response body carries no `"sentiment"` / `"score"` / `"risk"` / `"freeText"` / `"valueEncrypted"` substrings. |
+| §5.4 (contractors aggregate-only) | `TestPulse_ContractorGetsAggregateOnly` (aggregate works; `perMemberAvailable=false`; empty `memberOptions`) + `TestPulse_ContractorWithMemberId_404` (contractor with explicit memberId → uniform 404, no data leak). |
+| §6.7 (no reactions) | Tripwire `TestKudos_StaticTripwire_NoReactions` scans the kudos HTML section for "reaction" / "heart-btn" / `data-reaction` tokens. |
+| §7 (uniform-404 cross-team) | Every deny class returns the SAME envelope: `TestTeam_ExplicitRandomUUID404` asserts byte-identity between random-UUID and other-lead-team denies. The single 403 surface (sibling-contractor tombstone) is feature-bound and explicit; every other deny is 404. |
+| §11 test battery | 14 team-pulse cases + 19 kudos cases + 14 team-roster cases + 6 schema sub-tests + 11 static tripwires across the four test files. All green. |
+
+### Open follow-ups (specific to M4.1; queued, not blocking)
+
+1. **Explicit `teams` table.** v1 derives membership from
+   `relationships` (A1 + §8). The `team_id` column on
+   `team_kudos_posts` is already typed UUID with an FK to
+   `people(id)`; a future migration can flip the FK target
+   to `teams(id)` after a one-shot UPDATE backfill from
+   `relationships`. The §8.3 trigger conditions (co-leads,
+   lead handoff with stable team identity, team-level
+   moderation policy, team rename without touching the
+   lead's profile) are the migration prompt.
+2. **Global team directory.** The v0 HTML mock's
+   `/dashboard/teams` grid of every pod is deferred. v1
+   ships your-team-only; no cross-team browse path. If a
+   future amendment opens it, the surface needs its own
+   read purpose and a separate audit boundary.
+3. **Kudos reactions.** §6.7 reserved the
+   `team_kudos_post_reactions` table sketch. Deferred to a
+   post-v1 slice. Reactions do NOT audit per click;
+   the rollup would ride on the existing `team_view` audit
+   pair (the same shape the kudos list payload uses).
+4. **Kudos edit / PATCH.** A2 deferred entirely. A future
+   amendment would have to land coordinated changes to (a)
+   the absent PATCH route, (b) the BEFORE-UPDATE trigger's
+   `edited_at IS NOT NULL` guard, (c) the static tripwire,
+   and (d) the audit shape question (does edit audit under
+   `team_kudos_write`? a new purpose? both?). Until then
+   the workflow is "tombstone + repost".
+5. **Slack relay / webhook integration.** §0 constraint 7
+   deferred. Would be its own wholesale slice (likely on
+   its own integration substrate); the team-page surface
+   does not anticipate it.
+6. **Anonymous kudos opt-in.** §0 constraint 6 binding. Would
+   require a per-actor consent record, a UI affordance on
+   the contractor's own profile, and an `author_id`-
+   relaxation on the storage shape. Not a configuration
+   flag; an amendment.
+7. **Contractor per-teammate pulse filter.** §5.4 deferred
+   pending a new consent purpose (`pulse_view_by_teammate`
+   or similar) + a per-contractor opt-in surface + an audit
+   shape mirroring `pulse_view_content`. Today contractors
+   see aggregate only.
+
+M4.1 (all six slices A–F) is accepted.
+
+With this slice the dashboard has a "who am I working with"
+surface that ships at parity for lead and contractor actors.
+A new contractor on Madison's pod can land on their first
+day, open the Team tab, see who they'll be working with,
+read the team's recent kudos, and post a thank-you note. A
+lead can rename their pod, send a moderation tombstone on a
+post that doesn't belong on the thread, and read an aggregate
+pulse without ever seeing free-text body content. The
+membership boundary is the active `relationships` row; the
+audit boundary is the per-fetch network round-trip; the
+privacy floor is the cohort-of-5 aggregate. Every cross-team
+probe collapses to the same uniform-404 envelope.
+
+Out of scope (forward by design, not by accident): explicit
+`teams` table (deferred to v2 if stable team identity is
+needed); global team directory (no cross-team browse); cross-
+team posting (uniform 404); anonymous kudos (every post has
+`author_id`); edit-body kudos (tombstone + repost is the
+workflow); reactions (separate table sketch reserved); Slack
+relay; contractor per-teammate pulse filter (gated on a
+future consent purpose); free-text pulse on the team page
+(stays behind `pulse_view_content`); ranking / leaderboard /
+sentiment / risk / performance / "score-as-composite" copy
+anywhere on the team surface (tripwire-pinned).
