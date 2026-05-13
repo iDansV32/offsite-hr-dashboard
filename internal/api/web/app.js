@@ -4851,7 +4851,7 @@ function renderTeamPage(pod) {
   const noTeamSection = $('#team-view-no-team');
   const rosterSection = $('#team-view-roster-section');
   const pulseSection = $('#team-view-pulse-stub');
-  const kudosSection = $('#team-view-kudos-stub');
+  const kudosSection = $('#team-view-kudos');
 
   if (noActiveTeam) {
     // §4.2 no-active-team panel. Hide roster + pulse + kudos
@@ -4890,24 +4890,299 @@ function renderTeamPage(pod) {
   // Roster grid.
   const list = $('#team-view-roster-list');
   const empty = $('#team-view-roster-empty');
-  if (!list) return;
-  list.innerHTML = '';
-  const members = pod.members || [];
-  if (members.length === 0) {
-    if (empty) empty.hidden = false;
+  if (list) {
+    list.innerHTML = '';
+    const members = pod.members || [];
+    if (members.length === 0) {
+      if (empty) empty.hidden = false;
+    } else {
+      if (empty) {
+        // Lead-with-no-contractors lands here: only the lead is
+        // in members (count == 1). Surface the empty copy
+        // alongside the lead card.
+        const contractorCount = members.filter(m => !m.isLead).length;
+        empty.hidden = contractorCount > 0;
+      }
+      for (const m of members) {
+        list.appendChild(renderTeamRosterCard(m));
+      }
+    }
+  }
+
+  // Kudos: populate the mention dropdown from the roster, then
+  // fetch the thread. The composer is wired once per render so
+  // re-render doesn't double-bind. The thread fetch is async;
+  // the panel is visible immediately with a placeholder.
+  populateKudosMentionOptions(pod);
+  wireKudosComposer(pod.teamId);
+  loadAndRenderKudos(pod.teamId);
+}
+
+// ----- M4.1 slice D — Kudos -----
+//
+// State for the kudos thread on the team page. Kept on the
+// global state object so a re-render within /dashboard/team
+// preserves the cursor without resetting "show more" pagination.
+state.teamKudos = {
+  teamId: null,
+  posts: [],
+  nextCursor: '',
+  hasMore: false,
+};
+
+// populateKudosMentionOptions fills the <select> with one
+// entry per CURRENT team member (lead + active contractors).
+// The selected value is the personId; "" stays as the "No
+// mention" option. The dropdown reflects the roster currently
+// rendered, which means a contractor who left between renders
+// is no longer mentionable — the server enforces the same
+// check at write time, but the UI removes the option proactively.
+function populateKudosMentionOptions(pod) {
+  const sel = $('#team-view-kudos-mention');
+  if (!sel) return;
+  // Preserve the "No mention" leading option and append from
+  // the live roster.
+  sel.innerHTML = '';
+  const noMention = document.createElement('option');
+  noMention.value = '';
+  noMention.textContent = 'No mention';
+  sel.appendChild(noMention);
+  for (const m of (pod.members || [])) {
+    const opt = document.createElement('option');
+    opt.value = m.personId;
+    opt.textContent = m.displayName + (m.isLead ? ' (lead)' : '');
+    sel.appendChild(opt);
+  }
+}
+
+// wireKudosComposer binds the Post button + textarea to a POST
+// /api/teams/{teamId}/kudos call. Idempotent — uses dataset
+// flag to avoid double-wiring across re-renders.
+function wireKudosComposer(teamId) {
+  const btn = $('#team-view-kudos-post-btn');
+  if (!btn) return;
+  if (btn._kudosComposerWired) {
+    btn._kudosComposerTeamId = teamId;
     return;
   }
-  if (empty) {
-    // The lead-with-no-contractors state lands here: only the
-    // lead is in members (count == 1). Surface the empty copy
-    // alongside the lead card so the renderer doesn't pretend
-    // a team without contractors is fully populated.
-    const contractorCount = members.filter(m => !m.isLead).length;
-    empty.hidden = contractorCount > 0;
+  btn._kudosComposerWired = true;
+  btn._kudosComposerTeamId = teamId;
+  btn.addEventListener('click', async () => {
+    const tid = btn._kudosComposerTeamId;
+    if (!tid) return;
+    const bodyEl = $('#team-view-kudos-body');
+    const mentionEl = $('#team-view-kudos-mention');
+    const errEl = $('#team-view-kudos-error');
+    if (errEl) {
+      errEl.hidden = true;
+      errEl.textContent = '';
+    }
+    const bodyText = bodyEl ? bodyEl.value.trim() : '';
+    if (!bodyText) {
+      if (errEl) {
+        errEl.textContent = 'Write something before posting.';
+        errEl.hidden = false;
+      }
+      return;
+    }
+    const payload = { body: bodyText };
+    if (mentionEl && mentionEl.value) {
+      payload.mentionedPersonId = mentionEl.value;
+    }
+    btn.disabled = true;
+    try {
+      await api('POST', '/api/teams/' + encodeURIComponent(tid) + '/kudos', payload);
+      // Reset the composer and re-fetch the thread so the new
+      // post lands in newest-first order with its CanTombstone
+      // flag from the server.
+      if (bodyEl) bodyEl.value = '';
+      if (mentionEl) mentionEl.value = '';
+      await loadAndRenderKudos(tid);
+    } catch (e) {
+      if (errEl) {
+        errEl.textContent = (e && (e.message || e.code)) || 'Could not post.';
+        errEl.hidden = false;
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+
+// loadAndRenderKudos pulls page 1 of /api/teams/{teamId}/kudos
+// and renders the thread. Pagination is "Load more" — the
+// renderer keeps appending pages, never paginating away from
+// the in-memory list.
+async function loadAndRenderKudos(teamId, append) {
+  if (!teamId) return;
+  state.teamKudos.teamId = teamId;
+  let url = '/api/teams/' + encodeURIComponent(teamId) + '/kudos';
+  if (append && state.teamKudos.nextCursor) {
+    url += '?cursor=' + encodeURIComponent(state.teamKudos.nextCursor);
   }
-  for (const m of members) {
-    list.appendChild(renderTeamRosterCard(m));
+  let resp;
+  try {
+    resp = await api('GET', url);
+  } catch (e) {
+    console.warn('kudos: fetch failed', e);
+    return;
   }
+  const posts = resp.posts || [];
+  if (append) {
+    state.teamKudos.posts = state.teamKudos.posts.concat(posts);
+  } else {
+    state.teamKudos.posts = posts;
+  }
+  state.teamKudos.nextCursor = resp.nextCursor || '';
+  state.teamKudos.hasMore = !!resp.hasMore;
+  renderKudosThread();
+}
+
+function renderKudosThread() {
+  const list = $('#team-view-kudos-thread');
+  const emptyEl = $('#team-view-kudos-empty');
+  const loadMore = $('#team-view-kudos-load-more');
+  if (!list) return;
+  list.innerHTML = '';
+  const posts = state.teamKudos.posts || [];
+  if (posts.length === 0) {
+    if (emptyEl) emptyEl.hidden = false;
+    if (loadMore) loadMore.hidden = true;
+    return;
+  }
+  if (emptyEl) emptyEl.hidden = true;
+  for (const p of posts) {
+    list.appendChild(renderKudosPost(p));
+  }
+  if (loadMore) {
+    if (state.teamKudos.hasMore) {
+      loadMore.hidden = false;
+      if (!loadMore._kudosLoadMoreWired) {
+        loadMore._kudosLoadMoreWired = true;
+        loadMore.addEventListener('click', () => {
+          loadAndRenderKudos(state.teamKudos.teamId, true);
+        });
+      }
+    } else {
+      loadMore.hidden = true;
+    }
+  }
+}
+
+function renderKudosPost(p) {
+  const li = document.createElement('li');
+  li.className = 'team-view__kudos-post';
+  li.dataset.kudosPostId = p.id;
+
+  const head = document.createElement('div');
+  head.className = 'team-view__kudos-post-head';
+
+  const avatar = document.createElement('span');
+  avatar.className = 'team-view__kudos-post-avatar';
+  paintAvatar(avatar, p.authorDisplayName, p.authorProfilePhotoUrl);
+  head.appendChild(avatar);
+
+  const author = document.createElement('span');
+  author.className = 'team-view__kudos-post-author';
+  author.textContent = p.authorDisplayName || '—';
+  head.appendChild(author);
+
+  const t = document.createElement('span');
+  t.className = 'team-view__kudos-post-time';
+  t.textContent = formatRelativeTime(p.createdAt);
+  head.appendChild(t);
+
+  // Remove button: only when the server says we can.
+  if (p.canTombstone && !p.redactedAt) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'team-view__kudos-post-remove';
+    btn.textContent = 'Remove';
+    btn.addEventListener('click', async () => {
+      // Confirm before tombstoning. window.confirm is a deliberate
+      // micro-friction; the tombstone is irreversible at the
+      // product layer.
+      if (!window.confirm('Remove this kudos? It will be marked as removed for everyone on the team.')) {
+        return;
+      }
+      btn.disabled = true;
+      try {
+        await api('DELETE',
+          '/api/teams/' + encodeURIComponent(state.teamKudos.teamId) +
+          '/kudos/' + encodeURIComponent(p.id));
+        // Re-fetch the thread so the tombstone state is
+        // authoritative from the server (CanTombstone flips
+        // to false, body clears, redactedAt populates).
+        await loadAndRenderKudos(state.teamKudos.teamId);
+      } catch (e) {
+        btn.disabled = false;
+        console.warn('kudos: tombstone failed', e);
+      }
+    });
+    head.appendChild(btn);
+  }
+
+  li.appendChild(head);
+
+  const body = document.createElement('p');
+  body.className = 'team-view__kudos-post-body';
+  if (p.redactedAt) {
+    body.classList.add('team-view__kudos-post-body--redacted');
+    body.textContent = redactedKudosCopy(p.redactedReason);
+  } else {
+    appendKudosBodyText(body, p.body || '', p.mentionedDisplayName);
+  }
+  li.appendChild(body);
+  return li;
+}
+
+// redactedKudosCopy maps a redacted_reason to the human stub.
+// "author_deleted" → "[removed by author]"
+// "lead_moderated" → "[removed by lead]"
+// Anything else → "[removed]". The §6.5 design says the lead's
+// moderation rationale is NOT surfaced on the thread; we only
+// distinguish author vs. lead at the role level.
+function redactedKudosCopy(reason) {
+  if (reason === 'author_deleted') return '[removed by author]';
+  if (reason === 'lead_moderated') return '[removed by lead]';
+  return '[removed]';
+}
+
+// appendKudosBodyText writes the body text and, if a mention
+// is present, surfaces the chip inline. We do NOT parse @-syntax
+// inside the body — the mention is a structured field, not an
+// inline marker. The chip renders before the body so the reader
+// sees "→ @Name" cues at a glance.
+function appendKudosBodyText(target, bodyText, mentionDisplayName) {
+  if (mentionDisplayName) {
+    const chip = document.createElement('span');
+    chip.className = 'team-view__kudos-mention-chip';
+    chip.textContent = '@' + mentionDisplayName;
+    target.appendChild(chip);
+    target.appendChild(document.createTextNode(' '));
+  }
+  target.appendChild(document.createTextNode(bodyText));
+}
+
+// formatRelativeTime returns a "2 days ago" style string for
+// recent timestamps, falling back to the absolute date for
+// anything older than 30 days. Local-aware: we don't try to
+// format past the day-level — the goal is "did this just
+// happen?" cues, not exact times.
+function formatRelativeTime(iso) {
+  if (!iso) return '';
+  const t = new Date(iso);
+  if (isNaN(t.getTime())) return iso;
+  const diffMs = Date.now() - t.getTime();
+  const diffMin = Math.floor(diffMs / 60000);
+  if (diffMin < 1) return 'just now';
+  if (diffMin < 60) return diffMin + ' min ago';
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return diffHr + 'h ago';
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 30) return diffDay + ' day' + (diffDay === 1 ? '' : 's') + ' ago';
+  // Absolute date for anything older than 30d.
+  return t.toLocaleDateString();
 }
 
 function renderTeamRosterCard(member) {

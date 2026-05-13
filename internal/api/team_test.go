@@ -134,8 +134,13 @@ func TestTeam_LeadReadsOwnTeam_HappyPath(t *testing.T) {
 	if got.Pulse.Status != "coming_soon" {
 		t.Errorf("pulse.status: got %q, want coming_soon", got.Pulse.Status)
 	}
-	if got.Kudos.Status != "coming_soon" {
-		t.Errorf("kudos.status: got %q, want coming_soon", got.Kudos.Status)
+	// Slice D flipped the kudos stub status from "coming_soon"
+	// to "ready" — the live thread surface lives at the
+	// dedicated /api/teams/{teamId}/kudos endpoint; the field
+	// on /api/team still carries an empty Posts slice as the
+	// shape stayed stable.
+	if got.Kudos.Status != "ready" {
+		t.Errorf("kudos.status: got %q, want ready", got.Kudos.Status)
 	}
 	if got.Kudos.Posts == nil {
 		t.Error("kudos.posts is nil; want empty slice")
@@ -445,6 +450,8 @@ func readRepoFile(t *testing.T, rel string) string {
 
 // TestTeam_StaticTripwire_DOMHooks: the team-view DOM is
 // present in index.html with the elements the renderer reads.
+// Slice D replaced the kudos stub with the live composer +
+// thread; the pulse stub stays until slice E ships.
 func TestTeam_StaticTripwire_DOMHooks(t *testing.T) {
 	html := readRepoFile(t, "internal/api/web/index.html")
 	required := []string{
@@ -455,12 +462,10 @@ func TestTeam_StaticTripwire_DOMHooks(t *testing.T) {
 		`id="team-view-roster-empty"`,
 		`id="team-view-no-team"`,
 		`id="team-view-pulse-stub"`,
-		`id="team-view-kudos-stub"`,
 		`href="/dashboard/team"`,
 		`id="sidebar-team-link"`,
-		// Stub copy
+		// Slice C pulse stub copy still present.
 		`Team pulse will appear here once this slice is enabled`,
-		`Kudos thread coming next`,
 	}
 	for _, want := range required {
 		if !strings.Contains(html, want) {
@@ -547,50 +552,12 @@ func TestTeam_StaticTripwire_ForbiddenVocab(t *testing.T) {
 	}
 }
 
-// TestTeam_StaticTripwire_NoKudosWriteUI: slice C ships kudos
-// as a stub. The team section MUST NOT contain a POST /api/teams
-// /.../kudos handler marker or a composer textarea/button id.
-func TestTeam_StaticTripwire_NoKudosWriteUI(t *testing.T) {
-	html := readRepoFile(t, "internal/api/web/index.html")
-	teamSection := sliceBetween(t, html,
-		`<!-- M4.1 slice C — Team / Pod page.`,
-		`<!-- Redaction request modal -->`)
-	if teamSection == "" {
-		t.Fatal("team section not found in index.html")
-	}
-	js := readRepoFile(t, "internal/api/web/app.js")
-	teamJSSection := sliceBetween(t, js,
-		"// ============================================================\n// M4.1 slice C — Team / Pod page",
-		`document.addEventListener('DOMContentLoaded', init);`)
-	if teamJSSection == "" {
-		t.Fatal("team JS section not found in app.js")
-	}
-
-	// No composer/textarea inside the slice-C team section.
-	bannedHTML := []string{
-		`team-view-kudos-composer`,
-		`team-kudos-submit`,
-		`<textarea`,
-		`<input`,
-		`<form`,
-	}
-	for _, b := range bannedHTML {
-		if strings.Contains(teamSection, b) {
-			t.Errorf("slice C team section contains kudos-write marker %q (deferred to slice D)", b)
-		}
-	}
-	// No POST/DELETE kudos calls in the slice-C JS section.
-	bannedJS := []string{
-		`POST', '/api/teams/`,
-		`DELETE', '/api/teams/`,
-		`/kudos`,
-	}
-	for _, b := range bannedJS {
-		if strings.Contains(teamJSSection, b) {
-			t.Errorf("slice C team JS section contains kudos-write marker %q (deferred to slice D)", b)
-		}
-	}
-}
+// (TestTeam_StaticTripwire_NoKudosWriteUI was retired in
+// slice D — the kudos composer and thread are now legitimate
+// content inside the slice-C team section. See
+// kudos_test.go's TestKudos_StaticTripwire_* tripwires for
+// the slice-D scope contract: no PATCH/edit, no anonymous, no
+// Slack, no reactions.)
 
 // TestTeam_StaticTripwire_NoPulseFilterUI: slice C ships pulse
 // as a stub. The team section MUST NOT contain a per-teammate
@@ -610,13 +577,25 @@ func TestTeam_StaticTripwire_NoPulseFilterUI(t *testing.T) {
 	if teamJSSection == "" {
 		t.Fatal("team JS section not found in app.js")
 	}
-	// No `<select>` in the team section.
-	if strings.Contains(teamSection, "<select") {
-		t.Error("slice C team section contains a <select> (per-teammate pulse filter deferred to slice E)")
+	// Pulse-filter markers — these are the ids/copy that slice
+	// E would introduce. Slice D's kudos composer uses a single
+	// <select> for mentions, which doesn't match any pulse-
+	// specific id below.
+	for _, b := range []string{
+		`id="team-view-pulse-filter"`,
+		`team-view-pulse-trend`,
+		`team-view-pulse-average`,
+		`team-view-pulse-response-rate`,
+	} {
+		if strings.Contains(teamSection, b) {
+			t.Errorf("team section contains pulse marker %q (deferred to slice E)", b)
+		}
 	}
 	// No pulse-aggregate API call in the team JS section.
-	if strings.Contains(teamJSSection, "team-pulse") {
-		t.Error("slice C team JS section references team-pulse (deferred to slice E)")
+	for _, b := range []string{"team-pulse", "/api/team/pulse", "team_pulse"} {
+		if strings.Contains(teamJSSection, b) {
+			t.Errorf("team JS section references pulse-aggregate marker %q (deferred to slice E)", b)
+		}
 	}
 }
 

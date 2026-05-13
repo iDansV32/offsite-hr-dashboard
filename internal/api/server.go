@@ -561,6 +561,20 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("GET /api/team",                 s.handleGetMyTeam)
 	apiMux.HandleFunc("GET /api/teams/{teamId}",       s.handleGetExplicitTeam)
 
+	// M4.1 slice D — Kudos thread (create + read + tombstone).
+	// GET    /api/teams/{teamId}/kudos          — list page
+	// POST   /api/teams/{teamId}/kudos          — create
+	// DELETE /api/teams/{teamId}/kudos/{postId} — tombstone
+	// A2 binding: NO PATCH route — body edits are deferred.
+	// GET emits one team_view auth + delivery pair per fetch
+	// (A3); POST + DELETE emit one team_kudos_write row each
+	// (outcome=created / redacted). Cross-team attempts are
+	// uniform 404; same-team-but-non-moderator on DELETE is
+	// 403 forbidden.
+	apiMux.HandleFunc("GET    /api/teams/{teamId}/kudos",          s.handleGetKudos)
+	apiMux.HandleFunc("POST   /api/teams/{teamId}/kudos",          s.handleCreateKudos)
+	apiMux.HandleFunc("DELETE /api/teams/{teamId}/kudos/{postId}", s.handleDeleteKudos)
+
 	// Pulse (M3.2a) — lead-side. Authenticated routes inside the
 	// /api/ chain (RequireSession + CSRF + per-actor rate limit).
 	apiMux.HandleFunc("POST /api/pulse/invitations", s.handleCreatePulse)

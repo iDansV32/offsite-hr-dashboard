@@ -3132,3 +3132,178 @@ input:disabled, textarea:disabled, select:disabled, button:disabled {
   font-size: 14px;
   font-style: italic;
 }
+
+/* ============================================================
+ * M4.1 slice D — Kudos thread
+ * ============================================================
+ *
+ * Composer at the top, newest-first thread below. A2 binding:
+ * no edit pencil, no anonymous toggle. The "Remove" button is
+ * shown on rows where the server says canTombstone=true; all
+ * other rows render without any moderation affordance.
+ */
+
+.team-view__kudos {
+  margin-top: 24px;
+  padding: 16px 20px;
+  border: 1px solid var(--clay-line, #e6e3df);
+  border-radius: 8px;
+  background: #fff;
+}
+.team-view__kudos-composer {
+  padding: 12px;
+  border: 1px solid var(--clay-line, #e6e3df);
+  border-radius: 6px;
+  background: #fafaf8;
+  margin-bottom: 16px;
+}
+.team-view__kudos-body-label,
+.team-view__kudos-mention-label {
+  display: block;
+}
+.team-view__kudos-body-label-text,
+.team-view__kudos-mention-label-text {
+  display: block;
+  font-size: 12px;
+  color: var(--ink-muted);
+  margin-bottom: 4px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.team-view__kudos-body {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px;
+  border: 1px solid var(--clay-line, #e6e3df);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 14px;
+  resize: vertical;
+  min-height: 60px;
+}
+.team-view__kudos-composer-row {
+  margin-top: 8px;
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+  justify-content: space-between;
+}
+.team-view__kudos-mention {
+  padding: 6px 8px;
+  border: 1px solid var(--clay-line, #e6e3df);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 13px;
+  background: #fff;
+}
+.team-view__kudos-post-btn {
+  padding: 8px 16px;
+  border: 1px solid var(--ink-default);
+  border-radius: 4px;
+  background: var(--ink-default);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.team-view__kudos-post-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.team-view__kudos-post-btn:hover:not(:disabled) {
+  opacity: 0.9;
+}
+.team-view__kudos-error {
+  margin: 8px 0 0;
+  color: #b00020;
+  font-size: 13px;
+}
+.team-view__kudos-thread {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.team-view__kudos-post {
+  padding: 12px 0;
+  border-top: 1px solid var(--clay-line, #e6e3df);
+}
+.team-view__kudos-post:first-child {
+  border-top: none;
+}
+.team-view__kudos-post-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.team-view__kudos-post-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--clay-pale, #f4f1ec);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-soft);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.team-view__kudos-post-author {
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--ink-default);
+}
+.team-view__kudos-post-time {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.team-view__kudos-post-remove {
+  margin-left: auto;
+  padding: 2px 8px;
+  font-size: 12px;
+  color: var(--ink-muted);
+  background: transparent;
+  border: 1px solid var(--clay-line, #e6e3df);
+  border-radius: 3px;
+  cursor: pointer;
+}
+.team-view__kudos-post-remove:hover {
+  color: #b00020;
+  border-color: #b00020;
+}
+.team-view__kudos-post-body {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--ink-default);
+  white-space: pre-wrap;
+}
+.team-view__kudos-post-body--redacted {
+  font-style: italic;
+  color: var(--ink-muted);
+}
+.team-view__kudos-mention-chip {
+  display: inline-block;
+  padding: 1px 6px;
+  margin: 0 2px;
+  border-radius: 3px;
+  background: var(--clay-pale, #f4f1ec);
+  color: var(--ink-default);
+  font-size: 13px;
+}
+.team-view__kudos-empty {
+  margin: 12px 0;
+  font-style: italic;
+  color: var(--ink-muted);
+}
+.team-view__kudos-load-more {
+  margin-top: 12px;
+  padding: 6px 12px;
+  font-size: 13px;
+  background: #fff;
+  border: 1px solid var(--clay-line, #e6e3df);
+  border-radius: 4px;
+  cursor: pointer;
+}

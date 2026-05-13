@@ -84,6 +84,87 @@ type PodInput struct {
 	TeamID    uuid.UUID // uuid.Nil means "resolve actor's own team"
 }
 
+// ---- slice D — kudos types ----
+
+// KudosPost is the per-row wire shape for a kudos thread row.
+// Tombstoned rows: Body is empty, RedactedAt + RedactedBy +
+// RedactedReason are populated. Author / mention display
+// names are joined-in at read time from people.display_name
+// (NOT person_profiles.display_name — kudos render the
+// auth-identity name, which is stable across profile edits
+// and survives a contractor leaving the team).
+type KudosPost struct {
+	ID                   uuid.UUID
+	TeamID               uuid.UUID
+	AuthorID             uuid.UUID
+	AuthorDisplayName    string
+	AuthorPhotoURL       string
+	Body                 string // empty on tombstones; the API/UI fills the "[removed by ...]" stub
+	MentionedPersonID    uuid.UUID // uuid.Nil when no mention
+	MentionedDisplayName string    // empty when no mention
+	CreatedAt            time.Time
+	EditedAt             *time.Time // A2: always nil in v1
+	RedactedAt           *time.Time
+	RedactedBy           uuid.UUID
+	RedactedReason       string
+
+	// Capabilities the actor has against this specific post.
+	// The UI uses these to decide whether to surface the
+	// "Remove" affordance; the server is the source of truth.
+	CanTombstone bool
+}
+
+// CreateKudosInput is the POST payload.
+type CreateKudosInput struct {
+	ActorID           uuid.UUID
+	RequestID         uuid.UUID
+	TeamID            uuid.UUID
+	Body              string
+	MentionedPersonID uuid.UUID // uuid.Nil when no mention
+}
+
+// TombstoneKudosInput is the DELETE payload.
+//
+// Reason is optional from the API caller; the service applies
+// a default when blank:
+//   - actor is the post author → "author_deleted"
+//   - actor is the team lead   → "lead_moderated"
+//
+// The reason string is stored verbatim if supplied; the
+// defaults are the §6.5 design contract.
+type TombstoneKudosInput struct {
+	ActorID   uuid.UUID
+	RequestID uuid.UUID
+	TeamID    uuid.UUID
+	PostID    uuid.UUID
+	Reason    string // optional
+}
+
+// PagedKudos is the paginated GET response. v1 supports
+// cursor pagination by created_at; the cursor is opaque to
+// callers (a base64-encoded TIMESTAMPTZ + tiebreaker uuid).
+type PagedKudos struct {
+	Posts      []KudosPost
+	NextCursor string // empty when no more pages
+	HasMore    bool
+}
+
+// kudos defaults
+const (
+	kudosBodyMax = 1200
+)
+
+// ReasonAuthorDeleted is the default redacted_reason when the
+// post's author tombstones their own row. ReasonLeadModerated
+// is the default when the team lead tombstones any row in
+// their team. The DELETE handler stores the caller's reason
+// verbatim if supplied; the defaults take over only when the
+// caller leaves reason blank.
+const (
+	ReasonAuthorDeleted = "author_deleted"
+	ReasonLeadModerated = "lead_moderated"
+)
+
 // ---- sentinel errors ----
 
 var (
@@ -96,4 +177,13 @@ var (
 	// ErrInvalidInput is returned when the input shape fails
 	// service-layer validation BEFORE any DB round trip.
 	ErrInvalidInput = errors.New("team: invalid input")
+
+	// ErrForbidden is returned by tombstone when the actor is
+	// a member of the team but is neither the post's author
+	// nor the lead — the team is visible to them, but the
+	// moderation gate refuses. Returns 403 at the API layer,
+	// per §7's "Tombstone another's kudos in own team → deny
+	// 403" row. Cross-team attempts use ErrUniformNotFound
+	// (404) instead so we don't leak whether the post exists.
+	ErrForbidden = errors.New("team: forbidden")
 )

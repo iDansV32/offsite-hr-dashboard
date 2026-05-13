@@ -855,16 +855,71 @@ type teamPulseStub struct {
 }
 
 // teamKudosStub is the slice-C placeholder for the kudos
-// thread. Posts is always an empty slice (never nil) so the
-// client renderer has a stable iteration target.
+// thread shape on the GET /api/team response. In slice D the
+// status flips and posts populates inline. The dedicated
+// GET /api/teams/{teamId}/kudos endpoint returns the full
+// kudosThreadView shape (with pagination metadata).
 type teamKudosStub struct {
-	Status string                `json:"status"`
-	Posts  []teamKudosPostStub   `json:"posts"`
+	Status string          `json:"status"`
+	Posts  []kudosPostView `json:"posts"`
 }
 
-// teamKudosPostStub reserves the per-post shape. Empty in
-// slice C; slice D fills it in.
-type teamKudosPostStub struct{}
+// kudosPostView is one row of the kudos thread on the wire.
+// Tombstoned rows: `body` is omitted (the service zeroes it
+// before serialisation), `redactedAt` is set, `redactedReason`
+// carries the canonical reason ("author_deleted" /
+// "lead_moderated" / a verbatim caller-supplied reason). The
+// renderer paints "[removed by ...]" off `redactedReason`.
+//
+// `canTombstone` is the actor's capability against this
+// specific post — true for the author on their own row, true
+// for the lead on any row in their team, false otherwise.
+// Slice D's UI surfaces the "Remove" affordance off this
+// flag.
+//
+// `editedAt` is always null in v1 (A2) but kept on the wire
+// shape so a future amendment can flip it on without a wire
+// change.
+type kudosPostView struct {
+	ID                   string `json:"id"`
+	AuthorID             string `json:"authorId"`
+	AuthorDisplayName    string `json:"authorDisplayName"`
+	AuthorPhotoURL       string `json:"authorProfilePhotoUrl,omitempty"`
+	Body                 string `json:"body,omitempty"`
+	MentionedPersonID    string `json:"mentionedPersonId,omitempty"`
+	MentionedDisplayName string `json:"mentionedDisplayName,omitempty"`
+	CreatedAt            string `json:"createdAt"`
+	EditedAt             string `json:"editedAt,omitempty"`
+	RedactedAt           string `json:"redactedAt,omitempty"`
+	RedactedReason       string `json:"redactedReason,omitempty"`
+	CanTombstone         bool   `json:"canTombstone"`
+}
+
+// kudosThreadResponse is the GET /api/teams/{teamId}/kudos
+// wire shape. Newest first; `nextCursor` is opaque to the
+// client (a base64-encoded composite key); `hasMore` is the
+// honest "there is at least one more page" signal.
+type kudosThreadResponse struct {
+	Posts      []kudosPostView `json:"posts"`
+	HasMore    bool            `json:"hasMore"`
+	NextCursor string          `json:"nextCursor,omitempty"`
+}
+
+// createKudosRequest is the POST /api/teams/{teamId}/kudos
+// body. Body is required (1..1200 after trim); mentionedPersonId
+// is optional. No author field — the server always sets
+// author_id = actor.id and ignores any body-supplied value.
+type createKudosRequest struct {
+	Body              string `json:"body"`
+	MentionedPersonID string `json:"mentionedPersonId,omitempty"`
+}
+
+// tombstoneKudosRequest is the optional DELETE body. The
+// service computes a default reason from the actor's
+// relationship to the post when blank.
+type tombstoneKudosRequest struct {
+	Reason string `json:"reason,omitempty"`
+}
 
 // teamView is the full slice-C response.
 //

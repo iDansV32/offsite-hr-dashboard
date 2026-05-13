@@ -1205,13 +1205,52 @@
       </p>
     </section>
 
-    <!-- Kudos panel stub. Slice D lands the composer + thread. -->
-    <section class="team-view__kudos-stub" id="team-view-kudos-stub"
-             aria-label="Kudos (coming soon)">
-      <h2 class="team-view__section-heading">Kudos</h2>
-      <p class="team-view__panel-stub-copy" id="team-view-kudos-stub-copy">
-        Kudos thread coming next.
+    <!-- M4.1 slice D — Kudos thread (composer + thread + remove).
+         A2 binding: NO edit affordance. §0 constraint 6 binding:
+         every post carries an author_id (no impersonation). The
+         composer is shown to every team member (lead and
+         contractors); a future amendment could close it for
+         contractors but the v1 design keeps it open. -->
+    <section class="team-view__kudos" id="team-view-kudos"
+             aria-labelledby="team-view-kudos-heading">
+      <h2 class="team-view__section-heading" id="team-view-kudos-heading">Kudos</h2>
+
+      <div class="team-view__kudos-composer" id="team-view-kudos-composer">
+        <label class="team-view__kudos-body-label">
+          <span class="team-view__kudos-body-label-text">
+            Share a quick thank-you or update with your team
+          </span>
+          <textarea class="team-view__kudos-body"
+                    id="team-view-kudos-body"
+                    rows="3"
+                    maxlength="1200"
+                    placeholder="Say nice things. 1200 character limit."></textarea>
+        </label>
+        <div class="team-view__kudos-composer-row">
+          <label class="team-view__kudos-mention-label">
+            <span class="team-view__kudos-mention-label-text">Mention (optional)</span>
+            <select class="team-view__kudos-mention"
+                    id="team-view-kudos-mention">
+              <option value="">No mention</option>
+            </select>
+          </label>
+          <button type="button"
+                  class="team-view__kudos-post-btn"
+                  id="team-view-kudos-post-btn">Post</button>
+        </div>
+        <p class="team-view__kudos-error" id="team-view-kudos-error" hidden></p>
+      </div>
+
+      <ul class="team-view__kudos-thread" id="team-view-kudos-thread"></ul>
+
+      <p class="team-view__kudos-empty" id="team-view-kudos-empty" hidden>
+        No kudos yet. Use the box above to share a thank-you, a quick
+        win, or a note for your team.
       </p>
+
+      <button type="button"
+              class="team-view__kudos-load-more"
+              id="team-view-kudos-load-more" hidden>Load more</button>
     </section>
 
     <p class="clients-view__loading" id="team-view-loading" hidden>Loading…</p>
