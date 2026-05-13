@@ -49,18 +49,22 @@ func TestPersonnelSchema(t *testing.T) {
 			"meeting_call_review")
 	})
 
-	t.Run("purposes seeded through M3.4.1 Stage 4", func(t *testing.T) {
+	t.Run("purposes seeded through M4.3 commit B", func(t *testing.T) {
 		// M1 baseline + M2.1 (request_redaction) + M2.3 (source_view)
 		// + M3.1a (fireflies_ingest, meeting_view, meeting_intake_review)
 		// + M3.2a (pulse_send, pulse_view, pulse_view_content,
 		//          pulse_submit, pulse_intake_review)
-		// + M3.4.1 Stage 4 (call_review_generate, call_review_view).
+		// + M3.4.1 Stage 4 (call_review_generate, call_review_view)
+		// + M4.3 commit B (client_view, client_write, ledger_append).
 		want := []string{
 			"admin_break_glass",
 			"audit_review",
 			"call_review_generate",
 			"call_review_view",
+			"client_view",
+			"client_write",
 			"fireflies_ingest",
+			"ledger_append",
 			"manual_coaching_note",
 			"meeting_intake_review",
 			"meeting_view",
