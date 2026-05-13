@@ -45,21 +45,25 @@ func TestPersonnelSchema(t *testing.T) {
 		// lead-prep artifact. 'client_event' added in 028 for the
 		// M4.3 commit E contractor commercial-read audit pair.
 		// 'person_profile' added in 029 for the M4.2 slice B
-		// lead-side bio-read audit pair.
+		// lead-side bio-read audit pair. 'team' and
+		// 'team_kudos_post' added in 031 for the M4.1 slice B
+		// team-page reads and kudos writes.
 		assertEnumValues(ctx, t, h.Migration, "record_type",
 			"coaching_note", "audit_event", "pulse_response",
 			"draft_artifact", "compiled_packet", "source", "meeting",
-			"meeting_call_review", "client_event", "person_profile")
+			"meeting_call_review", "client_event", "person_profile",
+			"team", "team_kudos_post")
 	})
 
-	t.Run("purposes seeded through M4.2 slice B", func(t *testing.T) {
+	t.Run("purposes seeded through M4.1 slice B", func(t *testing.T) {
 		// M1 baseline + M2.1 (request_redaction) + M2.3 (source_view)
 		// + M3.1a (fireflies_ingest, meeting_view, meeting_intake_review)
 		// + M3.2a (pulse_send, pulse_view, pulse_view_content,
 		//          pulse_submit, pulse_intake_review)
 		// + M3.4.1 Stage 4 (call_review_generate, call_review_view)
 		// + M4.3 commit B (client_view, client_write, ledger_append)
-		// + M4.2 slice B (bio_view, bio_write).
+		// + M4.2 slice B (bio_view, bio_write)
+		// + M4.1 slice B (team_view, team_kudos_write).
 		want := []string{
 			"admin_break_glass",
 			"audit_review",
@@ -83,6 +87,8 @@ func TestPersonnelSchema(t *testing.T) {
 			"request_redaction",
 			"source_view",
 			"subject_export",
+			"team_kudos_write",
+			"team_view",
 			"timeline_view",
 		}
 		var got []string
