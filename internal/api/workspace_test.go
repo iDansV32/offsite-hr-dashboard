@@ -972,3 +972,51 @@ func TestMeetingDetailPage_LeadPrepProgressTimer(t *testing.T) {
 		}
 	}
 }
+
+// TestMeetingDetailPage_LeadPrepEvidenceVerify (M3.4.2 tripwire):
+// asserts the "Verify in transcript" per-evidence affordance is
+// wired in the served JS — the verify-button class on each
+// rendered evidence row, the data-start-time-sec attribute on
+// transcript sentences, the auto-load path that triggers the
+// transcript Load button if it hasn't been clicked, the scroll-
+// to + highlight flow, and the highlight-class lifetime.
+//
+// Why this matters: the server-side anchor verifier
+// (VerifyLeadPrepEvidenceAnchors) is the load-bearing guard
+// against hallucinated quotes. The UI verify button is the
+// trust-restoring affordance that lets a lead spot-check the
+// surfaced quotes. A regression that drops the button silently
+// reduces the trust signal even if the server-side guard still
+// fires.
+func TestMeetingDetailPage_LeadPrepEvidenceVerify(t *testing.T) {
+	js := fetchEmbed(t, "/app.js")
+
+	for _, m := range []string{
+		// The verify button's class + label + the per-evidence
+		// click handler.
+		`'meeting-detail__lead-prep-evidence-verify'`,
+		`'Verify in transcript'`,
+		`function verifyEvidenceInTranscript(`,
+		// data-start-time-sec attribute is set on both the
+		// rendered transcript sentence AND the verify button.
+		// The button reads it via setAttribute; the transcript
+		// sentence carries the same attribute so the verifier
+		// can find it by attribute lookup.
+		`'data-start-time-sec'`,
+		// Auto-load path: if the transcript list is empty,
+		// click the existing Load button.
+		`document.getElementById('meeting-detail-transcript-load')`,
+		// Window constant matches the server-side ±5s tolerance.
+		`const LEAD_PREP_VERIFY_WINDOW_SECONDS = 5.0`,
+		// Highlight class + lifetime.
+		`'meeting-detail__transcript-sentence--verified'`,
+		`const LEAD_PREP_VERIFY_HIGHLIGHT_MS = 3000`,
+		// scrollIntoView with smooth + center — the
+		// affordance the lead actually sees as motion.
+		`scrollIntoView({behavior: 'smooth', block: 'center'})`,
+	} {
+		if !strings.Contains(js, m) {
+			t.Errorf("M3.4.2: /app.js missing required verify-button marker %q", m)
+		}
+	}
+}

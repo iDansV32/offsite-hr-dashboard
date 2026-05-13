@@ -2304,6 +2304,10 @@ function renderTranscriptSentences(sentences, contractorId) {
     const wrap = document.createElement('div');
     wrap.className = 'meeting-detail__transcript-sentence';
     wrap.setAttribute('role', 'listitem');
+    // M3.4.2: data-start-time-sec lets the lead-prep "Verify in
+    // transcript" button locate this sentence by its timestamp.
+    // Float string preserves the exact value the API returned.
+    wrap.setAttribute('data-start-time-sec', String(s.startTimeSec));
     const meta = document.createElement('span');
     meta.className = 'meeting-detail__transcript-sentence-meta';
     meta.textContent = formatTranscriptTimestamp(s.startTimeSec) +
@@ -2746,6 +2750,27 @@ function renderLeadPrepPanel(review, contractorId) {
         quote.textContent = '"' + (ev.quote || '') + '"';
         li.appendChild(ts);
         li.appendChild(quote);
+        // M3.4.2: per-evidence "Verify in transcript" button.
+        // Click handler scrolls the matching sentence into view
+        // (auto-loading the transcript panel first if needed) and
+        // applies a temporary highlight. Lets the lead spot-check
+        // every surfaced quote against the source transcript.
+        // The server-side anchor verifier already rejected any
+        // hallucinated quote BEFORE persistence, so every button
+        // here should resolve to a real sentence — but the UX
+        // is the defensive backstop that lets the lead trust the
+        // panel even if the verifier ever regresses.
+        const verifyBtn = document.createElement('button');
+        verifyBtn.type = 'button';
+        verifyBtn.className = 'meeting-detail__lead-prep-evidence-verify';
+        verifyBtn.textContent = 'Verify in transcript';
+        verifyBtn.setAttribute('data-start-time-sec', String(ev.startTimeSec || 0));
+        verifyBtn.setAttribute('aria-label',
+          'Open the transcript panel and scroll to the sentence at ' +
+          formatTranscriptTimestamp(ev.startTimeSec) + ' to verify this evidence quote');
+        verifyBtn.onclick = () => verifyEvidenceInTranscript(
+          ev.startTimeSec || 0, contractorId, review.meetingId);
+        li.appendChild(verifyBtn);
         evList.appendChild(li);
       }
       card.appendChild(evList);
@@ -2793,6 +2818,122 @@ function renderLeadPrepPanel(review, contractorId) {
   }
   listEl.hidden = false;
   if (nudgeEl) nudgeEl.hidden = false;
+}
+
+// M3.4.2: client-side companion to the server-side
+// VerifyLeadPrepEvidenceAnchors. Same ±5s tolerance, used by the
+// "Verify in transcript" button to locate a rendered transcript
+// sentence whose data-start-time-sec is nearest the evidence
+// timestamp.
+const LEAD_PREP_VERIFY_WINDOW_SECONDS = 5.0;
+
+// LEAD_PREP_VERIFY_HIGHLIGHT_MS controls how long the matched
+// transcript sentence stays visually highlighted after a Verify
+// click. Long enough to read; short enough that clicking another
+// evidence doesn't pile up overlapping highlights.
+const LEAD_PREP_VERIFY_HIGHLIGHT_MS = 3000;
+
+// verifyEvidenceInTranscript scrolls the transcript panel to the
+// sentence at (or nearest within ±5s of) the supplied startTimeSec
+// and applies a temporary highlight class. If the transcript
+// panel hasn't been loaded yet, fires the same loadBtn.click()
+// path as the manual "Load transcript" affordance — one
+// audit.transcript_fetches row lands, identical to what the lead
+// would have triggered themselves. After the fetch resolves, the
+// transcript list re-renders and we then scroll/highlight.
+//
+// Auto-load contract (M3.4.2 §2 Layer B1): the lead should not
+// have to click "Load transcript" before clicking "Verify in
+// transcript." Verification is the lead's primary affordance for
+// trusting the panel; making them click two buttons would dampen
+// adoption of the verification habit.
+async function verifyEvidenceInTranscript(startTimeSec, contractorId, meetingId) {
+  const transcriptSection = document.getElementById('meeting-detail-transcript-section');
+  const transcriptList = document.getElementById('meeting-detail-transcript-list');
+  if (!transcriptSection || !transcriptList) return;
+
+  // If the transcript list is empty (never loaded for this
+  // meeting), trigger the existing Load button and wait for the
+  // list to populate. The Load button's onclick handler awaits
+  // the fetch + calls renderTranscriptSentences; we wait on a
+  // MutationObserver so we don't peek into its internals.
+  const isLoaded = transcriptList.children.length > 0 && !transcriptList.hidden;
+  if (!isLoaded) {
+    const loadBtn = document.getElementById('meeting-detail-transcript-load');
+    if (loadBtn && !loadBtn.hidden) {
+      // Trigger the same path the lead would have. The handler
+      // is async; await its completion by observing the list.
+      const ready = new Promise((resolve) => {
+        const obs = new MutationObserver(() => {
+          if (transcriptList.children.length > 0) {
+            obs.disconnect();
+            resolve();
+          }
+        });
+        obs.observe(transcriptList, {childList: true});
+        // Safety timeout — if the fetch errors out, the
+        // transcript panel's error paragraph will surface
+        // separately and we just give up on this click.
+        setTimeout(() => { obs.disconnect(); resolve(); }, 30000);
+      });
+      loadBtn.click();
+      await ready;
+    } else {
+      // Load button hidden but list empty — either auto-load
+      // succeeded with zero sentences (no transcript available)
+      // or we're in a misconfigured state. No verifiable target;
+      // bail without erroring.
+      console.warn('verifyEvidence: transcript list empty and Load button not available');
+      return;
+    }
+  }
+
+  // Find the rendered sentence whose data-start-time-sec is
+  // nearest the evidence's startTimeSec, within the ±5s window.
+  // Walk the list once; the small number of sentences (typically
+  // 50-2000) makes a linear scan trivially fast.
+  let best = null;
+  let bestDelta = Number.POSITIVE_INFINITY;
+  for (const node of transcriptList.children) {
+    const attr = node.getAttribute && node.getAttribute('data-start-time-sec');
+    if (attr == null) continue;
+    const t = parseFloat(attr);
+    if (!isFinite(t)) continue;
+    const delta = Math.abs(t - startTimeSec);
+    if (delta > LEAD_PREP_VERIFY_WINDOW_SECONDS) continue;
+    if (delta < bestDelta) {
+      best = node;
+      bestDelta = delta;
+    }
+  }
+  if (!best) {
+    // Structurally shouldn't happen: the server-side verifier
+    // already rejected any evidence whose timestamp didn't
+    // anchor. This branch exists for defence-in-depth.
+    console.warn('verifyEvidence: no transcript sentence found within ±' +
+      LEAD_PREP_VERIFY_WINDOW_SECONDS + 's of', startTimeSec);
+    return;
+  }
+  // Make sure the transcript section is visible (no-op if
+  // already), then scroll the matched sentence into the middle
+  // of the viewport and apply the highlight class.
+  transcriptSection.hidden = false;
+  best.scrollIntoView({behavior: 'smooth', block: 'center'});
+  // Clear any pending fade timers on other sentences so we
+  // don't end up with multiple stale highlights.
+  for (const node of transcriptList.querySelectorAll(
+    '.meeting-detail__transcript-sentence--verified')) {
+    node.classList.remove('meeting-detail__transcript-sentence--verified');
+  }
+  best.classList.add('meeting-detail__transcript-sentence--verified');
+  setTimeout(() => {
+    best.classList.remove('meeting-detail__transcript-sentence--verified');
+  }, LEAD_PREP_VERIFY_HIGHLIGHT_MS);
+  // contractorId + meetingId are accepted for future-proofing
+  // (e.g. a B2 audited deep-link variant might need them) but
+  // unused in v1; reference them so a linter doesn't flag the
+  // parameters as dead.
+  void contractorId; void meetingId;
 }
 
 // expiresInDaysText returns "expires in N days" / "expires today"

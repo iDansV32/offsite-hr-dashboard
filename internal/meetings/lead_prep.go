@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -369,6 +370,18 @@ func GenerateLeadPrep(
 	// Phase 4: validate the model's response strictly.
 	review, err := ParseAndValidateLeadPrep(llmResp.Content)
 	if err != nil {
+		_ = writeGenerateAuditRow(ctx, pool, in, res.Detail.SubjectPersonID,
+			uuid.Nil, "create_failed")
+		return nil, fmt.Errorf("%w: %w", ErrLeadPrepGenerationFailed, err)
+	}
+
+	// Phase 4.5 (M3.4.2): anchor-verify every evidence quote against
+	// the transcript we just fetched. Catches hallucinated quotes
+	// AND quotes pinned to the wrong time. Fail-loud: any miss
+	// rejects the whole response (no per-item silent drop — by
+	// design, so operator observability into model drift stays
+	// honest). The lead sees the standard 422 retry shape.
+	if err := VerifyLeadPrepEvidenceAnchors(review, transcript.Sentences); err != nil {
 		_ = writeGenerateAuditRow(ctx, pool, in, res.Detail.SubjectPersonID,
 			uuid.Nil, "create_failed")
 		return nil, fmt.Errorf("%w: %w", ErrLeadPrepGenerationFailed, err)
@@ -740,6 +753,174 @@ func stripJSONCodeFence(s string) string {
 		return s
 	}
 	return strings.TrimSpace(rest[:end])
+}
+
+// ---- Evidence-anchor verifier (M3.4.2) ----
+
+// LeadPrepEvidenceWindowSeconds is the ±tolerance applied to
+// evidence.startTimeSec when locating the candidate transcript
+// sentence. ±5s tolerates sub-second rounding drift between the
+// model's quoted offset and the transcript's sentence boundary,
+// AND the model anchoring to a sentence one or two earlier/later
+// in a tight back-and-forth exchange. Wider would invite genuine
+// misanchors slipping through; tighter would reject legitimate
+// drift. M3.4.2 §2 Layer A binding.
+const LeadPrepEvidenceWindowSeconds = 5.0
+
+// VerifyLeadPrepEvidenceAnchors walks every evidence entry in
+// every category and verifies the quote anchors to a real
+// transcript sentence within the time tolerance. Anchor rule
+// (M3.4.2 §2):
+//
+//   for each evidence E:
+//       candidates = sentences where |s.startTimeSec - E.startTimeSec|
+//                    <= LeadPrepEvidenceWindowSeconds
+//       if any candidate s satisfies normalize(E.quote) is
+//         substring of normalize(s.text): accept
+//       else: reject whole response
+//
+// Fail-loud (M3.4.2 §2 binding): a single unanchored evidence
+// rejects the entire response with ErrLeadPrepValidationFailed.
+// No per-item silent drop — operator observability into model
+// drift stays honest. The lead sees the standard 422 retry
+// shape (same as banned-vocab rejection).
+//
+// Normalization (normalizeForAnchor below):
+//   * ASCII lowercase
+//   * strip Unicode P* punctuation (periods, commas, quotes,
+//     em-dashes, ellipses, etc.)
+//   * collapse runs of whitespace (incl. newlines) to one
+//     space; trim ends.
+//
+// Why substring-of-sentence (not equality):
+//   * the model may truncate a long sentence into a shorter
+//     quote OR pick a clause out of verbose ASR
+//   * exact equality would reject most real evidence
+//
+// Empty sentences slice: returns nil. An empty transcript means
+// there's nothing to anchor against — but the earlier
+// `len(transcript.Sentences) == 0` check in GenerateLeadPrep
+// already bails the whole generation in that case. This is a
+// belt-and-braces guard against a future caller path that
+// skips that check.
+func VerifyLeadPrepEvidenceAnchors(review *LeadPrepReview, sentences []FirefliesSentence) error {
+	if review == nil {
+		return fmt.Errorf("%w: nil review passed to verifier", ErrLeadPrepValidationFailed)
+	}
+	if len(sentences) == 0 {
+		// No-op: GenerateLeadPrep already rejects empty
+		// transcripts before this point. Returning nil keeps
+		// the verifier composable in non-LLM call sites
+		// (e.g. future re-verify-from-cache paths).
+		return nil
+	}
+	// Pre-normalize every transcript sentence once. The verifier
+	// then walks evidence entries and checks each one against
+	// the cached normalized form within the time window. O(N*M)
+	// where N = evidence count (small, capped by validator
+	// rules) and M = sentence count (typically 50-2000).
+	type normSentence struct {
+		startTimeSec float64
+		normText     string
+	}
+	norm := make([]normSentence, 0, len(sentences))
+	for _, s := range sentences {
+		norm = append(norm, normSentence{
+			startTimeSec: s.StartTimeSec,
+			normText:     normalizeForAnchor(s.Text),
+		})
+	}
+
+	categories := []struct {
+		name  string
+		items []LeadPrepItem
+	}{
+		{"client_signals", review.ClientSignals},
+		{"wins_to_reinforce", review.WinsToReinforce},
+		{"follow_up_questions", review.FollowUpQuestions},
+		{"possible_friction", review.PossibleFriction},
+		{"unanswered_items", review.UnansweredItems},
+		{"next_1_1_prompts", review.Next11Prompts},
+	}
+
+	for _, cat := range categories {
+		for itemIdx, item := range cat.items {
+			for evIdx, ev := range item.Evidence {
+				normQuote := normalizeForAnchor(ev.Quote)
+				if normQuote == "" {
+					// Empty after normalization (was pure
+					// punctuation or whitespace). Per-item
+					// validator already rejected empty raw
+					// quotes; this catches the
+					// pathological "..." case.
+					return fmt.Errorf("%w: quote anchor %s[%d].evidence[%d] empty after normalization",
+						ErrLeadPrepValidationFailed, cat.name, itemIdx, evIdx)
+				}
+				anchored := false
+				for _, ns := range norm {
+					if absFloat(ns.startTimeSec-ev.StartTimeSec) > LeadPrepEvidenceWindowSeconds {
+						continue
+					}
+					if strings.Contains(ns.normText, normQuote) {
+						anchored = true
+						break
+					}
+				}
+				if !anchored {
+					return fmt.Errorf("%w: quote anchor %s[%d].evidence[%d] (startTime=%.2f, quote=%q) does not match any transcript sentence within ±%.0fs",
+						ErrLeadPrepValidationFailed,
+						cat.name, itemIdx, evIdx,
+						ev.StartTimeSec, ev.Quote,
+						LeadPrepEvidenceWindowSeconds)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// normalizeForAnchor applies the M3.4.2 normalization rule:
+// lowercase, strip Unicode punctuation, collapse whitespace.
+// Exported lowercased so tests can pin individual arms.
+func normalizeForAnchor(s string) string {
+	// Lowercase first so ToLower's Unicode-aware mappings see
+	// the punctuation as-is (otherwise stripping smart-quotes
+	// before lowercasing is fine, but consistent ordering
+	// makes the rule trivially reasoned about).
+	s = strings.ToLower(s)
+	var b strings.Builder
+	b.Grow(len(s))
+	prevSpace := true // true so leading whitespace is trimmed
+	for _, r := range s {
+		switch {
+		case unicode.IsPunct(r):
+			// Skip: stripped entirely. Substring match below
+			// doesn't need word boundaries because we're
+			// matching against the sentence's normalized text
+			// which got the same treatment.
+			continue
+		case unicode.IsSpace(r):
+			if !prevSpace {
+				b.WriteByte(' ')
+				prevSpace = true
+			}
+		default:
+			b.WriteRune(r)
+			prevSpace = false
+		}
+	}
+	out := b.String()
+	if len(out) > 0 && out[len(out)-1] == ' ' {
+		out = out[:len(out)-1]
+	}
+	return out
+}
+
+func absFloat(f float64) float64 {
+	if f < 0 {
+		return -f
+	}
+	return f
 }
 
 // ---- ReadLatestLeadPrep ----

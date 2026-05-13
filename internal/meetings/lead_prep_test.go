@@ -36,6 +36,23 @@ func validReviewJSON() string {
 	}`
 }
 
+// validReviewTranscript returns the canned transcript whose
+// sentences anchor every evidence quote in validReviewJSON. M3.4.2
+// added server-side anchor verification (quotes must appear in a
+// real transcript sentence within ±5s); service-layer tests that
+// drive a real GenerateLeadPrep call must seed a transcript that
+// satisfies the verifier or the row never persists.
+//
+// Validator-only tests (which call ParseAndValidateLeadPrep
+// directly) don't need this — the verifier is a separate function
+// called by the service.
+func validReviewTranscript() []meetings.FirefliesSentence {
+	return []meetings.FirefliesSentence{
+		{Index: 0, Text: "We need a sharper number.", SpeakerName: "Client", StartTimeSec: 12.5},
+		{Index: 1, Text: "Let's first think about what you're optimising for.", SpeakerName: "Contractor", StartTimeSec: 14.2},
+	}
+}
+
 func TestParseAndValidateLeadPrep_HappyPath(t *testing.T) {
 	review, err := meetings.ParseAndValidateLeadPrep(validReviewJSON())
 	if err != nil {
@@ -349,6 +366,217 @@ func TestLeadPrepLockedLabels_IsExactlySix(t *testing.T) {
 	}
 }
 
+// ---- M3.4.2 evidence-anchor verifier tests ----
+//
+// The verifier is a separate pure function (no DB, no LLM) that
+// runs AFTER ParseAndValidateLeadPrep accepts the structural
+// shape and BEFORE the persist step. Tests here drive it
+// directly so the rejection arms can be pinned without spinning
+// the full Generate pipeline.
+
+// makeReview is a small helper that builds a LeadPrepReview
+// with one item in client_signals carrying the supplied
+// quote+startTime. Other categories empty so the verifier walks
+// exactly the one evidence entry we care about.
+func makeReview(quote string, startTime float64) *meetings.LeadPrepReview {
+	return &meetings.LeadPrepReview{
+		ClientSignals: []meetings.LeadPrepItem{
+			{
+				Claim: "test claim",
+				Evidence: []meetings.EvidenceClaim{
+					{StartTimeSec: startTime, Quote: quote},
+				},
+			},
+		},
+	}
+}
+
+// TestVerifyLeadPrepEvidenceAnchors_HappyPath: quote that is a
+// verbatim substring of a real transcript sentence at the right
+// timestamp → accepted.
+func TestVerifyLeadPrepEvidenceAnchors_HappyPath(t *testing.T) {
+	review := makeReview("We need a sharper number.", 12.5)
+	sentences := []meetings.FirefliesSentence{
+		{Index: 0, Text: "We need a sharper number.", StartTimeSec: 12.5},
+	}
+	if err := meetings.VerifyLeadPrepEvidenceAnchors(review, sentences); err != nil {
+		t.Errorf("happy path should accept, got %v", err)
+	}
+}
+
+// TestVerifyLeadPrepEvidenceAnchors_SubstringMatch: the model
+// may quote a clause out of a longer sentence. Substring match
+// (not equality) handles that.
+func TestVerifyLeadPrepEvidenceAnchors_SubstringMatch(t *testing.T) {
+	review := makeReview("sharper number", 10.0)
+	sentences := []meetings.FirefliesSentence{
+		{Index: 0, Text: "Yeah I think we need a sharper number on this one.", StartTimeSec: 10.0},
+	}
+	if err := meetings.VerifyLeadPrepEvidenceAnchors(review, sentences); err != nil {
+		t.Errorf("substring match should accept, got %v", err)
+	}
+}
+
+// TestVerifyLeadPrepEvidenceAnchors_NormalizationArms: each
+// independent normalization rule (case / punctuation /
+// whitespace) gets exercised in isolation so a regression to
+// one of them doesn't hide behind the other two.
+func TestVerifyLeadPrepEvidenceAnchors_NormalizationArms(t *testing.T) {
+	cases := []struct {
+		name         string
+		quote        string
+		sentenceText string
+	}{
+		// Case-insensitive: quote upper, sentence lower.
+		{"case_quote_upper_sentence_lower", "WE NEED A SHARPER NUMBER", "we need a sharper number"},
+		// Case-insensitive inverse: quote lower, sentence upper.
+		{"case_quote_lower_sentence_upper", "we need a sharper number", "WE NEED A SHARPER NUMBER"},
+		// Punctuation: quote has period, sentence has em-dash + comma.
+		{"punctuation_drift", "We need a sharper number.", "We need — a sharper, number."},
+		// Whitespace: quote has multiple spaces, sentence has newline.
+		{"whitespace_collapse", "We  need   a  sharper number", "We need a\nsharper number"},
+		// Quote-style smart quotes vs straight quotes (Unicode P*).
+		{"smart_quotes", "He said \"go\" first.", "He said “go” first."},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			review := makeReview(c.quote, 5.0)
+			sentences := []meetings.FirefliesSentence{
+				{Index: 0, Text: c.sentenceText, StartTimeSec: 5.0},
+			}
+			if err := meetings.VerifyLeadPrepEvidenceAnchors(review, sentences); err != nil {
+				t.Errorf("normalization arm %q should accept, got %v", c.name, err)
+			}
+		})
+	}
+}
+
+// TestVerifyLeadPrepEvidenceAnchors_WindowBoundary: the ±5s
+// tolerance has a hard edge — exactly 5s outside the boundary
+// passes; just past it fails. Pin both arms so a future change
+// to the constant or the comparison operator is caught.
+func TestVerifyLeadPrepEvidenceAnchors_WindowBoundary(t *testing.T) {
+	sentences := []meetings.FirefliesSentence{
+		{Index: 0, Text: "The quoted sentence.", StartTimeSec: 100.0},
+	}
+	// At the exact boundary (5s offset): accepted.
+	if err := meetings.VerifyLeadPrepEvidenceAnchors(
+		makeReview("The quoted sentence.", 105.0), sentences); err != nil {
+		t.Errorf("at +5.0s boundary should accept, got %v", err)
+	}
+	if err := meetings.VerifyLeadPrepEvidenceAnchors(
+		makeReview("The quoted sentence.", 95.0), sentences); err != nil {
+		t.Errorf("at -5.0s boundary should accept, got %v", err)
+	}
+	// One epsilon past the boundary: rejected.
+	if err := meetings.VerifyLeadPrepEvidenceAnchors(
+		makeReview("The quoted sentence.", 105.01), sentences); !errors.Is(err, meetings.ErrLeadPrepValidationFailed) {
+		t.Errorf("at +5.01s should reject, got %v", err)
+	}
+	if err := meetings.VerifyLeadPrepEvidenceAnchors(
+		makeReview("The quoted sentence.", 94.99), sentences); !errors.Is(err, meetings.ErrLeadPrepValidationFailed) {
+		t.Errorf("at -5.01s should reject, got %v", err)
+	}
+}
+
+// TestVerifyLeadPrepEvidenceAnchors_PureHallucination: a quote
+// the transcript does not contain at all. This is the load-
+// bearing rejection — without this, the model could invent a
+// plausible-sounding quote and the validator would persist it.
+func TestVerifyLeadPrepEvidenceAnchors_PureHallucination(t *testing.T) {
+	review := makeReview("Madison promised to deliver by Friday.", 10.0)
+	sentences := []meetings.FirefliesSentence{
+		{Index: 0, Text: "We are still working through the proposal.", StartTimeSec: 10.0},
+		{Index: 1, Text: "I will get back to you next week.", StartTimeSec: 12.0},
+	}
+	err := meetings.VerifyLeadPrepEvidenceAnchors(review, sentences)
+	if !errors.Is(err, meetings.ErrLeadPrepValidationFailed) {
+		t.Errorf("pure hallucination should reject, got %v", err)
+	}
+}
+
+// TestVerifyLeadPrepEvidenceAnchors_MisanchoredQuote: the quote
+// IS a real transcript sentence but at the wrong time (outside
+// ±5s window). This catches the model anchoring real text to
+// the wrong moment in the meeting.
+func TestVerifyLeadPrepEvidenceAnchors_MisanchoredQuote(t *testing.T) {
+	review := makeReview("We are still working through the proposal.", 100.0)
+	sentences := []meetings.FirefliesSentence{
+		{Index: 0, Text: "We are still working through the proposal.", StartTimeSec: 10.0},
+	}
+	err := meetings.VerifyLeadPrepEvidenceAnchors(review, sentences)
+	if !errors.Is(err, meetings.ErrLeadPrepValidationFailed) {
+		t.Errorf("misanchored quote should reject, got %v", err)
+	}
+}
+
+// TestVerifyLeadPrepEvidenceAnchors_FailLoudWholeResponse: a
+// single hallucinated evidence rejects the WHOLE response, not
+// just the offending item. M3.4.2 §2 binding: no per-item silent
+// drop — operator observability into model drift stays honest.
+func TestVerifyLeadPrepEvidenceAnchors_FailLoudWholeResponse(t *testing.T) {
+	review := &meetings.LeadPrepReview{
+		// Item 1: anchored.
+		ClientSignals: []meetings.LeadPrepItem{
+			{
+				Claim: "good item",
+				Evidence: []meetings.EvidenceClaim{
+					{StartTimeSec: 10.0, Quote: "real sentence"},
+				},
+			},
+		},
+		// Item 2: hallucinated quote.
+		WinsToReinforce: []meetings.LeadPrepItem{
+			{
+				Claim: "fabricated item",
+				Evidence: []meetings.EvidenceClaim{
+					{StartTimeSec: 10.0, Quote: "fabricated sentence"},
+				},
+			},
+		},
+	}
+	sentences := []meetings.FirefliesSentence{
+		{Index: 0, Text: "real sentence", StartTimeSec: 10.0},
+	}
+	err := meetings.VerifyLeadPrepEvidenceAnchors(review, sentences)
+	if !errors.Is(err, meetings.ErrLeadPrepValidationFailed) {
+		t.Errorf("mixed valid+hallucinated should reject whole response, got %v", err)
+	}
+	// The error message should name the failing category so the
+	// operator can correlate audit + model drift.
+	if !strings.Contains(err.Error(), "wins_to_reinforce") {
+		t.Errorf("error should name the failing category; got %v", err)
+	}
+}
+
+// TestVerifyLeadPrepEvidenceAnchors_EmptyTranscriptIsNoop: the
+// verifier is composable — empty transcripts return nil rather
+// than rejecting. GenerateLeadPrep's earlier guard already bails
+// in this case; the no-op keeps the function usable in non-LLM
+// call paths.
+func TestVerifyLeadPrepEvidenceAnchors_EmptyTranscriptIsNoop(t *testing.T) {
+	review := makeReview("anything", 1.0)
+	if err := meetings.VerifyLeadPrepEvidenceAnchors(review, nil); err != nil {
+		t.Errorf("empty transcript should no-op, got %v", err)
+	}
+}
+
+// TestVerifyLeadPrepEvidenceAnchors_PunctuationOnlyQuote: a quote
+// that normalizes to empty string (was pure punctuation) is
+// rejected. The per-item validator already rejects empty raw
+// quotes; this catches the pathological "..." case that survives
+// the structural check but anchors to nothing meaningful.
+func TestVerifyLeadPrepEvidenceAnchors_PunctuationOnlyQuote(t *testing.T) {
+	review := makeReview("...", 1.0)
+	sentences := []meetings.FirefliesSentence{
+		{Index: 0, Text: "Hello world.", StartTimeSec: 1.0},
+	}
+	err := meetings.VerifyLeadPrepEvidenceAnchors(review, sentences)
+	if !errors.Is(err, meetings.ErrLeadPrepValidationFailed) {
+		t.Errorf("punctuation-only quote should reject, got %v", err)
+	}
+}
+
 // ---- GenerateLeadPrep tests (DB + fake LLM client) ----
 
 // makeFakeLLMSuccess builds a FakeClient that returns a valid
@@ -532,6 +760,85 @@ func TestGenerateLeadPrep_RejectsBannedVocabResponse(t *testing.T) {
 	}
 }
 
+// TestGenerateLeadPrep_RejectsHallucinatedQuote (M3.4.2): full
+// pipeline test — LLM returns a structurally valid response with
+// quotes that DON'T appear in the transcript. The anchor verifier
+// kicks in after ParseAndValidateLeadPrep accepts the shape and
+// rejects the whole response. No row persists; one `create_failed`
+// audit row lands. Mirror of the banned-vocab test for the new
+// rejection class.
+func TestGenerateLeadPrep_RejectsHallucinatedQuote(t *testing.T) {
+	h, ctx, s := setupSweepFixture(t)
+
+	title := "Lead-prep hallucination " + uuid.New().String()[:8]
+	txs := buildTranscripts(s, []string{title})
+	if _, err := meetings.Sync(ctx, h.App, fakeClientFor(txs), meetings.SyncOptions{Logger: silentLogger()}); err != nil {
+		t.Fatalf("seed sync: %v", err)
+	}
+	var meetingID uuid.UUID
+	var firefliesID string
+	if err := h.Migration.QueryRow(ctx,
+		`SELECT id, fireflies_meeting_id FROM meeting_records WHERE title = $1`, title,
+	).Scan(&meetingID, &firefliesID); err != nil {
+		t.Fatalf("load meeting id: %v", err)
+	}
+
+	// Transcript: short, doesn't contain "I will email you the
+	// pricing tomorrow" anywhere.
+	ffClient := &meetings.FakeClient{
+		Sentences: map[string][]meetings.FirefliesSentence{
+			firefliesID: {
+				{Index: 0, Text: "We discussed the timeline briefly.", StartTimeSec: 10.0},
+				{Index: 1, Text: "I will get back to you next week.", StartTimeSec: 12.0},
+			},
+		},
+	}
+	// LLM returns a response whose quote is fabricated relative
+	// to the transcript above.
+	llmClient := &llm.FakeClient{
+		Response: llm.ChatResponse{
+			Content: `{
+				"client_signals": [{"claim": "Plausible-sounding claim.", "evidence": [{"startTime": 10.0, "quote": "I will email you the pricing tomorrow."}]}],
+				"wins_to_reinforce": [], "follow_up_questions": [],
+				"possible_friction": [], "unanswered_items": [], "next_1_1_prompts": []
+			}`,
+			Model: "kimi-k2.5",
+		},
+	}
+
+	reqID := uuid.New()
+	_, err := meetings.GenerateLeadPrep(ctx, h.App, meetings.GenerateLeadPrepInput{
+		ActorID: s.leadID, MeetingID: meetingID, RequestID: reqID,
+		EncryptionKey: "k", Provider: "moonshot", ModelID: "kimi-k2.5",
+		LLMClient: llmClient, FirefliesClient: ffClient,
+	})
+	if !errors.Is(err, meetings.ErrLeadPrepGenerationFailed) {
+		t.Fatalf("expected ErrLeadPrepGenerationFailed, got %v", err)
+	}
+
+	// No persisted row.
+	var count int
+	if err := h.Migration.QueryRow(ctx,
+		`SELECT COUNT(*) FROM meeting_call_reviews WHERE meeting_record_id = $1`,
+		meetingID).Scan(&count); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if count != 0 {
+		t.Errorf("expected 0 persisted reviews after hallucination rejection, got %d", count)
+	}
+
+	// One create_failed audit row.
+	var auditOutcome string
+	if err := h.Migration.QueryRow(ctx, `
+		SELECT outcome FROM audit.write_attempts WHERE request_id = $1`, reqID,
+	).Scan(&auditOutcome); err != nil {
+		t.Fatalf("read audit: %v", err)
+	}
+	if auditOutcome != "create_failed" {
+		t.Errorf("audit outcome: got %q, want create_failed", auditOutcome)
+	}
+}
+
 // TestGenerateLeadPrep_RejectsNoEvidenceItem: same shape as
 // banned-vocab but the model produces an item with empty
 // evidence. Whole-response rejection.
@@ -659,9 +966,11 @@ func TestReadLatestLeadPrep_HappyPath(t *testing.T) {
 	).Scan(&meetingID, &firefliesID); err != nil {
 		t.Fatalf("load: %v", err)
 	}
+	// M3.4.2: transcript must contain sentences that anchor the
+	// canned validReviewJSON quotes or anchor verification rejects.
 	ffClient := &meetings.FakeClient{
 		Sentences: map[string][]meetings.FirefliesSentence{
-			firefliesID: {{Index: 0, Text: "ok", SpeakerName: "x", StartTimeSec: 1}},
+			firefliesID: validReviewTranscript(),
 		},
 	}
 
@@ -712,9 +1021,11 @@ func TestReadLatestLeadPrep_NotFoundForUnauthorisedLead(t *testing.T) {
 	).Scan(&meetingID, &firefliesID); err != nil {
 		t.Fatalf("load: %v", err)
 	}
+	// M3.4.2: anchor verifier needs transcript sentences that
+	// match the canned validReviewJSON quotes.
 	ffClient := &meetings.FakeClient{
 		Sentences: map[string][]meetings.FirefliesSentence{
-			firefliesID: {{Index: 0, Text: "ok", SpeakerName: "x", StartTimeSec: 1}},
+			firefliesID: validReviewTranscript(),
 		},
 	}
 	const key = "k"
@@ -753,9 +1064,11 @@ func TestReadLatestLeadPrep_ExpiredFilteredOut(t *testing.T) {
 	).Scan(&meetingID, &firefliesID); err != nil {
 		t.Fatalf("load: %v", err)
 	}
+	// M3.4.2: anchor verifier needs transcript sentences that
+	// match the canned validReviewJSON quotes.
 	ffClient := &meetings.FakeClient{
 		Sentences: map[string][]meetings.FirefliesSentence{
-			firefliesID: {{Index: 0, Text: "ok", SpeakerName: "x", StartTimeSec: 1}},
+			firefliesID: validReviewTranscript(),
 		},
 	}
 	const key = "k"
@@ -803,12 +1116,14 @@ func TestGenerateLeadPrep_PromptShape(t *testing.T) {
 	).Scan(&meetingID, &firefliesID); err != nil {
 		t.Fatalf("load: %v", err)
 	}
+	// M3.4.2: anchor verifier needs transcript sentences that
+	// match the canned validReviewJSON quotes. Re-use the shared
+	// validReviewTranscript fixture so the test still exercises
+	// "user prompt contains the seeded transcript with timestamps
+	// and speakers" — just against the new fixture.
 	ffClient := &meetings.FakeClient{
 		Sentences: map[string][]meetings.FirefliesSentence{
-			firefliesID: {
-				{Index: 0, Text: "First line.", SpeakerName: "Alice", StartTimeSec: 1.5},
-				{Index: 1, Text: "Second line.", SpeakerName: "Bob", StartTimeSec: 3.2},
-			},
+			firefliesID: validReviewTranscript(),
 		},
 	}
 	llmClient := makeFakeLLMSuccess()
@@ -840,14 +1155,16 @@ func TestGenerateLeadPrep_PromptShape(t *testing.T) {
 			t.Errorf("system prompt missing locked label %q", label)
 		}
 	}
-	// User prompt should contain the transcript with timestamps.
-	if !strings.Contains(req.Messages[1].Content, "[1.50]") {
+	// User prompt should contain the transcript with timestamps,
+	// speaker names, and the verbatim sentence text. Pinned to the
+	// shared validReviewTranscript fixture.
+	if !strings.Contains(req.Messages[1].Content, "[12.50]") {
 		t.Errorf("user prompt missing first timestamp")
 	}
-	if !strings.Contains(req.Messages[1].Content, "Alice") {
+	if !strings.Contains(req.Messages[1].Content, "Client") {
 		t.Errorf("user prompt missing speaker name")
 	}
-	if !strings.Contains(req.Messages[1].Content, "First line.") {
+	if !strings.Contains(req.Messages[1].Content, "We need a sharper number.") {
 		t.Errorf("user prompt missing transcript text")
 	}
 }

@@ -1665,6 +1665,16 @@ input:disabled, textarea:disabled, select:disabled, button:disabled {
   border-bottom: 1px dashed var(--clay-line);
 }
 .meeting-detail__transcript-sentence:last-child { border-bottom: none; }
+/* M3.4.2: temporary highlight applied when the lead clicks
+ * "Verify in transcript" on a lead-prep evidence row. The class
+ * is added on click and removed after LEAD_PREP_VERIFY_HIGHLIGHT_MS
+ * (~3s). The CSS transition fades the background in/out so the
+ * eye catches the change without it feeling like a flash. */
+.meeting-detail__transcript-sentence--verified {
+  background: var(--info-soft);
+  border-radius: 4px;
+  transition: background-color 200ms ease-out;
+}
 .meeting-detail__transcript-sentence-meta {
   font-family: var(--mono);
   font-size: 11px;
@@ -1959,6 +1969,31 @@ input:disabled, textarea:disabled, select:disabled, button:disabled {
 }
 .meeting-detail__lead-prep-evidence-quote {
   font-style: italic;
+}
+/* M3.4.2: per-evidence "Verify in transcript" affordance. Lives
+ * inline at the end of each evidence list item so the lead can
+ * spot-check a single quote without taking their eyes off the
+ * claim. Smaller / quieter than the "Use in note" action so it
+ * doesn't compete with the staging affordance for attention. */
+.meeting-detail__lead-prep-evidence-verify {
+  margin-left: 8px;
+  font-family: var(--sans);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  color: #006b8f;
+  background: transparent;
+  border: 1px solid rgba(0, 163, 255, 0.28);
+  border-radius: 4px;
+  padding: 1px 6px;
+  cursor: pointer;
+  vertical-align: baseline;
+}
+.meeting-detail__lead-prep-evidence-verify:hover {
+  background: var(--info-soft);
+}
+.meeting-detail__lead-prep-evidence-verify:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
 }
 .meeting-detail__lead-prep-use {
   align-self: flex-end;
