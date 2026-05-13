@@ -522,6 +522,10 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("GET  /api/events/{id}",              s.handleReadEvent)
 	apiMux.HandleFunc("POST /api/events/{id}/offers",       s.handleCreateDraftOffer)
 
+	// M4.3 commit D — offer state transitions. Flips draft to sent
+	// and freezes the snapshot (A4). Same flag gate as commit C.
+	apiMux.HandleFunc("POST /api/events/{eventId}/offers/{offerId}/send", s.handleSendOffer)
+
 	// Pulse (M3.2a) — lead-side. Authenticated routes inside the
 	// /api/ chain (RequireSession + CSRF + per-actor rate limit).
 	apiMux.HandleFunc("POST /api/pulse/invitations", s.handleCreatePulse)

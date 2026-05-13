@@ -28,6 +28,8 @@ func TestM4Clients_FlagGate_DarkByDefault(t *testing.T) {
 		{"POST", "/api/clients/" + id + "/events", `{"name":"e","timingText":"t"}`},
 		{"GET", "/api/events/" + id, ""},
 		{"POST", "/api/events/" + id + "/offers", `{}`},
+		// Commit D — send-offer route also gated by the same flag.
+		{"POST", "/api/events/" + id + "/offers/" + uuid.New().String() + "/send", ""},
 	}
 	for _, r := range routes {
 		t.Run(r.method+r.path, func(t *testing.T) {
@@ -299,4 +301,142 @@ func createEventAPI(t *testing.T, srv *httptest.Server, actor uuid.UUID, orgID, 
 		t.Fatalf("createEventAPI decode: %v", err)
 	}
 	return created.EventID
+}
+
+func createDraftOfferAPI(t *testing.T, srv *httptest.Server, actor uuid.UUID, eventID, contactID string, hc, rate int) string {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{
+		"clientContactId":    contactID,
+		"planType":           "concierge_plus",
+		"estimatedHeadcount": hc,
+		"ratePerPersonCents": rate,
+	})
+	resp := rawRequest(t, srv, "POST", "/api/events/"+eventID+"/offers", actor, body)
+	defer resp.Body.Close()
+	if resp.StatusCode != 201 {
+		buf, _ := io.ReadAll(resp.Body)
+		t.Fatalf("createDraftOfferAPI: status %d body=%s", resp.StatusCode, buf)
+	}
+	var created struct {
+		OfferID string `json:"offerId"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
+		t.Fatalf("createDraftOfferAPI decode: %v", err)
+	}
+	return created.OfferID
+}
+
+// ---- M4.3 commit D — Send offer over HTTP ----
+
+// TestM4Clients_SendOffer_HappyPath: lead sends own draft offer
+// over the HTTP layer; response carries the refreshed offer view
+// with status="sent" and a non-empty sentAt. Subsequent GET of
+// the event detail reflects the same state.
+func TestM4Clients_SendOffer_HappyPath(t *testing.T) {
+	t.Setenv("M4_CLIENTS_ENABLED", "true")
+	srv, fx := newTestServer(t)
+	orgID, contactID := createClientAPI(t, srv, fx.lead1, "SendCo", "Tyson")
+	eventID := createEventAPI(t, srv, fx.lead1, orgID, "SendEvt", "Nov 2025")
+	offerID := createDraftOfferAPI(t, srv, fx.lead1, eventID, contactID, 26, 6000)
+
+	resp := rawRequest(t, srv, "POST", "/api/events/"+eventID+"/offers/"+offerID+"/send", fx.lead1, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		buf, _ := io.ReadAll(resp.Body)
+		t.Fatalf("send: status %d body=%s", resp.StatusCode, buf)
+	}
+	var sent struct {
+		Offer struct {
+			ID     string  `json:"id"`
+			Status string  `json:"status"`
+			SentAt *string `json:"sentAt"`
+		} `json:"offer"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&sent); err != nil {
+		t.Fatalf("decode send response: %v", err)
+	}
+	if sent.Offer.ID != offerID {
+		t.Errorf("offer id round-trip: got %q, want %q", sent.Offer.ID, offerID)
+	}
+	if sent.Offer.Status != "sent" {
+		t.Errorf("status: got %q, want sent", sent.Offer.Status)
+	}
+	if sent.Offer.SentAt == nil || *sent.Offer.SentAt == "" {
+		t.Errorf("sentAt: got nil/empty, want timestamp")
+	}
+}
+
+// TestM4Clients_SendOffer_DoubleSend_409_OFFER_FROZEN: second
+// send returns 409 with the design-bound machine code OFFER_FROZEN.
+// The envelope shape is the canonical APIError {code, message}.
+func TestM4Clients_SendOffer_DoubleSend_409_OFFER_FROZEN(t *testing.T) {
+	t.Setenv("M4_CLIENTS_ENABLED", "true")
+	srv, fx := newTestServer(t)
+	orgID, contactID := createClientAPI(t, srv, fx.lead1, "DoubleSendHTTPCo", "Tyson")
+	eventID := createEventAPI(t, srv, fx.lead1, orgID, "Evt", "TBD")
+	offerID := createDraftOfferAPI(t, srv, fx.lead1, eventID, contactID, 12, 5500)
+
+	if r := rawRequest(t, srv, "POST", "/api/events/"+eventID+"/offers/"+offerID+"/send", fx.lead1, nil); r.StatusCode != 200 {
+		buf, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		t.Fatalf("first send status %d body=%s", r.StatusCode, buf)
+	}
+	resp := rawRequest(t, srv, "POST", "/api/events/"+eventID+"/offers/"+offerID+"/send", fx.lead1, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 409 {
+		buf, _ := io.ReadAll(resp.Body)
+		t.Fatalf("double-send: status %d, want 409 (OFFER_FROZEN); body=%s", resp.StatusCode, buf)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(body), `"code":"OFFER_FROZEN"`) {
+		t.Errorf("body should carry code=OFFER_FROZEN; got %s", body)
+	}
+	// Message is human-facing; pin its shape so accidental copy
+	// changes break the tripwire.
+	if !strings.Contains(string(body), `"message":`) {
+		t.Errorf("body should carry a message field; got %s", body)
+	}
+}
+
+// TestM4Clients_SendOffer_CrossLead_404: lead 2 cannot see lead
+// 1's draft, so the send attempt collapses to uniform 404 — not
+// 409. Critical so the 409 code can never leak as an oracle.
+func TestM4Clients_SendOffer_CrossLead_404(t *testing.T) {
+	t.Setenv("M4_CLIENTS_ENABLED", "true")
+	srv, fx := newTestServer(t)
+	orgID, contactID := createClientAPI(t, srv, fx.lead1, "CrossSendHTTPCo", "Tyson")
+	eventID := createEventAPI(t, srv, fx.lead1, orgID, "PrivateEvt", "TBD")
+	offerID := createDraftOfferAPI(t, srv, fx.lead1, eventID, contactID, 8, 5000)
+
+	resp := rawRequest(t, srv, "POST", "/api/events/"+eventID+"/offers/"+offerID+"/send", fx.lead2, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 404 {
+		buf, _ := io.ReadAll(resp.Body)
+		t.Errorf("cross-lead send: status %d, want 404; body=%s", resp.StatusCode, buf)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(body), `"code":"not_found"`) {
+		t.Errorf("uniform 404 shape: body=%s", body)
+	}
+	// Must NOT leak the 409 code on cross-lead. If it did, an
+	// outsider could probe the offer-id space for valid rows by
+	// looking for 409 vs 404 responses.
+	if strings.Contains(string(body), "OFFER_FROZEN") {
+		t.Errorf("cross-lead body leaked OFFER_FROZEN oracle: %s", body)
+	}
+}
+
+// TestM4Clients_SendOffer_FlagOff_404: redundant with the dark
+// tripwire above, but pinned here as a unit test so a future
+// refactor that re-orders flag/auth/handler stays honest.
+func TestM4Clients_SendOffer_FlagOff_404(t *testing.T) {
+	// No t.Setenv — flag stays off.
+	srv, fx := newTestServer(t)
+	resp := rawRequest(t, srv, "POST",
+		"/api/events/"+uuid.New().String()+"/offers/"+uuid.New().String()+"/send",
+		fx.lead1, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Errorf("flag-off send: status %d, want 404", resp.StatusCode)
+	}
 }

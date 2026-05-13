@@ -1021,13 +1021,14 @@ func TestMeetingDetailPage_LeadPrepEvidenceVerify(t *testing.T) {
 	}
 }
 
-// TestM4Clients_StaticFiles (M4.3 commit C tripwire): pins the
+// TestM4Clients_StaticFiles (M4.3 commit C+D tripwire): pins the
 // Clients-tab surface in the served static files. Asserts the
 // shape of the lead-only UI: list / client detail / event
 // detail panes, inline compose-offer form, plan-helper copy
-// (A11 binding), and the static-time presence of the
-// server-side total preview hint (A6 binding — client cannot
-// recompute the persisted value).
+// (A11 binding), the static-time presence of the server-side
+// total preview hint (A6 binding — client cannot recompute the
+// persisted value), and (commit D) the Send button + state
+// helpers on draft offers.
 func TestM4Clients_StaticFiles(t *testing.T) {
 	html := fetchEmbed(t, "/")
 	js := fetchEmbed(t, "/app.js")
@@ -1051,7 +1052,7 @@ func TestM4Clients_StaticFiles(t *testing.T) {
 		`server-side authoritative`,
 	} {
 		if !strings.Contains(html, m) {
-			t.Errorf("M4.3 commit C: /index.html missing required marker %q", m)
+			t.Errorf("M4.3 commit C+D: /index.html missing required marker %q", m)
 		}
 	}
 
@@ -1071,29 +1072,35 @@ func TestM4Clients_StaticFiles(t *testing.T) {
 		`'Concierge Plus'`,
 		// Money formatter takes cents (no float in storage / wire).
 		`function clientsFormatMoneyCents(`,
+		// Commit D — Send action on draft offer cards.
+		`function sendOfferAction(`,
+		`event-detail__offer-send-btn`,
+		`OFFER_FROZEN`,
 	} {
 		if !strings.Contains(js, m) {
-			t.Errorf("M4.3 commit C: /app.js missing required marker %q", m)
+			t.Errorf("M4.3 commit C+D: /app.js missing required marker %q", m)
 		}
 	}
 
 	// Negative: contractor-side affordances must NOT be in commit
-	// C. Commit E adds them. Catches a half-merged commit where
-	// E's UI leaks into C.
+	// C or D. Commits E and F add them. Catches a half-merged
+	// commit where later UI leaks earlier.
 	for _, m := range []string{
 		// No contractor-tab function name; tripwire keyed on
 		// `renderContractorClientsTab` (the design's canonical
 		// commit-E renderer name).
 		`renderContractorClientsTab`,
-		// No ledger UI yet.
+		// No ledger UI yet (commit F).
 		`renderEventLedger`,
 		`renderInvoiceHelper`,
-		// No offer send/accept buttons.
-		`offer-send-btn`,
+		// No offer accept/decline buttons (post-D state transitions
+		// are out of M4.3 scope as currently sliced — only Send is
+		// in D; client-side accept/decline are E or later).
 		`offer-accept-btn`,
+		`offer-decline-btn`,
 	} {
 		if strings.Contains(js+html, m) {
-			t.Errorf("M4.3 commit C: out-of-scope marker %q present (belongs in commits D/E/F)", m)
+			t.Errorf("M4.3 commit C+D: out-of-scope marker %q present (belongs in commits E/F)", m)
 		}
 	}
 }

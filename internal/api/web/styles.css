@@ -2437,3 +2437,26 @@ input:disabled, textarea:disabled, select:disabled, button:disabled {
 .event-detail__compose-actions {
   margin-top: 14px;
 }
+
+/* M4.3 commit D — Send action on draft offer cards. Footer
+   sits flush at the card bottom, button + inline status share a
+   row. Sent / accepted / declined / withdrawn cards omit this
+   footer entirely. */
+.event-detail__offer-footer {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--clay-line);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.event-detail__offer-send-btn {
+  /* Reuses the .btn.btn--primary palette; no new colors. */
+}
+.event-detail__offer-send-status {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.event-detail__offer-send-status--error {
+  color: var(--danger-fg, #b3261e);
+}

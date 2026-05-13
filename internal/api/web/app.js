@@ -3537,7 +3537,63 @@ function renderOfferCard(o) {
     notes.textContent = o.notes;
     card.appendChild(notes);
   }
+
+  // M4.3 commit D — Send action surfaces only on draft offers.
+  // The button transitions the offer to sent, which also freezes
+  // the snapshot quartet (A4). Sent / accepted / declined /
+  // withdrawn offers have no further lead-side action in the
+  // current scope.
+  if (o.status === 'draft') {
+    const footer = document.createElement('div');
+    footer.className = 'event-detail__offer-footer';
+    const sendBtn = document.createElement('button');
+    sendBtn.type = 'button';
+    sendBtn.className = 'btn btn--primary event-detail__offer-send-btn';
+    sendBtn.dataset.offerSendBtn = '1';
+    sendBtn.dataset.offerId = o.id;
+    sendBtn.textContent = 'Send offer';
+    const status = document.createElement('span');
+    status.className = 'event-detail__offer-send-status';
+    status.dataset.offerSendStatus = o.id;
+    sendBtn.addEventListener('click', () => sendOfferAction(o, sendBtn, status));
+    footer.appendChild(sendBtn);
+    footer.appendChild(status);
+    card.appendChild(footer);
+  }
   return card;
+}
+
+// sendOfferAction calls POST /api/events/{eventId}/offers/{offerId}/send,
+// then re-renders the parent event detail pane on success so the
+// status pill flips and the Send button disappears. On 409
+// OFFER_FROZEN — which happens if a concurrent tab already sent
+// the offer — surfaces the human-readable message inline next to
+// the button rather than an alert dialog.
+async function sendOfferAction(offer, btn, statusEl) {
+  btn.disabled = true;
+  statusEl.textContent = '';
+  statusEl.classList.remove('event-detail__offer-send-status--error');
+  try {
+    await api('POST', '/api/events/' + encodeURIComponent(offer.eventId)
+      + '/offers/' + encodeURIComponent(offer.id) + '/send');
+    // Re-render from authoritative server state. The event-detail
+    // GET returns the freshly-sent offer so the card rebuilds with
+    // the sent pill, no Send button, and the sent_at timestamp.
+    const params = clientsRouteParams(location.pathname);
+    if (params && params.clientId && params.eventId) {
+      await renderEventDetailPane(params.clientId, params.eventId);
+    }
+  } catch (e) {
+    btn.disabled = false;
+    if (e.code === 'OFFER_FROZEN') {
+      statusEl.textContent = e.message || 'This offer has already been sent.';
+    } else if (e.status === 404) {
+      statusEl.textContent = 'Offer not available.';
+    } else {
+      statusEl.textContent = 'Could not send offer. Please try again.';
+    }
+    statusEl.classList.add('event-detail__offer-send-status--error');
+  }
 }
 
 function renderOfferStat(label, value) {

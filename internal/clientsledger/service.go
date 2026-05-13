@@ -191,6 +191,137 @@ func CreateDraftOffer(ctx context.Context, pool *pgxpool.Pool, in CreateDraftOff
 	return offerID, nil
 }
 
+// ---- State transitions (commit D) ----
+
+// SendOfferInput is the lead's "Send offer" action payload. The
+// service identifies the offer by (EventID, OfferID); both are
+// path-bound so the route is naturally scoped.
+type SendOfferInput struct {
+	ActorID   uuid.UUID
+	RequestID uuid.UUID
+	EventID   uuid.UUID
+	OfferID   uuid.UUID
+}
+
+// SendOffer flips a draft offer to sent and stamps sent_at.
+//
+// Authorization is delegated to RLS: the policy on offers permits
+// UPDATE only for the lead who created the row. Cross-lead attempts
+// see zero affected rows, which the service maps to the canonical
+// uniform 404 (A9) — indistinguishable on the wire from "no such
+// offer".
+//
+// Same-lead attempts against a non-draft offer return
+// ErrOfferStateInvalid, which the HTTP layer maps to 409
+// OFFER_FROZEN. The DB-side snapshot-immutable trigger from
+// migration 026 is the backstop; we never reach it during a
+// well-formed send because the UPDATE here only touches status
+// and sent_at, both of which are mutable in every status (the
+// trigger guards plan_type / headcount / rate / total / currency
+// / notes / client_contact_id).
+//
+// The transition is atomic: we read the current status inside the
+// same tx (so RLS scopes both the read and the write to the same
+// actor) and only emit the UPDATE if status='draft'. This keeps
+// the "draft → sent" promotion idempotent under retry — a second
+// concurrent request that lost the race sees status='sent' on its
+// pre-read and returns ErrOfferStateInvalid, not a generic 500.
+func SendOffer(ctx context.Context, pool *pgxpool.Pool, in SendOfferInput) (*Offer, error) {
+	if err := validateSendOffer(in); err != nil {
+		return nil, err
+	}
+	var out *Offer
+	err := runTx(ctx, pool, in.ActorID, "client_write", in.RequestID, func(tx pgx.Tx) error {
+		// Step 1: locate the offer under the lead's RLS view. The
+		// FOR UPDATE lock serialises concurrent sends so two
+		// browser tabs can't both transition the same row.
+		var currentStatus string
+		err := tx.QueryRow(ctx, `
+			SELECT status::text
+			FROM offers
+			WHERE id = $1 AND event_id = $2
+			FOR UPDATE`,
+			in.OfferID, in.EventID,
+		).Scan(&currentStatus)
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Either the offer doesn't exist, the event id is
+			// wrong, or RLS hid the row from this lead. All three
+			// collapse to the uniform-404 envelope (A9).
+			return ErrUniformNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("clientsledger: load offer for send: %w", err)
+		}
+		if currentStatus != string(OfferDraft) {
+			// Idempotent-by-design: a second send on an already-
+			// sent offer is the 409 OFFER_FROZEN class, not a
+			// 404 (the caller demonstrably can see the row, so
+			// hiding behind 404 would be dishonest).
+			return ErrOfferStateInvalid
+		}
+		// Step 2: promote. Status and sent_at are mutable in any
+		// status per the 026 trigger; the lifecycle_sent_consistency
+		// CHECK requires both to be set together once status
+		// leaves draft, which is exactly what this UPDATE does.
+		if _, err := tx.Exec(ctx, `
+			UPDATE offers
+			   SET status = 'sent', sent_at = NOW()
+			 WHERE id = $1 AND event_id = $2 AND status = 'draft'`,
+			in.OfferID, in.EventID,
+		); err != nil {
+			return fmt.Errorf("clientsledger: send offer: %w", err)
+		}
+		// Step 3: re-fetch the row in the same tx so the caller
+		// gets the canonical post-transition snapshot — same shape
+		// as CreateDraftOffer-then-ReadEvent would produce, but
+		// without a second round trip.
+		offer, err := loadOfferByID(ctx, tx, in.OfferID)
+		if err != nil {
+			return err
+		}
+		out = offer
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// loadOfferByID reads a single offer row by id under the current
+// tx's RLS view. Returns ErrUniformNotFound if the row is hidden
+// or doesn't exist. Used by SendOffer to fetch the post-transition
+// snapshot; intentionally private so the public API doesn't grow
+// a "load any offer" surface that bypasses the event-scoped
+// authorization that lives in handlers.
+func loadOfferByID(ctx context.Context, tx pgx.Tx, offerID uuid.UUID) (*Offer, error) {
+	var o Offer
+	err := tx.QueryRow(ctx, `
+		SELECT id, event_id, client_contact_id, plan_type::text,
+		       estimated_headcount, rate_per_person_cents, currency,
+		       original_total_cents, COALESCE(notes, ''), status::text,
+		       sent_at, accepted_at, COALESCE(accepted_by_name, ''),
+		       COALESCE(accepted_by_method, ''), declined_at, withdrawn_at,
+		       prepaid_at, created_at, created_by
+		FROM offers
+		WHERE id = $1`, offerID,
+	).Scan(
+		&o.ID, &o.EventID, &o.ClientContactID, &o.PlanType,
+		&o.EstimatedHeadcount, &o.RatePerPersonCents, &o.CurrencyCode,
+		&o.OriginalTotalCents, &o.Notes, &o.Status,
+		&o.SentAt, &o.AcceptedAt, &o.AcceptedByName,
+		&o.AcceptedByMethod, &o.DeclinedAt, &o.WithdrawnAt,
+		&o.PrepaidAt, &o.CreatedAt, &o.CreatedBy,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrUniformNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("clientsledger: load offer by id: %w", err)
+	}
+	return &o, nil
+}
+
 // ---- Read flows (commit C) ----
 
 // ListClients returns the lead's full client list with per-row
@@ -607,6 +738,22 @@ func validateCreateDraftOffer(in CreateDraftOfferInput) error {
 	}
 	if in.RatePerPersonCents <= 0 {
 		return fmt.Errorf("%w: rate_per_person_cents must be > 0", ErrInvalidInput)
+	}
+	return nil
+}
+
+func validateSendOffer(in SendOfferInput) error {
+	if in.ActorID == uuid.Nil {
+		return fmt.Errorf("%w: ActorID required", ErrInvalidInput)
+	}
+	if in.RequestID == uuid.Nil {
+		return fmt.Errorf("%w: RequestID required", ErrInvalidInput)
+	}
+	if in.EventID == uuid.Nil {
+		return fmt.Errorf("%w: EventID required", ErrInvalidInput)
+	}
+	if in.OfferID == uuid.Nil {
+		return fmt.Errorf("%w: OfferID required", ErrInvalidInput)
 	}
 	return nil
 }

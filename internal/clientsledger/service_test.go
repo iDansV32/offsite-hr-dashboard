@@ -413,6 +413,173 @@ func TestService_APSMFixture(t *testing.T) {
 	}
 }
 
+// ---- M4.3 commit D — offer send/freeze ----
+
+// TestService_SendOffer_HappyPath: draft → sent. Verifies status
+// flips, sent_at populates, and the snapshot quartet is unchanged
+// (proving the state transition didn't touch protected fields).
+func TestService_SendOffer_HappyPath(t *testing.T) {
+	h, ctx, leadID := setupLead(t)
+	orgID, contactID, _ := clientsledger.CreateClient(ctx, h.App, clientsledger.CreateClientInput{
+		ActorID: leadID, RequestID: uuid.New(), Name: "SendOrgCo",
+		PrimaryContactName: "Tyson",
+	})
+	eventID, _ := clientsledger.CreateEvent(ctx, h.App, clientsledger.CreateEventInput{
+		ActorID: leadID, RequestID: uuid.New(), ClientOrgID: orgID,
+		Name: "SendEvt", TimingText: "Nov 2025",
+	})
+	offerID, _ := clientsledger.CreateDraftOffer(ctx, h.App, clientsledger.CreateDraftOfferInput{
+		ActorID: leadID, RequestID: uuid.New(), EventID: eventID, ClientContactID: contactID,
+		PlanType: clientsledger.PlanConciergePlus, EstimatedHeadcount: 26, RatePerPersonCents: 6000,
+	})
+
+	out, err := clientsledger.SendOffer(ctx, h.App, clientsledger.SendOfferInput{
+		ActorID: leadID, RequestID: uuid.New(), EventID: eventID, OfferID: offerID,
+	})
+	if err != nil {
+		t.Fatalf("SendOffer: %v", err)
+	}
+	if out == nil {
+		t.Fatal("SendOffer returned nil offer on success")
+	}
+	if out.Status != clientsledger.OfferSent {
+		t.Errorf("Status: got %q, want sent", out.Status)
+	}
+	if out.SentAt == nil {
+		t.Error("SentAt: got nil, want populated timestamp")
+	}
+	// Snapshot quartet unchanged.
+	if out.PlanType != clientsledger.PlanConciergePlus {
+		t.Errorf("PlanType drifted: got %q", out.PlanType)
+	}
+	if out.EstimatedHeadcount != 26 {
+		t.Errorf("EstimatedHeadcount drifted: got %d", out.EstimatedHeadcount)
+	}
+	if out.RatePerPersonCents != 6000 {
+		t.Errorf("RatePerPersonCents drifted: got %d", out.RatePerPersonCents)
+	}
+	if out.OriginalTotalCents != 26*6000 {
+		t.Errorf("OriginalTotalCents drifted: got %d", out.OriginalTotalCents)
+	}
+}
+
+// TestService_SendOffer_DoubleSend_OfferFrozen: second send on a
+// sent offer returns ErrOfferStateInvalid. This is the 409
+// OFFER_FROZEN path at the service layer.
+func TestService_SendOffer_DoubleSend_OfferFrozen(t *testing.T) {
+	h, ctx, leadID := setupLead(t)
+	orgID, contactID, _ := clientsledger.CreateClient(ctx, h.App, clientsledger.CreateClientInput{
+		ActorID: leadID, RequestID: uuid.New(), Name: "DoubleSendCo",
+		PrimaryContactName: "Tyson",
+	})
+	eventID, _ := clientsledger.CreateEvent(ctx, h.App, clientsledger.CreateEventInput{
+		ActorID: leadID, RequestID: uuid.New(), ClientOrgID: orgID,
+		Name: "Evt", TimingText: "TBD",
+	})
+	offerID, _ := clientsledger.CreateDraftOffer(ctx, h.App, clientsledger.CreateDraftOfferInput{
+		ActorID: leadID, RequestID: uuid.New(), EventID: eventID, ClientContactID: contactID,
+		PlanType: clientsledger.PlanConcierge, EstimatedHeadcount: 10, RatePerPersonCents: 5000,
+	})
+	if _, err := clientsledger.SendOffer(ctx, h.App, clientsledger.SendOfferInput{
+		ActorID: leadID, RequestID: uuid.New(), EventID: eventID, OfferID: offerID,
+	}); err != nil {
+		t.Fatalf("first send: %v", err)
+	}
+	_, err := clientsledger.SendOffer(ctx, h.App, clientsledger.SendOfferInput{
+		ActorID: leadID, RequestID: uuid.New(), EventID: eventID, OfferID: offerID,
+	})
+	if !errors.Is(err, clientsledger.ErrOfferStateInvalid) {
+		t.Errorf("double-send: got %v, want ErrOfferStateInvalid", err)
+	}
+}
+
+// TestService_SendOffer_CrossLeadDeny_UniformNotFound: lead B
+// tries to send lead A's draft offer. RLS hides the row; the
+// service surfaces uniform 404 (A9), not 409 — leakage of the
+// 409 code would tell an outsider the offer exists.
+func TestService_SendOffer_CrossLeadDeny_UniformNotFound(t *testing.T) {
+	h, ctx, leadA := setupLead(t)
+	leadB := seedLead(t, h, "Lead-SendDenyB")
+	orgID, contactID, _ := clientsledger.CreateClient(ctx, h.App, clientsledger.CreateClientInput{
+		ActorID: leadA, RequestID: uuid.New(), Name: "CrossSendCo",
+		PrimaryContactName: "Tyson",
+	})
+	eventID, _ := clientsledger.CreateEvent(ctx, h.App, clientsledger.CreateEventInput{
+		ActorID: leadA, RequestID: uuid.New(), ClientOrgID: orgID,
+		Name: "PrivateEvt", TimingText: "TBD",
+	})
+	offerID, _ := clientsledger.CreateDraftOffer(ctx, h.App, clientsledger.CreateDraftOfferInput{
+		ActorID: leadA, RequestID: uuid.New(), EventID: eventID, ClientContactID: contactID,
+		PlanType: clientsledger.PlanConcierge, EstimatedHeadcount: 8, RatePerPersonCents: 5500,
+	})
+	_, err := clientsledger.SendOffer(ctx, h.App, clientsledger.SendOfferInput{
+		ActorID: leadB, RequestID: uuid.New(), EventID: eventID, OfferID: offerID,
+	})
+	if !errors.Is(err, clientsledger.ErrUniformNotFound) {
+		t.Errorf("cross-lead send: got %v, want ErrUniformNotFound (A9 uniform deny)", err)
+	}
+}
+
+// TestService_SendOffer_WrongEventScope_UniformNotFound: send
+// with a valid offer id but a different event id. The (id,
+// event_id) compound WHERE forces a 404 even if the offer
+// exists — defense against URL-tampering that pairs a known
+// offer id with a sibling event id.
+func TestService_SendOffer_WrongEventScope_UniformNotFound(t *testing.T) {
+	h, ctx, leadID := setupLead(t)
+	orgID, contactID, _ := clientsledger.CreateClient(ctx, h.App, clientsledger.CreateClientInput{
+		ActorID: leadID, RequestID: uuid.New(), Name: "WrongScopeCo",
+		PrimaryContactName: "Tyson",
+	})
+	eventA, _ := clientsledger.CreateEvent(ctx, h.App, clientsledger.CreateEventInput{
+		ActorID: leadID, RequestID: uuid.New(), ClientOrgID: orgID,
+		Name: "A", TimingText: "T1",
+	})
+	eventB, _ := clientsledger.CreateEvent(ctx, h.App, clientsledger.CreateEventInput{
+		ActorID: leadID, RequestID: uuid.New(), ClientOrgID: orgID,
+		Name: "B", TimingText: "T2",
+	})
+	offerID, _ := clientsledger.CreateDraftOffer(ctx, h.App, clientsledger.CreateDraftOfferInput{
+		ActorID: leadID, RequestID: uuid.New(), EventID: eventA, ClientContactID: contactID,
+		PlanType: clientsledger.PlanConcierge, EstimatedHeadcount: 9, RatePerPersonCents: 4500,
+	})
+	// Tamper: pair eventB with offerID-from-eventA.
+	_, err := clientsledger.SendOffer(ctx, h.App, clientsledger.SendOfferInput{
+		ActorID: leadID, RequestID: uuid.New(), EventID: eventB, OfferID: offerID,
+	})
+	if !errors.Is(err, clientsledger.ErrUniformNotFound) {
+		t.Errorf("wrong-event send: got %v, want ErrUniformNotFound", err)
+	}
+}
+
+// TestService_SendOffer_InputValidation: zero UUIDs trip
+// ErrInvalidInput before any DB round trip.
+func TestService_SendOffer_InputValidation(t *testing.T) {
+	h := testharness.New(t)
+	ctx := context.Background()
+	base := clientsledger.SendOfferInput{
+		ActorID: uuid.New(), RequestID: uuid.New(),
+		EventID: uuid.New(), OfferID: uuid.New(),
+	}
+	cases := []struct {
+		name string
+		in   clientsledger.SendOfferInput
+	}{
+		{"missing actor", func() clientsledger.SendOfferInput { c := base; c.ActorID = uuid.Nil; return c }()},
+		{"missing request id", func() clientsledger.SendOfferInput { c := base; c.RequestID = uuid.Nil; return c }()},
+		{"missing event id", func() clientsledger.SendOfferInput { c := base; c.EventID = uuid.Nil; return c }()},
+		{"missing offer id", func() clientsledger.SendOfferInput { c := base; c.OfferID = uuid.Nil; return c }()},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := clientsledger.SendOffer(ctx, h.App, c.in)
+			if !errors.Is(err, clientsledger.ErrInvalidInput) {
+				t.Errorf("%s: got %v, want ErrInvalidInput", c.name, err)
+			}
+		})
+	}
+}
+
 // ---- test helpers ----
 
 func setupLead(t *testing.T) (*testharness.Harness, context.Context, uuid.UUID) {

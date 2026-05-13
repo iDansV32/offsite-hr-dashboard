@@ -317,6 +317,77 @@ func (s *Server) handleCreateDraftOffer(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
+// handleSendOffer serves POST /api/events/{eventId}/offers/{offerId}/send
+// — the lead's "Send offer" action (M4.3 commit D).
+//
+// Flips the offer from draft to sent and freezes the commercial
+// snapshot (A4). Authorization is RLS-bound: cross-lead attempts
+// see no row and collapse to writeNotFound (uniform 404 per A9).
+// Same-lead attempts against a non-draft offer return 409 with
+// the design-bound `OFFER_FROZEN` code.
+//
+// No audit row is emitted in commit D — the M4.3 design's A8
+// audit obligation covers contractor reads of commercial terms,
+// not lead-initiated state transitions. If the team later decides
+// every send needs an audit-row pair (e.g. for SOC-2 evidence),
+// add it via the existing audit.write_attempts shape used by
+// meetings.handleCreateSource — that work is tracked as a
+// follow-up, not blocking D.
+func (s *Server) handleSendOffer(w http.ResponseWriter, r *http.Request) {
+	if !m4ClientsEnabled() {
+		writeNotFound(w)
+		return
+	}
+	actor, _ := actorFromContext(r.Context())
+	eventID, err := uuid.Parse(r.PathValue("eventId"))
+	if err != nil {
+		writeNotFound(w)
+		return
+	}
+	offerID, err := uuid.Parse(r.PathValue("offerId"))
+	if err != nil {
+		writeNotFound(w)
+		return
+	}
+	offer, err := clientsledger.SendOffer(r.Context(), s.pool, clientsledger.SendOfferInput{
+		ActorID:   actor.PersonID,
+		RequestID: uuid.New(),
+		EventID:   eventID,
+		OfferID:   offerID,
+	})
+	if err != nil {
+		if errors.Is(err, clientsledger.ErrInvalidInput) {
+			writeInvalidInput(w, err.Error())
+			return
+		}
+		if errors.Is(err, clientsledger.ErrUniformNotFound) {
+			writeNotFound(w)
+			return
+		}
+		if errors.Is(err, clientsledger.ErrOfferStateInvalid) {
+			// 409 OFFER_FROZEN is the design-bound machine code
+			// for "this offer has left draft and cannot be
+			// transitioned again". The message is the human
+			// surface; the code is the contract.
+			writeConflict(w, codeOfferFrozen, messageOfferFrozen)
+			return
+		}
+		writeServerError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, sendOfferResponse{Offer: projectOffer(*offer)})
+}
+
+// 409 OFFER_FROZEN constants. Lives here, not in errors.go, because
+// the code is feature-bound and only meaningful inside the M4.3
+// surface — promoting it to a global would invite reuse by features
+// that have different snapshot semantics.
+const (
+	codeOfferFrozen    = "OFFER_FROZEN"
+	messageOfferFrozen = "This offer has already been sent and cannot be modified."
+)
+
 // ---- projection helpers ----
 
 func projectOrg(o clientsledger.ClientOrg) clientOrgView {

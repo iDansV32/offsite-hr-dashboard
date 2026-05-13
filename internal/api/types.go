@@ -637,3 +637,12 @@ type createDraftOfferResponse struct {
 	OfferID            string `json:"offerId"`
 	OriginalTotalCents int    `json:"originalTotalCents"`
 }
+
+// sendOfferResponse is the 200 body for
+// POST /api/events/{eventId}/offers/{offerId}/send (M4.3 commit D).
+// Carries the refreshed offer so the UI can re-render without
+// a second round trip — the status pill flips from draft to sent
+// off the same payload.
+type sendOfferResponse struct {
+	Offer offerView `json:"offer"`
+}

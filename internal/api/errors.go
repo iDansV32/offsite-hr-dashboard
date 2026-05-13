@@ -57,6 +57,21 @@ func writeServerError(w http.ResponseWriter, err error) {
 	writeJSON(w, http.StatusInternalServerError, APIError{Code: codeServerError, Message: messageServerError})
 }
 
+// writeConflict emits a 409 with the same APIError envelope used
+// everywhere else in the API. Unlike the canonical 404, conflict
+// errors carry feature-specific machine codes (e.g. OFFER_FROZEN
+// for M4.3 commit D) because the caller needs to discriminate the
+// failure class to render the right UI affordance.
+//
+// Code is intentionally caller-supplied verbatim — the canonical
+// 404/400/500 use lower_snake constants, but the M4.3 design
+// specifies the 409 code as exactly `OFFER_FROZEN`. Code values
+// for 409 are part of the feature contract and live with the
+// feature, not in this file.
+func writeConflict(w http.ResponseWriter, code, message string) {
+	writeJSON(w, http.StatusConflict, APIError{Code: code, Message: message})
+}
+
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

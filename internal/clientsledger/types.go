@@ -257,4 +257,15 @@ var (
 	// that disagrees with hc × rate. Should never reach the DB
 	// CHECK; defense in depth.
 	ErrMoneyMath = errors.New("clientsledger: money math invariant violated")
+
+	// ErrOfferStateInvalid is returned when a state transition is
+	// requested against an offer whose current status forbids it
+	// — e.g. sending an already-sent offer, or attempting to
+	// mutate a snapshot field after the offer has left draft (A4).
+	//
+	// The HTTP layer maps this to 409 with the design-bound code
+	// `OFFER_FROZEN`. It is a "request was understood and refused
+	// for state reasons" error, distinct from ErrUniformNotFound
+	// (which conflates "doesn't exist" and "you can't see it").
+	ErrOfferStateInvalid = errors.New("clientsledger: offer state invalid for requested transition")
 )
