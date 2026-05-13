@@ -1261,6 +1261,21 @@ func TestM4Profiles_StaticFiles(t *testing.T) {
 		t.Errorf("M4.2 slice D: routeByRole must call renderContractorDashboardRoot for contractor actors")
 	}
 
+	// Subtree-isolated check: the contractor-root view + the
+	// profile-editor view must NOT contain the lead-shell
+	// placeholder copy "Select a contractor to view their
+	// coaching record." The placeholder still lives in
+	// <main id="layout"> (used by leads) but it should never
+	// appear in the contractor-facing main blocks.
+	contractorRoot := extractMainSubtree(t, html, `<main class="contractor-root"`, "contractor-root")
+	if strings.Contains(contractorRoot, "Select a contractor to view their coaching record") {
+		t.Errorf("M4.2 slice D: contractor-root subtree leaked the lead-shell placeholder (M4.3 followup #7 regression)")
+	}
+	profileEditor := extractMainSubtree(t, html, `<main class="profile-editor"`, "profile-editor")
+	if strings.Contains(profileEditor, "Select a contractor to view their coaching record") {
+		t.Errorf("M4.2 slice D: profile-editor subtree leaked the lead-shell placeholder")
+	}
+
 	// Slice E now ships the lead-side bio view. The forward-
 	// scope tripwire that lived here as "renderLeadProfileView
 	// MUST NOT appear" is now replaced by the inverse pin in
@@ -1396,4 +1411,27 @@ func TestM4Profiles_StaticFiles_LeadBioView(t *testing.T) {
 			t.Errorf("M4.2 A9 anti-leak: forbidden token %q in lead-bio subtree", badWord)
 		}
 	}
+}
+
+// extractMainSubtree pulls the substring from `<main ...>` to
+// the next `</main>` matching the open tag prefix. Used by the
+// M4.2 subtree-isolated tripwires so a positive marker in one
+// view (e.g. the lead-shell placeholder in #layout) doesn't
+// leak into another view's assertion.
+//
+// Views don't nest in the served HTML (each is a sibling
+// under <body>), so the first </main> after the open tag is
+// always this view's close tag. The `label` arg is just for
+// the t.Fatal message.
+func extractMainSubtree(t *testing.T, html, openTag, label string) string {
+	t.Helper()
+	start := strings.Index(html, openTag)
+	if start < 0 {
+		t.Fatalf("could not find <main> open tag %q for %s subtree", openTag, label)
+	}
+	rel := strings.Index(html[start:], "</main>")
+	if rel < 0 {
+		t.Fatalf("could not find </main> close tag after %s open", label)
+	}
+	return html[start : start+rel+len("</main>")]
 }

@@ -1172,3 +1172,159 @@ payments, invoice PDFs, e-signature, client portal,
 QuickBooks integration, contractor edit of commercial terms.
 Each of those is its own design slice and would have its own
 A-binding contract.
+
+## Acceptance check, 2026-05-13 (M4.2 slices A–F)
+
+The M4.2 individual-bio slice ships end to end. The six-stage
+staging plan from the design doc's §A13 binding maps to the
+landed surface:
+
+| Slice | Surface | Commit |
+|---|---|---|
+| A | Design doc + 13 amendments (`docs/M4.2-individual-bio-pages-design.md`) | `70231fd` |
+| B | Migration 029 + history-trigger + RLS + grants | `581ac9c` |
+| C | `internal/profiles/` service + 3 HTTP routes + audited wrapper + migration 030 SELECT-policy fill-up | `0307a62` |
+| D | Contractor dashboard root + My Profile editor + generated-avatar fallback | `3a3ac96` |
+| E | Lead read-only bio view + "View bio →" link from the M3 coaching profile header | `c82cae7` |
+| F | This commit — status flip, access-control matrix rows, this acceptance section, final tripwire pass |
+
+### Why M4.2 shipped before M4.1
+
+The design doc originally placed M4.1 (Team / Pod pages) ahead
+of M4.2 in the v1.0 mock. We inverted the order during
+implementation because: (a) the contractor `/dashboard` root
+fix was the highest-impact UX defect on the contractor side
+(the M4.3 E-smoke follow-up #7), and M4.2 D delivers that as
+a side effect; (b) the M4.1 team roster wants real profile
+data — display name + position + avatar — and shipping the
+profile substrate first means M4.1 can render its cards from
+the real M4.2 wire shape instead of a stub. The cost was
+landing the "Team page coming next." placeholder card in
+slice D; the benefit is M4.1's roster gets a real backing
+store the day it lands.
+
+### Landed surfaces
+
+- **Contractor My Profile editor** at `/dashboard/profile`.
+  Subject-authored upsert of `person_profiles` with the A9
+  field set: profile_photo_url, hometown, current_location,
+  timezone, position_title, hire_date, about_me, phone,
+  phone_visible_to_lead.
+- **Contractor dashboard root** at `/dashboard` (when actor
+  role is contractor). Three cards: My Profile, My Clients
+  (only when `/api/me/client-events` returns ≥1), Team
+  placeholder.
+- **Lead read-only bio view** at
+  `/dashboard/contractors/{contractorId}/profile`. Renders
+  only fields the wire response carries; phone shows iff
+  the subject opted in.
+- **"View bio →" link** in the M3 contractor coaching
+  profile header.
+- **Phone privacy**: contractor-editable `phone_visible_to_lead`
+  bool gates lead visibility; lead-side wire drops the
+  field entirely when false; the boolean itself is never
+  surfaced to a lead.
+- **Audit row pair on lead reads** under
+  `purpose='bio_view'`, `record_type='person_profile'`.
+- **Generated-avatar fallback** when `profile_photo_url`
+  is empty: first initial over a deterministic
+  name-hashed gradient. No external asset; same name →
+  same avatar.
+
+### Privacy + audit grid
+
+| Surface | Phone on wire | Audit |
+|---|---|---|
+| `GET /api/me/profile` (self) | always included | 0 rows |
+| `GET /api/people/{id}/profile`, actor == subject | always included; `editable=true` | 0 rows (self-read short-circuit) |
+| `GET /api/people/{id}/profile`, lead with stewardship, `phone_visible_to_lead=true` | included | 1 auth + 1 delivery |
+| Same, `phone_visible_to_lead=false` | field ABSENT from response (no `"phone":"…"` substring; no `"phoneVisibleToLead"` either) | 1 auth + 1 delivery |
+| Same, stranger lead | 404 uniform | 1 auth (`deny_no_grant`) + 0 delivery |
+| `PATCH /api/me/profile`, contractor self | n/a (write) | 0 rows (v1; SOC-2 evidence later may flip this) |
+| `PATCH /api/me/profile`, anyone else writing your row | structurally impossible — no API route for cross-actor writes; RLS blocks at the row level | n/a |
+| Direct SQL INSERT/UPDATE/DELETE on `person_profile_history` via app role | `permission denied for table person_profile_history` (GRANT-layer enforcement; the trigger is the sole writer) | n/a |
+
+### Migration inventory
+
+- **029_person_profiles.sql** — `person_profiles` table, A9
+  columns + repo-conventional redaction triple + length
+  CHECKs + HTTPS-shape photo URL CHECK; `person_profile_history`
+  mirror; SECURITY DEFINER trigger; RLS for subject + lead
+  (current OR past stewardship via the same boundary the M3
+  contractor profile uses); GRANT shape gives the app role
+  SELECT/INSERT/UPDATE on profiles and SELECT-only on
+  history. Adds `bio_view` + `bio_write` to the `purposes`
+  table and `person_profile` to the `record_type` enum.
+- **030_person_profiles_self_select_broader_purpose.sql** —
+  Slice-C fill-up: broadens the self-SELECT RLS predicate
+  from `purpose = 'bio_view'` to
+  `purpose IN ('bio_view', 'bio_write')` so the service's
+  upsert can load the row back in one tx without
+  re-binding the purpose mid-transaction. Same pattern as
+  M4.3's offers_lead_select policy which accepts three
+  purposes.
+
+### A-binding compliance grid (live)
+
+| A | Surface |
+|---|---|
+| A1 | Status flipped to IMPLEMENTED THROUGH E in §F. |
+| A2 | Migration 029 (table + RLS + trigger); 030 (SELECT-policy fill-up). |
+| A3 | Photo URL allowlist is service-side; DB CHECK accepts empty / NULL / `https://%`. Empty MUST NOT block save — tested. Generated-avatar fallback fires on empty. |
+| A4 | `phone_visible_to_lead` BOOLEAN NOT NULL DEFAULT FALSE; LeadProjection drops Phone + the flag itself; HTTP test pins the raw-body anti-leak. |
+| A5 | Lead reads emit 1 auth + 1 delivery row per fetch under `record_type='person_profile'`; self-reads emit zero. |
+| A6 | `person_profile_history` ENABLE-without-FORCE; trigger is the sole writer; app role SELECT-only at GRANT layer. Direct app-role writes return permission denied; tested. |
+| A7 | n/a (no v1 admin / policy-owner UI). |
+| A8 | Lead access bounded by relationships table; `ended_at` unfiltered so past-stewardship reads work; cross-stewardship → uniform 404. |
+| A9 | v1 column set landed exactly as specified. No DISC / compensation / performance / manager-editable fields anywhere — static-files tripwire pins absence. |
+| A10 | `GET /api/me/profile` + `PATCH /api/me/profile` + `GET /api/people/{personId}/profile` all live. No teammate browsing yet (M4.1 owns it). |
+| A11 | Contractor editor at `/dashboard/profile`; contractor dashboard root cards; lead read-only bio view; "View bio →" link from coaching header. All shipped. |
+| A12 | Test battery: 14 service tests + 9 API tests + 13 schema sub-tests + 2 static-file tripwires. All green. |
+| A13 | Six-slice staging shipped. |
+
+### Open follow-ups (specific to M4.2; queued, not blocking)
+
+1. **Photo upload pipeline.** v1 accepts only an HTTPS URL on
+   a small host allowlist. A managed-asset path with
+   signed-URL writes would replace the URL-paste field
+   entirely and is its own design slice. Until that lands,
+   the allowlist is the boundary; expand the list by amending
+   `photoURLAllowedHosts` in `internal/profiles/photo_url.go`.
+2. **Teammate visibility.** v1 doesn't surface other people's
+   profiles via a browse path — leads can only reach
+   contractor profiles they steward (current or past). The
+   M4.1 Team / Pod surface will route to the existing
+   `/dashboard/contractors/{id}/profile` URL once it ships;
+   no additional auth surface needed.
+3. **Profile history admin / policy-owner UI.** The
+   `person_profile_history` table + trigger + SELECT policy
+   are in place; no read UI surfaces it yet. When the admin
+   surface lands, flip the SELECT policy's purpose check on,
+   no migration needed.
+4. **Stricter timezone validation.** v1 accepts free-form
+   text for `timezone`. A future tightening pass could
+   enforce IANA names (`Europe/Berlin`-shape) at the
+   service layer; the column type stays unchanged.
+5. **Self-write audit row.** A5 v1 explicitly skips per-save
+   audit rows. If SOC-2 evidence wants them, the
+   `audit.write_attempts` pattern from `meetings.CreateSource`
+   is the precedent. Flip in one place; no migration needed.
+
+M4.2 (all six slices A–F) is accepted.
+
+With this slice the dashboard's "who is this person" surface
+is end-to-end: contractors author their own bio, leads see it
+read-only from the coaching profile header, the appropriate
+fields show or hide based on the subject's own privacy
+choices, and every cross-actor read is recorded for SOC-2
+evidence. The M4.3 follow-up #7 contractor-root regression is
+fixed structurally — contractors landing on `/dashboard` see
+their own three-card surface instead of the lead-shell
+placeholder. M4.1's Team / Pod roster can now ship against
+real profile data instead of stubs.
+
+Out of scope (forward by design, not by accident): photo
+upload pipeline, teammate browse path, profile history
+admin UI, DISC / personality assessments, compensation /
+performance / risk fields, manager-authored bios. Each is
+its own design slice with its own A-binding contract.

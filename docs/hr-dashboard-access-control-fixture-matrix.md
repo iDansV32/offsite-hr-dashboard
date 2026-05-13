@@ -144,6 +144,24 @@ mechanics (consent, SAR) don't apply.
 | EL-APSM-hc30  | event_ledger  | child of EV-APSM2025 | field='estimated_headcount', old_value='26', new_value='30', reason='Final attendee count increased after client update', author_id=L1. The F binding fixture — drives current_projected=$1,800 and signed_delta=+$240 via `computeInvoiceHelper`. |
 | OF-DraftOnly  | offer (draft) | L1 | An event with no sent/accepted offer demonstrates the A3 deny: contractors see no event at all (the helper requires status IN sent/accepted). |
 
+### M4.2 record fixtures
+
+M4.2 records are `person_profiles` rows — one per `people` row,
+self-authored. The privacy + visibility shape is different from
+both coaching notes and the M4.3 commercial surface: the row is
+contractor-editable (subject-only writes), readable by the same
+lead-stewardship boundary the M3 coaching profile uses (current
+OR past stewardship), and contains a per-row opt-in for phone
+disclosure to the lead (A4 binding).
+
+| ID | Kind | Subject | Notes |
+|---|---|---|---|
+| PP-A-full    | person_profile | A | All M4.2 A9 fields set: profile_photo_url (allowed-host HTTPS), hometown, current_location, timezone, position_title, hire_date, about_me. `phone_visible_to_lead=true`. The "lead sees everything" fixture for the live-bio happy path. |
+| PP-A-private | person_profile | A | Same body fields as PP-A-full, but `phone_visible_to_lead=false`. The "phone hidden from lead" fixture for the A4 anti-leak test. |
+| PP-B-empty   | person_profile | B | No row in person_profiles at all (contractor hasn't filled in a profile yet). `ReadMyProfile` and the lead-side GET both return an empty shape with display_name + role populated; no DB row created from the read. |
+| PP-C-other-lead | person_profile | C | Lives outside L1's stewardship. Demonstrates the cross-stewardship 404 path: L1's lead-side GET returns uniform 404; the audit row pair records deny_no_grant. |
+| PP-history-A | person_profile_history | A | Append-only mirror written by the SECURITY DEFINER trigger. Test fixtures exercise the trigger by INSERTing into the parent person_profiles row; the trigger captures (changed_at, changed_by, old_snapshot, new_snapshot). App role has SELECT only on this table (A6 GRANT-layer enforcement). |
+
 ## Consent Fixtures
 
 | Subject | Source | Purpose | Granted | Revoked |
@@ -169,6 +187,8 @@ mechanics (consent, SAR) don't apply.
 **M3.4.1 Stage 4 (live):** `call_review_generate` (lead triggers a structured lead-prep review generation; one row per click; INSERT-only under this purpose), `call_review_view` (lead reads the latest non-expired non-redacted review for a meeting; audited via `audit.ReadRecord` against `meeting_call_reviews`).
 
 **M4.3 (live):** `client_view` (lead or contractor reads client / event / offer / ledger detail; contractor reads of commercial terms are audited under A8 via `audit.ReadRecord` with `record_type='client_event'`), `client_write` (lead creates or edits client / contact / event / draft offer / assignment), `ledger_append` (lead appends an immutable ledger entry to a non-draft event; INSERT-only at the GRANT layer per A7).
+
+**M4.2 (live):** `bio_view` (subject reads own profile OR lead reads contractor's profile under current-or-past stewardship; lead reads emit one auth + one delivery audit row per fetch under `record_type='person_profile'` per A5; self-reads do NOT audit in v1), `bio_write` (subject upserts their own row; pointer fields in the PATCH body distinguish "field omitted" from "field cleared"; the BEFORE-UPDATE trigger writes one append-only history row on every INSERT or UPDATE).
 
 **Later:** `packet_view`, `packet_compile`, `draft_promote`.
 
@@ -337,6 +357,29 @@ for contractors in v1 (A10).
 | L1 | client_view | GET /api/me/client-events/{EV-APSM2025} (lead probes the contractor surface) | uniform_not_found | (handler short-circuits non-contractor roles BEFORE the audit boundary) | M4 | `TestM4Clients_ContractorDetail_LeadAccess_404` |
 | Any | client_view | unauthenticated GET on any M4.3 read route | 401 (auth chain fires before the flag gate) | n/a | M4 | `TestM4Clients_UnauthenticatedDenied` |
 
+### Individual Bio (M4.2) — Read Visibility
+
+Self-authored profile pages. Subject reads own under
+`bio_view` without an audit row (v1 binding); lead reads
+under `bio_view` are audited via `audit.ReadRecord` with
+`record_type='person_profile'`. The lead-side projection
+drops the `phone` field on the wire unless the subject opted
+in via `phone_visible_to_lead=true` (A4); the
+`phoneVisibleToLead` boolean itself is private metadata and
+is dropped from the lead-side wire shape regardless of value.
+
+| Viewer | Purpose | Record | External | Audit | Scope | Test Coverage |
+|---|---|---|---|---|---|---|
+| A | bio_view | PP-A-full (GET /api/me/profile) | read (full struct including phone + phoneVisibleToLead) | (no audit row; A5 v1 binding — self-reads NOT audited) | M4 | `TestProfile_GetMyProfile_EmptyShape` + `TestReadMyProfile_EmptyShape` |
+| A | bio_view | PP-A-full (GET /api/people/{A}/profile via self-route) | read (same shape as /api/me/profile; Editable=true) | (no audit row; the audited wrapper short-circuits self-reads) | M4 | `TestProfile_GetPersonProfile_SelfWorks` + `TestReadPersonProfileAudited_SelfNoAuditRow` |
+| L1 | bio_view | PP-A-full (GET /api/people/{A}/profile; L1 currently leads A) | read (LeadProjection — phone present because `phone_visible_to_lead=true`; phoneVisibleToLead absent; Editable=false; LeadDisplayName populated when an active lead exists) | allow + delivery row via `audit.ReadRecord` (`record_type='person_profile'`, `record_id=A`); one auth + one delivery per fetch | M4 | `TestProfile_LeadRead_PhoneVisibleWhenFlagTrue` + `TestProfile_LeadRead_AuditRowPair` + `TestReadPersonProfileAudited_LeadEmitsRowPair` |
+| L1 | bio_view | PP-A-private (GET /api/people/{A}/profile; L1 currently leads A) | read (LeadProjection — phone field ABSENT from wire; raw response body contains no `"phone"` substring and no `"phoneVisibleToLead"` either) | allow + delivery row | M4 | `TestProfile_LeadRead_PhoneHiddenByDefault` + `TestService_ContractorRead_ContactEmailHiddenA10` (anti-leak pattern) |
+| L1 | bio_view | PP-A-* when relationship has ended (past stewardship) | read (LeadProjection; same shape as active-stewardship) | allow + delivery row | M4 | `TestReadPersonProfile_LeadPastStewardship` + `TestM4ProfilesSchema/lead_CAN_SELECT_contractor_profile_when_relationship_has_ended_(past_stewardship)` |
+| L2 | bio_view | PP-A-full (cross-stewardship; L2 does not lead A) | uniform_not_found | deny_no_grant via `audit.ReadRecord` (auth row writes deny_no_grant; NO delivery row) | M4 | `TestProfile_StrangerLead_404` + `TestReadPersonProfile_StrangerLeadDenied` + `TestReadPersonProfileAudited_LeadEmitsRowPair` (deny arm) |
+| L1 | bio_view | PP-B-empty (subject hasn't filled in profile yet) | 200 with identity-only shape: `personId`, `displayName`, `role`, `editable=false`. No `aboutMe`, no `hometown`, etc. The UI renders an empty-state "This contractor hasn't written a profile yet" message. | allow + delivery row (the read succeeded even though the person_profiles row is missing — loadProfile returns the joined people-row shape and HasRow=false) | M4 | `TestReadMyProfile_EmptyShape` (covers the empty-shape projection) |
+| Any | bio_view | unauthenticated GET on either route | 401 (auth chain fires before the handler) | n/a | M4 | `TestProfile_Unauthenticated_401` |
+| Any contractor / lead | (other purposes) | direct SELECT on person_profile_history | 0 rows for non-policy-owner roles (the SELECT policy on history requires `audit_review` purpose + policy_owner role) | n/a | M4 | `TestM4ProfilesSchema/app_role_CANNOT_directly_INSERT/UPDATE/DELETE_person_profile_history` (GRANT-layer anti-write) |
+
 ### Redaction Queue (M2.1) — Read Visibility
 
 | Viewer | Purpose | Record | External | Audit | Scope | Test Coverage |
@@ -466,6 +509,39 @@ the service-level "OFFER_FROZEN" 409 contract.
 | L1 | ledger_append | POST ledger field='estimated_headcount' newValue='not-a-number' / '0' / '-5' | 400 invalid_input — field-specific parser refuses non-positive / non-integer values | (no audit) | M4 | `TestService_AppendLedger_HeadcountMustBePositiveInt` |
 | any | ledger_append | direct SQL UPDATE / DELETE on event_ledger via app role | DB rejects at GRANT layer (`hr_dashboard_app` has INSERT only; A7 binding) | n/a | M4 | `TestService_AppendLedger_AppendOnly` + `TestM4ClientsSchema/A7 event_ledger grants` |
 
+### Individual Bio (M4.2) — Write Authorization
+
+Two write surfaces in v1: subject-only `bio_write` upsert
+on `person_profiles` (the contractor's `PATCH /api/me/profile`
+form) and the implicit `person_profile_history` write performed
+by the SECURITY DEFINER trigger on every INSERT or UPDATE of
+the parent row. Managers cannot ghostwrite (no lead-side
+INSERT or UPDATE policy on person_profiles; A11 / design
+body §4). The app role has SELECT only on
+person_profile_history at the GRANT layer (A6 two-layer
+defense; the trigger is the sole writer).
+
+| Viewer | Purpose | Operation | External | Audit | Scope | Test Coverage |
+|---|---|---|---|---|---|---|
+| A | bio_write | PATCH /api/me/profile (first save → INSERT path; trigger writes one history row with NULL old_snapshot) | 200 with refreshed profileView (Editable=true) | (no audit row in v1; A5 permits per-save audit but doesn't require it) | M4 | `TestUpdateMyProfile_CreatesAndUpdates` + `TestProfile_PatchMyProfile_CreateAndUpdate` |
+| A | bio_write | PATCH /api/me/profile (subsequent save → UPDATE path; trigger writes one history row with prior-state old_snapshot) | 200 with refreshed profileView (changed field + preserved fields) | (no audit row) | M4 | `TestUpdateMyProfile_CreatesAndUpdates` + history-count assertion in `TestM4ProfilesSchema/contractor_INSERT_+_UPDATE_own_profile_under_bio_write` |
+| A | bio_write | PATCH with `profilePhotoUrl="https://lh3.googleusercontent.com/..."` (allowlisted host + HTTPS) | 200 | (no audit) | M4 | `TestUpdateMyProfile_PhotoURLAllowlist` (allowed-host case) |
+| A | bio_write | PATCH with `profilePhotoUrl=""` (empty) | 200 — empty MUST NOT block save (A3 binding); generated avatar fallback fires on render | (no audit) | M4 | `TestProfile_PatchMyProfile_EmptyPhotoURL` + `TestUpdateMyProfile_PhotoURLAllowlist` (empty case) |
+| A | bio_write | PATCH with `profilePhotoUrl="https://evil.com/img"` (HTTPS but non-allowlist) | 400 invalid_input with body `{"code":"invalid_input", "message":"…profile_photo_url host \"evil.com\" is not on the v1 allowlist"}` | (no audit; service-layer reject before DB) | M4 | `TestProfile_PatchMyProfile_InvalidPhotoURL` + `TestUpdateMyProfile_PhotoURLAllowlist` (rejected-host case) |
+| A | bio_write | PATCH with `profilePhotoUrl="http://gravatar.com/..."` (non-HTTPS even on allowlisted host) | 400 invalid_input | (no audit) | M4 | `TestUpdateMyProfile_PhotoURLAllowlist` (http case) |
+| A | bio_write | PATCH with `profilePhotoUrl="https://evilgoogleusercontent.com/..."` (suffix-not-prefix; matches `googleusercontent.com` only by string-contains, not by host-suffix anchor) | 400 invalid_input — the allowlist matches HOST.endsWith("." + allowed) or HOST === allowed; this string fails both | (no audit) | M4 | `TestUpdateMyProfile_PhotoURLAllowlist` (suffix-not-prefix case) |
+| A | bio_write | PATCH with `aboutMe` > 4000 chars | 400 invalid_input — service-level guard before the DB CHECK | (no audit) | M4 | `TestUpdateMyProfile_AboutMeLimit` |
+| A | bio_write | PATCH with `hireDate="2024-03-14"` (YYYY-MM-DD) | 200 with hireDate round-tripped | (no audit) | M4 | `TestUpdateMyProfile_HireDateRoundtrip` |
+| A | bio_write | PATCH with `hireDate=""` (clear path) | 200 with hireDate cleared (DB column NULL) | (no audit) | M4 | `TestUpdateMyProfile_HireDateRoundtrip` (clear case) |
+| A | bio_write | PATCH with `hireDate="not-a-date"` | 400 invalid_input | (no audit) | M4 | structural — covered by the date parse in `UpdateMyProfile` |
+| L1 | bio_write | PATCH /api/people/{A}/profile (lead cannot edit a contractor's row) | n/a route — the API surface is `/api/me/profile` only, no PATCH on the `/api/people/{id}/profile` route. Cross-actor writes structurally impossible at the HTTP layer. RLS additionally has no lead-INSERT or lead-UPDATE policy on person_profiles. | n/a | M4 | `TestM4ProfilesSchema/lead_CANNOT_UPDATE_contractor_profile` (RLS-level defense) |
+| A | bio_write | direct SQL INSERT into person_profiles for B (cross-actor) | "new row violates row-level security policy" — RLS WITH CHECK fails (person_id must equal app.actor_id) | n/a (no Go service path; tested at the DB layer) | M4 | `TestM4ProfilesSchema/contractor_CANNOT_INSERT/UPDATE_another_person's_profile` |
+| A | bio_write | direct SQL UPDATE on person_profiles row owned by B | matches zero rows (RLS USING filters out non-self rows) | n/a | M4 | same test, UPDATE arm |
+| Any | (n/a) | direct app-role INSERT on person_profile_history | `ERROR: permission denied for table person_profile_history` (A6 GRANT-layer enforcement; the app role has SELECT only) | n/a | M4 | `TestM4ProfilesSchema/app_role_CANNOT_directly_INSERT/UPDATE/DELETE_person_profile_history` |
+| Any | (n/a) | direct app-role UPDATE on person_profile_history | `ERROR: permission denied` | n/a | M4 | same test, UPDATE arm |
+| Any | (n/a) | direct app-role DELETE on person_profile_history | `ERROR: permission denied` | n/a | M4 | same test, DELETE arm |
+| Trigger (SECURITY DEFINER) | n/a (runs as table owner) | INSERT into person_profile_history on every parent INSERT/UPDATE | written; carries (person_id, changed_at = NEW.updated_at, changed_by = NEW.updated_by, old_snapshot JSONB, new_snapshot JSONB) | n/a | M4 | `TestM4ProfilesSchema/history_trigger_writes_on_insert_AND_update` |
+
 ### Source Lifecycle (M2.3 / M2.4)
 
 | Viewer | Purpose | Operation | External | Audit | Scope | Test Coverage |
@@ -533,6 +609,13 @@ the service-level "OFFER_FROZEN" 409 contract.
 - **(M4.3 A11) Concierge plan-helper copy strings are static and tripwire-pinned.** Two exact strings live in `index.html`: "Client pays Offsite upfront for the event; Offsite covers approved event expenses." and "Concierge plans bill the client for the per-person concierge fee only. Event expenses are not part of this total." Static-files tripwire (`TestM4Clients_StaticFiles`) asserts both literals are present. Changing either requires a written amendment to the M4.3 design doc.
 - **(M4.3 §7) `client_orgs` are NOT lead-scoped.** Every lead sees every client org's name + metadata via `GET /api/clients` — the rationale is that two leads at Offsite may approach the same client at different times, and hiding the org-level row would make the dashboard lie about who exists. Events / offers / ledger / assignments ARE lead-scoped (`created_by=actor` on the lead-side SELECT policies). Contractor visibility of orgs piggybacks on event visibility via `m4_client_org_visible_to_contractor`. Test: `TestService_ListClients_OrgsAreNotLeadScoped`.
 - **(M4.3 §10.3) The audited unit is the API fetch, not the rendered card.** A contractor event-detail page rendering five cards (event header, client, original agreement, commercial summary, ledger) produces ONE audit row pair on the underlying `GET /api/me/client-events/{eventId}` — not five. Re-rendering the same data from a fresh fetch produces a fresh audit pair. The boundary is the network round trip; the UI is downstream.
+- **(M4.2 A3) Empty profile_photo_url is a feature, not a bug.** The DB CHECK on `person_profiles.profile_photo_url` accepts NULL, empty string, or a value matching `'https://%'`. The service-layer allowlist enforces the host suffix match on non-empty values; empty / NULL is passed through unchanged and the UI renders a deterministic generated-avatar fallback (first initial over a name-hashed gradient). "Empty MUST NOT block save" is the binding — a contractor with no public photo can still ship a complete profile.
+- **(M4.2 A4) Phone privacy is two-layered.** Storage: `phone TEXT` + `phone_visible_to_lead BOOLEAN NOT NULL DEFAULT false`. Projection: `profiles.Profile.LeadProjection()` zeroes the Phone field when the flag is false AND drops the flag itself from the lead-side wire shape (so a lead can never see "your contractor opted out of phone sharing" — it's private metadata). Anti-leak tripwire: the HTTP test asserts the raw response body contains no `"phone"` substring AND no `"phoneVisibleToLead"` substring when the flag is false. The team-roster (M4.1, future) is REQUIRED to keep phone off the public surface regardless of this flag's value.
+- **(M4.2 A5) Lead reads are audited; self-reads are not.** Per-fetch audit pair lands on every `GET /api/people/{personId}/profile` where personID ≠ actorID, under `purpose='bio_view'`, `record_type='person_profile'`. Self-reads (whether via `/api/me/profile` or `/api/people/{actorID}/profile`) short-circuit the audit boundary in `ReadPersonProfileAudited` — no auth row, no delivery row. If a future SOC-2 evidence requirement wants self-read audit, flip the short-circuit in one place without changing the wire shape.
+- **(M4.2 A6) `person_profile_history` is trigger-written only.** Two-layer enforcement: (1) the app role has `SELECT` only at the GRANT layer — direct INSERT/UPDATE/DELETE return `permission denied for table person_profile_history` regardless of RLS state; (2) the `person_profiles_write_history` SECURITY DEFINER trigger is the sole writer, runs as the table owner (migration role), and bypasses the absence of any INSERT policy via `ENABLE`-without-`FORCE` on history. The trigger captures both `old_snapshot` (NULL on INSERT) and `new_snapshot` as JSONB so future admin / policy-owner read UIs can render "what changed when" without parsing diffs.
+- **(M4.2 A8 / A9 mirror) Lead-stewardship boundary on profile reads matches the M3 coaching profile boundary.** The RLS USING predicate joins `relationships` with NO filter on `ended_at` — past-stewardship reads are allowed, mirroring `loadContractorForLead` in handlers.go. Cross-stewardship reads collapse to uniform 404 (deny_no_grant audit row; no delivery row). The contractor's lead lookup that surfaces as `leadDisplayName` in the profile wire shape DOES filter on `ended_at IS NULL` — past leads don't appear as the current lead, but they CAN still read the profile of the contractor they used to lead.
+- **(M4.2 A11 / D follow-up #7 fix) Contractor `/dashboard` is now its own surface.** Pre-M4.2, a contractor landing on `/dashboard` saw the lead-shell placeholder "Select a contractor to view their coaching record." Routing now branches on `state.actor.role === 'contractor'` and renders the three-card root (My Profile / My Clients / Team-placeholder) instead. Closes the long-standing M4.3 E-smoke follow-up #7. The lead-shell route is unchanged for lead and policy_owner actors.
+- **(M4.2 out-of-scope tripwires) The served HTML / JS contains zero DISC, compensation, salary, hourly-rate, performance-rating, performance-score, or risk-score tokens.** Static-files tripwires in `TestM4Profiles_StaticFiles` + `TestM4Profiles_StaticFiles_LeadBioView` assert this both whole-page (slice D) and subtree-isolated to the lead-bio view (slice E). Adding any of those fields requires a written amendment to the M4.2 design doc.
 - **(M3.4.1 Stage 4) Strict read / write purpose separation.** The lead has SELECT only under `call_review_view` and INSERT only under `call_review_generate`. The two RLS policies do NOT overlap on action — a writer cannot SELECT its own row back through `RETURNING id` (the INSERT in the service handler pre-generates the UUID client-side and omits `RETURNING` for this reason). The handler returns the just-generated artifact directly from in-memory state; a subsequent GET issues a separate audited read pair. Caching the POST response client-side is forbidden (`Cache-Control: no-store`).
 
 ## Test Contract
