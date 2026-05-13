@@ -1697,19 +1697,33 @@ async function routeByRole() {
   if (state.actor && state.actor.role === 'policy_owner') {
     renderQueueView();
     await loadQueue();
-  } else {
-    renderDashboardView();
-    await loadContractors();
-    // M4.3 commit C — probe the Clients-tab flag for leads and
-    // surface the sidebar nav entry if M4_CLIENTS_ENABLED is on.
-    // Background work; doesn't block the dashboard paint.
-    wireClientsTabNav();
-    // M4.3 commit E — probe the contractor surface for
-    // contractors. Same flag gate; surfaces a "Your client
-    // events" link in the sidebar when the contractor has at
-    // least one assigned visible event.
-    wireContractorClientsTabNav();
+    return;
   }
+  // M4.2 slice D — contractor root view.
+  //
+  // Contractors landing on /dashboard see the new three-card
+  // surface (My Profile / My Clients / Team-placeholder)
+  // instead of the lead-shell + "Select a contractor to view
+  // their coaching record." placeholder. Closes M4.3 follow-up
+  // #7 from the E smoke.
+  if (state.actor && state.actor.role === 'contractor') {
+    await renderContractorDashboardRoot();
+    return;
+  }
+  renderDashboardView();
+  await loadContractors();
+  // M4.3 commit C — probe the Clients-tab flag for leads and
+  // surface the sidebar nav entry if M4_CLIENTS_ENABLED is on.
+  // Background work; doesn't block the dashboard paint.
+  wireClientsTabNav();
+  // M4.3 commit E — probe the contractor surface for
+  // contractors. Same flag gate; surfaces a "Your client
+  // events" link in the sidebar when the contractor has at
+  // least one assigned visible event.
+  //
+  // Kept here as a no-op for non-contractor actors: the
+  // function returns early when role != 'contractor'.
+  wireContractorClientsTabNav();
 }
 
 // --- Init ------------------------------------------------------------
@@ -3078,6 +3092,13 @@ async function init() {
     await renderContractorClientsTab(contractorParams);
     return;
   }
+  // M4.2 slice D — Profile editor route. Matches
+  // /dashboard/profile. Subject-authored; the server's
+  // editable=true flag gates form interactivity.
+  if (PROFILE_EDITOR_PATH_RE.test(window.location.pathname)) {
+    await renderProfileEditorView();
+    return;
+  }
   await routeByRole();
 }
 
@@ -4282,6 +4303,306 @@ async function wireContractorClientsTabNav() {
   } catch (err) {
     if (err && err.status === 404) return;
     console.warn('M4.3 contractor nav probe failed:', err);
+  }
+}
+
+// ============================================================
+// M4.2 slice D — Contractor dashboard root + Profile editor
+// ============================================================
+//
+// Two surfaces:
+//
+//   * renderContractorDashboardRoot — replaces the lead-shell
+//     placeholder for contractor actors landing on /dashboard.
+//     Three cards: My Profile, My Clients (only when
+//     /api/me/client-events returns ≥1 event), Team
+//     (placeholder until M4.1 ships).
+//
+//   * renderProfileEditorView — the /dashboard/profile editor
+//     used by both contractors and leads to manage their own
+//     profile. Subject-authored; the server's editable=true
+//     flag on the GET response gates form interactivity.
+//
+// Both surfaces fetch /api/me/profile and respect the
+// generatedAvatar fallback for empty profile_photo_url
+// (A3 binding — empty MUST NOT block save; the avatar is
+// derived deterministically from the display name).
+
+const PROFILE_EDITOR_PATH_RE = /^\/dashboard\/profile\/?$/;
+
+// generatedAvatar paints initials + a deterministic gradient
+// into the supplied container. The gradient is hashed from the
+// display name so the same person always renders the same
+// avatar. Used as both the empty-state fallback and the
+// "image failed to load" fallback (an <img> in the parent
+// fires an onerror that swaps in this fragment).
+function generatedAvatar(container, name) {
+  if (!container) return;
+  container.innerHTML = '';
+  const initial = (name || '?').trim().charAt(0).toUpperCase() || '?';
+  // Hash the name into [0, 360) for the gradient hue.
+  let hash = 0;
+  const s = (name || '').toLowerCase();
+  for (let i = 0; i < s.length; i++) {
+    hash = (hash * 31 + s.charCodeAt(i)) % 360;
+  }
+  const h1 = hash;
+  const h2 = (hash + 60) % 360;
+  container.style.background =
+    'linear-gradient(135deg, hsl(' + h1 + ' 70% 55%) 0%, hsl(' + h2 + ' 70% 60%) 100%)';
+  container.style.color = '#fff';
+  container.style.display = 'grid';
+  container.style.placeItems = 'center';
+  container.style.fontFamily = 'var(--font-display, serif)';
+  container.style.fontWeight = '500';
+  container.textContent = initial;
+  container.dataset.generatedAvatar = '1';
+}
+
+// paintAvatar renders profile_photo_url if present, falling
+// back to generatedAvatar on empty or on image-load failure.
+// The fallback shape is what the M4.2 design body §6 calls
+// the "gradient initials" default render.
+function paintAvatar(container, name, photoURL) {
+  if (!container) return;
+  if (photoURL) {
+    // Try to load the URL; if it fails (CSP refusal, offline,
+    // host since revoked), fall back to the generated avatar.
+    container.innerHTML = '';
+    container.style.background = '';
+    container.style.color = '';
+    container.style.display = '';
+    const img = document.createElement('img');
+    img.src = photoURL;
+    img.alt = name || 'avatar';
+    img.style.width = '100%';
+    img.style.height = '100%';
+    img.style.objectFit = 'cover';
+    img.style.borderRadius = 'inherit';
+    img.onerror = () => generatedAvatar(container, name);
+    container.appendChild(img);
+    return;
+  }
+  generatedAvatar(container, name);
+}
+
+async function renderContractorDashboardRoot() {
+  // Hide every other top-level view.
+  hideAllTopLevel();
+  const root = $('#contractor-root-view');
+  if (!root) return;
+  root.hidden = false;
+
+  // Fetch profile + assigned-events in parallel.
+  let profile = null, events = null;
+  try {
+    profile = await api('GET', '/api/me/profile');
+  } catch (e) {
+    console.warn('contractor root: /api/me/profile:', e);
+  }
+  try {
+    events = await api('GET', '/api/me/client-events');
+  } catch (e) {
+    // 404 here means M4.3 kill switch is on OR role gate
+    // refused — either way the My Clients card stays hidden.
+    if (!(e && e.status === 404)) {
+      console.warn('contractor root: /api/me/client-events:', e);
+    }
+  }
+
+  // Greeting line — first name if available.
+  const displayName = (profile && profile.displayName) || (state.actor && state.actor.displayName) || '';
+  const firstName = displayName.split(' ')[0] || displayName;
+  $('#contractor-root-greeting').textContent = firstName
+    ? 'Hi, ' + firstName + '.'
+    : 'Your dashboard';
+
+  // Profile card.
+  $('#contractor-root-name').textContent = displayName || '—';
+  const titleEl = $('#contractor-root-title');
+  const locationEl = $('#contractor-root-location');
+  if (profile && profile.positionTitle) {
+    titleEl.textContent = profile.positionTitle;
+  } else {
+    titleEl.textContent = 'No profile yet';
+  }
+  if (profile && profile.currentLocation) {
+    locationEl.textContent = profile.currentLocation;
+    locationEl.hidden = false;
+  } else {
+    locationEl.textContent = '';
+    locationEl.hidden = true;
+  }
+  paintAvatar(
+    $('#contractor-root-avatar'),
+    displayName,
+    profile && profile.profilePhotoUrl
+  );
+
+  // My Clients card. Show count when events exist; show
+  // empty-state when the array is present but empty; hide
+  // both when /api/me/client-events refused.
+  const clientsCard = $('#contractor-root-clients-card');
+  const clientsEmpty = $('#contractor-root-clients-empty');
+  if (events && Array.isArray(events.events)) {
+    if (events.events.length > 0) {
+      clientsCard.hidden = false;
+      clientsEmpty.hidden = true;
+      const n = events.events.length;
+      $('#contractor-root-clients-count').textContent =
+        n + ' assigned event' + (n === 1 ? '' : 's');
+    } else {
+      clientsCard.hidden = true;
+      clientsEmpty.hidden = false;
+    }
+  } else {
+    clientsCard.hidden = true;
+    clientsEmpty.hidden = true;
+  }
+}
+
+async function renderProfileEditorView() {
+  hideAllTopLevel();
+  const root = $('#profile-editor-view');
+  if (!root) return;
+  root.hidden = false;
+
+  // Always GET /api/me/profile — this editor is self-only in
+  // v1. A future "edit someone else's profile" surface would
+  // load a different endpoint and rely on editable=false to
+  // disable controls.
+  let profile;
+  try {
+    profile = await api('GET', '/api/me/profile');
+  } catch (e) {
+    console.error('profile editor: GET failed:', e);
+    return;
+  }
+
+  // Header — name + role + avatar.
+  $('#profile-editor-name').textContent = profile.displayName || '—';
+  $('#profile-editor-role').textContent = profile.role || '';
+  paintAvatar($('#profile-editor-avatar'), profile.displayName, profile.profilePhotoUrl);
+
+  // Populate form fields from the server response.
+  const setVal = (sel, v) => {
+    const el = $(sel);
+    if (el) el.value = v == null ? '' : v;
+  };
+  setVal('#profile-editor-photo-url', profile.profilePhotoUrl);
+  setVal('#profile-editor-position-title', profile.positionTitle);
+  setVal('#profile-editor-hometown', profile.hometown);
+  setVal('#profile-editor-current-location', profile.currentLocation);
+  setVal('#profile-editor-timezone', profile.timezone);
+  setVal('#profile-editor-hire-date', profile.hireDate);
+  setVal('#profile-editor-about-me', profile.aboutMe);
+  setVal('#profile-editor-phone', profile.phone);
+  const phoneFlag = $('#profile-editor-phone-visible-to-lead');
+  if (phoneFlag) {
+    phoneFlag.checked = !!profile.phoneVisibleToLead;
+  }
+
+  // Form interactivity: if the server denied edit (e.g.
+  // future "view someone else's profile" route reuses this
+  // DOM), disable every input. v1 always has editable=true
+  // here.
+  const editable = profile.editable !== false;
+  for (const el of document.querySelectorAll('#profile-editor-form input, #profile-editor-form textarea')) {
+    el.disabled = !editable;
+  }
+  $('#profile-editor-save').disabled = !editable;
+
+  wireProfileEditorSave();
+}
+
+function wireProfileEditorSave() {
+  const btn = $('#profile-editor-save');
+  const cancel = $('#profile-editor-cancel');
+  const status = $('#profile-editor-status');
+  if (!btn || !status) return;
+  // Idempotent re-binding via dataset flag.
+  if (btn._profileSaveWired) return;
+  btn._profileSaveWired = true;
+
+  if (cancel) {
+    cancel.addEventListener('click', () => {
+      history.pushState({}, '', '/dashboard');
+      routeByRole();
+    });
+  }
+
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    status.textContent = 'Saving…';
+    status.classList.remove('profile-editor__status--error');
+    status.classList.remove('profile-editor__status--ok');
+    const body = collectProfileFields();
+    try {
+      const refreshed = await api('PATCH', '/api/me/profile', body);
+      // Repaint the header avatar + role from the server's
+      // post-state. The form values themselves stay as the
+      // user typed them — the API may have normalised some
+      // (e.g. NULLIF on empty strings) but the displayed
+      // form should not flicker.
+      paintAvatar($('#profile-editor-avatar'),
+        refreshed.displayName, refreshed.profilePhotoUrl);
+      status.textContent = 'Saved.';
+      status.classList.add('profile-editor__status--ok');
+    } catch (e) {
+      if (e && e.code === 'invalid_input') {
+        status.textContent = e.message || 'Invalid input.';
+      } else {
+        status.textContent = 'Could not save. Please try again.';
+      }
+      status.classList.add('profile-editor__status--error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+
+// collectProfileFields reads every field on the editor form
+// and returns a PATCH body. Each text field is always
+// emitted as a *string* (possibly empty) so the service can
+// distinguish "set to empty" from "omitted" — the server
+// stores empty as NULL via NULLIF, but the wire shape is
+// explicit. The checkbox is sent as a *bool*.
+function collectProfileFields() {
+  const get = (sel) => {
+    const el = $(sel);
+    return el ? el.value : '';
+  };
+  const out = {
+    profilePhotoUrl:   get('#profile-editor-photo-url'),
+    positionTitle:     get('#profile-editor-position-title'),
+    hometown:          get('#profile-editor-hometown'),
+    currentLocation:   get('#profile-editor-current-location'),
+    timezone:          get('#profile-editor-timezone'),
+    hireDate:          get('#profile-editor-hire-date'),
+    aboutMe:           get('#profile-editor-about-me'),
+    phone:             get('#profile-editor-phone'),
+  };
+  const phoneFlag = $('#profile-editor-phone-visible-to-lead');
+  if (phoneFlag) {
+    out.phoneVisibleToLead = !!phoneFlag.checked;
+  }
+  return out;
+}
+
+// hideAllTopLevel hides every main-level view. M4.2 needs
+// to hide the lead-shell + queue + meeting-detail + clients
+// views before painting the contractor root or the editor.
+// Other top-level renderers (renderClientsView,
+// renderContractorClientsTab) already do this inline; this
+// helper centralises the list for M4.2's two new views.
+function hideAllTopLevel() {
+  for (const id of [
+    '#signin-view', '#layout', '#queue-view', '#meeting-detail-view',
+    '#clients-view', '#contractor-clients-view',
+    '#contractor-root-view', '#profile-editor-view',
+  ]) {
+    const el = $(id);
+    if (el) el.hidden = true;
   }
 }
 

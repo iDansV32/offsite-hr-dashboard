@@ -912,6 +912,156 @@
     <p class="clients-view__notfound" id="contractor-clients-notfound" hidden>This event is not available.</p>
   </main>
 
+  <!-- M4.2 slice D — contractor dashboard root.
+       Replaces the lead-shell placeholder when the actor's
+       role is 'contractor' AND the URL is `/dashboard` (or
+       `/`). Three cards: My Profile, My Clients (only when
+       /api/me/client-events returns a non-empty list), Team
+       (placeholder until M4.1 ships). No coaching surface,
+       no notes, no aggregated counts beyond the assigned-
+       events tally. -->
+  <main class="contractor-root" id="contractor-root-view" hidden>
+    <header class="contractor-root__header">
+      <h1 class="contractor-root__title" id="contractor-root-greeting">Your dashboard</h1>
+      <p class="contractor-root__sub">Quick links into the surfaces you have access to.</p>
+    </header>
+
+    <section class="contractor-root__cards">
+      <!-- My Profile card -->
+      <article class="contractor-root__card" id="contractor-root-profile-card">
+        <div class="contractor-root__card-head">
+          <div class="contractor-root__avatar" id="contractor-root-avatar"></div>
+          <div class="contractor-root__card-id">
+            <h2 class="contractor-root__card-name" id="contractor-root-name">—</h2>
+            <p class="contractor-root__card-sub" id="contractor-root-title">No profile yet</p>
+            <p class="contractor-root__card-sub" id="contractor-root-location"></p>
+          </div>
+        </div>
+        <div class="contractor-root__card-actions">
+          <a class="contractor-root__card-link" id="contractor-root-profile-link"
+             href="/dashboard/profile">Edit your profile →</a>
+        </div>
+      </article>
+
+      <!-- My Clients card. Hidden if /api/me/client-events
+           returns 0 visible events; shown otherwise with the
+           count. -->
+      <article class="contractor-root__card" id="contractor-root-clients-card" hidden>
+        <h2 class="contractor-root__card-name">My Clients</h2>
+        <p class="contractor-root__card-sub" id="contractor-root-clients-count">—</p>
+        <div class="contractor-root__card-actions">
+          <a class="contractor-root__card-link" id="contractor-root-clients-link"
+             href="/dashboard/client-events">View assigned events →</a>
+        </div>
+      </article>
+
+      <!-- My Clients empty state -->
+      <article class="contractor-root__card contractor-root__card--empty"
+               id="contractor-root-clients-empty" hidden>
+        <h2 class="contractor-root__card-name">My Clients</h2>
+        <p class="contractor-root__card-sub">No assigned client events yet.</p>
+      </article>
+
+      <!-- Team card (placeholder until M4.1 ships). -->
+      <article class="contractor-root__card contractor-root__card--placeholder"
+               id="contractor-root-team-card">
+        <h2 class="contractor-root__card-name">My Team</h2>
+        <p class="contractor-root__card-sub">Team page coming next.</p>
+      </article>
+    </section>
+  </main>
+
+  <!-- M4.2 slice D — Profile editor.
+       Subject-authored. Editable only when the server's
+       /api/me/profile response carries editable=true (which
+       it always does for /api/me/profile; the capability
+       flag exists so a future "view someone else's profile"
+       surface can reuse this DOM without acquiring write
+       affordances). -->
+  <main class="profile-editor" id="profile-editor-view" hidden>
+    <p class="profile-editor__back-row">
+      <a class="profile-editor__back" id="profile-editor-back" href="/dashboard">← Back to dashboard</a>
+    </p>
+
+    <header class="profile-editor__header">
+      <div class="profile-editor__avatar" id="profile-editor-avatar"></div>
+      <div>
+        <h1 class="profile-editor__name" id="profile-editor-name">—</h1>
+        <p class="profile-editor__role" id="profile-editor-role"></p>
+      </div>
+    </header>
+
+    <form class="profile-editor__form" id="profile-editor-form" data-profile-editor-form="1">
+      <div class="profile-editor__grid">
+        <label class="profile-editor__field">
+          <span class="profile-editor__label">Photo URL (HTTPS, optional)</span>
+          <input type="url" id="profile-editor-photo-url" autocomplete="off"
+                 placeholder="https://gravatar.com/avatar/...">
+          <span class="profile-editor__help">
+            Allowed hosts: gravatar.com, googleusercontent.com, offsite.com.
+            Leave empty for a generated avatar.
+          </span>
+        </label>
+
+        <label class="profile-editor__field">
+          <span class="profile-editor__label">Position / title</span>
+          <input type="text" id="profile-editor-position-title" maxlength="200" autocomplete="off">
+        </label>
+
+        <label class="profile-editor__field">
+          <span class="profile-editor__label">Hometown</span>
+          <input type="text" id="profile-editor-hometown" maxlength="200" autocomplete="off">
+        </label>
+
+        <label class="profile-editor__field">
+          <span class="profile-editor__label">Current location</span>
+          <input type="text" id="profile-editor-current-location" maxlength="200" autocomplete="off">
+        </label>
+
+        <label class="profile-editor__field">
+          <span class="profile-editor__label">Timezone</span>
+          <input type="text" id="profile-editor-timezone" maxlength="64"
+                 placeholder="e.g. Europe/Berlin" autocomplete="off">
+        </label>
+
+        <label class="profile-editor__field">
+          <span class="profile-editor__label">Hire date (YYYY-MM-DD)</span>
+          <input type="date" id="profile-editor-hire-date" autocomplete="off">
+        </label>
+
+        <label class="profile-editor__field profile-editor__field--wide">
+          <span class="profile-editor__label">About me (max 4000 chars)</span>
+          <textarea id="profile-editor-about-me" rows="6" maxlength="4000"></textarea>
+        </label>
+
+        <label class="profile-editor__field">
+          <span class="profile-editor__label">Phone (optional)</span>
+          <input type="tel" id="profile-editor-phone" maxlength="64" autocomplete="off">
+        </label>
+
+        <label class="profile-editor__field profile-editor__field--checkbox">
+          <input type="checkbox" id="profile-editor-phone-visible-to-lead"
+                 data-profile-phone-visible-to-lead="1">
+          <span class="profile-editor__label">
+            Let my lead see my phone number
+          </span>
+          <span class="profile-editor__help">
+            Off by default. Even when on, only your assigned lead sees it;
+            the team roster never shows phone numbers.
+          </span>
+        </label>
+      </div>
+
+      <div class="profile-editor__actions">
+        <button type="button" class="profile-editor__cancel"
+                id="profile-editor-cancel">Cancel</button>
+        <button type="button" class="profile-editor__save"
+                id="profile-editor-save" data-profile-save-btn="1">Save profile</button>
+        <span class="profile-editor__status" id="profile-editor-status"></span>
+      </div>
+    </form>
+  </main>
+
   <!-- Redaction request modal -->
   <div class="modal" id="redaction-modal" hidden>
     <div class="modal__backdrop" data-close-modal></div>

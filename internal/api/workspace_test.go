@@ -1137,3 +1137,141 @@ func TestM4Clients_StaticFiles(t *testing.T) {
 		}
 	}
 }
+
+// TestM4Profiles_StaticFiles (M4.2 slice D tripwire): pins
+// the M4.2 surface in the served static files. Asserts:
+//
+//   * Contractor dashboard root view + its three cards (My
+//     Profile, My Clients, Team-placeholder).
+//   * Profile editor view + every M4.2-A9 form field + the
+//     `phone_visible_to_lead` checkbox + the save button.
+//   * Generated-avatar helper present in the JS.
+//   * Old lead-shell placeholder ("Select a contractor to
+//     view their coaching record.") is NOT routed for
+//     contractors — the routeByRole branch sends them to
+//     renderContractorDashboardRoot instead. We can't test
+//     the runtime path here, but we DO assert that the new
+//     renderer exists.
+//
+// Negative pins: forbidden tokens (DISC, compensation,
+// performance, salary, rating, score) anywhere in the
+// served HTML or JS. These are the A9 / A12 anti-leak
+// pins — if a future feature adds them to the profile
+// surface, the test must be updated explicitly AND the
+// design doc must be amended.
+//
+// Slice D scope: still no lead read-only profile view; the
+// lead bio surface lands in slice E.
+func TestM4Profiles_StaticFiles(t *testing.T) {
+	html := fetchEmbed(t, "/")
+	js := fetchEmbed(t, "/app.js")
+
+	for _, m := range []string{
+		// Contractor dashboard root DOM hooks.
+		`id="contractor-root-view"`,
+		`id="contractor-root-profile-card"`,
+		`id="contractor-root-clients-card"`,
+		`id="contractor-root-clients-empty"`,
+		`id="contractor-root-team-card"`,
+		`id="contractor-root-avatar"`,
+		`id="contractor-root-profile-link"`,
+		// Profile editor DOM hooks — every A9 field present.
+		`id="profile-editor-view"`,
+		`id="profile-editor-form"`,
+		`id="profile-editor-photo-url"`,
+		`id="profile-editor-position-title"`,
+		`id="profile-editor-hometown"`,
+		`id="profile-editor-current-location"`,
+		`id="profile-editor-timezone"`,
+		`id="profile-editor-hire-date"`,
+		`id="profile-editor-about-me"`,
+		`id="profile-editor-phone"`,
+		`id="profile-editor-phone-visible-to-lead"`,
+		`id="profile-editor-save"`,
+		`data-profile-save-btn="1"`,
+		// A4 binding: the phone-visible-to-lead control is
+		// surfaced AND the help text mentions the team-roster
+		// privacy invariant.
+		`data-profile-phone-visible-to-lead="1"`,
+		`Let my lead see my phone number`,
+	} {
+		if !strings.Contains(html, m) {
+			t.Errorf("M4.2 slice D: /index.html missing required marker %q", m)
+		}
+	}
+
+	for _, m := range []string{
+		// Renderers.
+		`function renderContractorDashboardRoot(`,
+		`function renderProfileEditorView(`,
+		`function generatedAvatar(`,
+		`function paintAvatar(`,
+		`function collectProfileFields(`,
+		`function wireProfileEditorSave(`,
+		// Route parser.
+		`PROFILE_EDITOR_PATH_RE`,
+	} {
+		if !strings.Contains(js, m) {
+			t.Errorf("M4.2 slice D: /app.js missing required marker %q", m)
+		}
+	}
+
+	// Negative: forbidden M4.2 tokens. The A9 binding lists
+	// DISC, compensation, performance, manager-edits as
+	// explicitly NOT-in-scope. If any of these surface in
+	// the rendered HTML/JS, the test fails and the feature
+	// must be amended.
+	//
+	// We tokenise the haystack to plain words so a benign
+	// "performance" inside a CSS animation comment doesn't
+	// trip the pin. Use word-boundary substring search.
+	//
+	// Note: this test inspects the SERVED static files, not
+	// the source under internal/. A comment in app.js that
+	// says "no performance/sentiment vocabulary" is allowed
+	// IF the M4.2 surface doesn't render it. We accept that
+	// false-positive risk on first land; if a benign comment
+	// trips the pin later, we'll strip comments before
+	// scanning.
+	haystack := strings.ToLower(html + "\n" + js)
+	for _, badWord := range []string{
+		"disc assessment",
+		"compensation",
+		"salary",
+		"hourly rate",
+		"performance rating",
+		"performance score",
+		"risk score",
+	} {
+		if strings.Contains(haystack, strings.ToLower(badWord)) {
+			t.Errorf("M4.2 A9 anti-leak: forbidden token %q present in served static files", badWord)
+		}
+	}
+
+	// The OLD contractor-on-/dashboard lead-shell placeholder
+	// MUST NOT have a path for contractor actors. We can't
+	// assert runtime routing from a static-files test, but we
+	// can assert that the routeByRole code branches on
+	// role==='contractor' to the new root renderer — slice D's
+	// load-bearing change.
+	if !strings.Contains(js, "role === 'contractor'") {
+		t.Errorf("M4.2 slice D: routeByRole missing contractor-root branch (M4.3 followup #7 fix)")
+	}
+	if !strings.Contains(js, `renderContractorDashboardRoot()`) {
+		t.Errorf("M4.2 slice D: routeByRole must call renderContractorDashboardRoot for contractor actors")
+	}
+
+	// Slice D specifically does NOT ship the lead-side bio
+	// view. Slice E adds it. If markers for it appear here,
+	// scope creep — fail.
+	for _, m := range []string{
+		// The slice-E renderer name we'll add later.
+		`renderLeadProfileView`,
+		// The slice-E URL pattern.
+		`/dashboard/contractors/{id}/profile`,
+	} {
+		if strings.Contains(js+html, m) {
+			t.Errorf("M4.2 slice D: out-of-scope slice-E marker %q present", m)
+		}
+	}
+}

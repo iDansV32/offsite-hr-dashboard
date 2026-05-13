@@ -2620,3 +2620,225 @@ input:disabled, textarea:disabled, select:disabled, button:disabled {
 .event-detail__ledger-status--error {
   color: var(--danger-fg, #b3261e);
 }
+
+/* ============================================================
+   M4.2 slice D — Contractor dashboard root
+   ============================================================ */
+.contractor-root {
+  padding: 32px;
+  max-width: 960px;
+  margin: 0 auto;
+}
+.contractor-root__header {
+  margin-bottom: 24px;
+}
+.contractor-root__title {
+  margin: 0 0 6px;
+  font-size: 28px;
+  font-weight: 500;
+}
+.contractor-root__sub {
+  color: var(--ink-muted);
+  font-size: 14px;
+  margin: 0;
+}
+.contractor-root__cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px;
+}
+.contractor-root__card {
+  background: #fff;
+  border: 1px solid var(--clay-line, #e6e3df);
+  border-radius: 12px;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.contractor-root__card--placeholder {
+  background: var(--clay-bg-soft, #fafafa);
+  color: var(--ink-muted);
+}
+.contractor-root__card--empty {
+  font-style: italic;
+  color: var(--ink-muted);
+}
+.contractor-root__card-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.contractor-root__avatar {
+  width: 56px;
+  height: 56px;
+  border-radius: 12px;
+  flex-shrink: 0;
+  font-size: 24px;
+  overflow: hidden;
+}
+.contractor-root__card-id {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.contractor-root__card-name {
+  font-size: 17px;
+  font-weight: 500;
+  margin: 0;
+}
+.contractor-root__card-sub {
+  font-size: 13px;
+  color: var(--ink-muted);
+  margin: 0;
+}
+.contractor-root__card-actions {
+  margin-top: auto;
+}
+.contractor-root__card-link {
+  font-size: 13px;
+  color: var(--ember-600, #635bff);
+  text-decoration: none;
+}
+.contractor-root__card-link:hover {
+  text-decoration: underline;
+}
+
+/* ============================================================
+   M4.2 slice D — Profile editor
+   ============================================================ */
+.profile-editor {
+  padding: 32px;
+  max-width: 720px;
+  margin: 0 auto;
+}
+.profile-editor__back-row {
+  margin-bottom: 16px;
+}
+.profile-editor__back {
+  color: var(--ember-600, #635bff);
+  text-decoration: none;
+  font-size: 13px;
+}
+.profile-editor__back:hover {
+  text-decoration: underline;
+}
+.profile-editor__header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+.profile-editor__avatar {
+  width: 80px;
+  height: 80px;
+  border-radius: 16px;
+  flex-shrink: 0;
+  font-size: 36px;
+  overflow: hidden;
+}
+.profile-editor__name {
+  margin: 0 0 2px;
+  font-size: 24px;
+  font-weight: 500;
+}
+.profile-editor__role {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-muted);
+  text-transform: capitalize;
+}
+.profile-editor__form {
+  background: #fff;
+  border: 1px solid var(--clay-line, #e6e3df);
+  border-radius: 12px;
+  padding: 20px;
+}
+.profile-editor__grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px 18px;
+}
+.profile-editor__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.profile-editor__field--wide {
+  grid-column: 1 / -1;
+}
+.profile-editor__field--checkbox {
+  grid-column: 1 / -1;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 10px;
+}
+.profile-editor__field--checkbox input {
+  margin-top: 4px;
+}
+.profile-editor__field--checkbox .profile-editor__label {
+  margin: 0;
+  font-weight: 500;
+}
+.profile-editor__field--checkbox .profile-editor__help {
+  flex-basis: 100%;
+}
+.profile-editor__label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-soft);
+}
+.profile-editor__field input,
+.profile-editor__field textarea {
+  font: inherit;
+  font-size: 14px;
+  padding: 8px 10px;
+  border: 1px solid var(--clay-line, #e6e3df);
+  border-radius: 8px;
+  background: #fff;
+}
+.profile-editor__field textarea {
+  resize: vertical;
+}
+.profile-editor__help {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.profile-editor__actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px dashed var(--clay-line, #e6e3df);
+}
+.profile-editor__cancel,
+.profile-editor__save {
+  font: inherit;
+  font-size: 14px;
+  padding: 8px 16px;
+  border-radius: 8px;
+  border: 1px solid var(--clay-line, #e6e3df);
+  background: #fff;
+  cursor: pointer;
+}
+.profile-editor__save {
+  background: var(--ember-500, #4f46e5);
+  color: #fff;
+  border-color: transparent;
+}
+.profile-editor__save:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.profile-editor__status {
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+.profile-editor__status--ok {
+  color: var(--moss-700, #2f7d32);
+}
+.profile-editor__status--error {
+  color: var(--danger-fg, #b3261e);
+}
