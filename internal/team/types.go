@@ -84,6 +84,123 @@ type PodInput struct {
 	TeamID    uuid.UUID // uuid.Nil means "resolve actor's own team"
 }
 
+// ---- slice E — team pulse types ----
+
+// TeamPulse is the descriptive (Amendment 4 / §5.1) projection
+// of a team's recent pulse activity. The shape is intentionally
+// thin: three quantities (latest average, response rate, 8-week
+// trend) plus enough metadata for the UI to render the §5.5
+// empty / sparse states honestly.
+//
+// What this type DOES NOT carry, by design:
+//   * Free-text pulse bodies. Those live behind a separate
+//     M3.2a audit purpose and are NEVER read on the team-page
+//     surface.
+//   * Per-contractor metrics beyond the per-member filter case
+//     (which is a *lead-only* re-render of data the lead is
+//     already authorized to read under M3.2a).
+//   * Any qualitative label. See the slice-E static tripwire
+//     in team_pulse_test.go for the full banned-token list.
+//
+// MemberFilterID is uuid.Nil for the All Team view; on the
+// lead-side, the wire shape carries the selected member id
+// when the filter is active. The contractor surface MUST always
+// receive PerMemberAvailable=false and an empty MemberOptions
+// list (per §5.4 binding).
+type TeamPulse struct {
+	// LatestAverageRating is the mean of all responded likert
+	// answers from the latest weekly window with >= cohort floor
+	// (5) contributing responses. Nil when no data or when the
+	// latest window is below the floor. One decimal at render
+	// time; storage is float64.
+	LatestAverageRating *float64
+
+	// LatestAverageSuppressed is true iff a value exists but the
+	// cohort floor wasn't met; the wire keeps LatestAverageRating
+	// nil and the UI paints "—" with the §5.5 below-floor copy.
+	LatestAverageSuppressed bool
+
+	// ResponseRate is responded / (responded + expired) over the
+	// last 8 weeks. Both fields are surfaced so the UI can show
+	// "6/8 weekly pulses" rather than just a percentage band.
+	// Never-sent members are NOT in the denominator (§5.1).
+	ResponseRateResponded int
+	ResponseRateDenominator int // responded + expired
+
+	// TrendSeries is 8 weekly windows, oldest first. The Average
+	// is the unsuppressed average for that week; Suppressed is
+	// true when the cohort floor wasn't met for that week (the
+	// UI renders a greyed bar with the §5.5 below-floor copy).
+	TrendSeries []TeamPulseWeek
+
+	// PerMemberAvailable is true ONLY on the lead surface. The
+	// contractor surface MUST always carry false (§5.4).
+	PerMemberAvailable bool
+
+	// MemberFilterID is uuid.Nil for All Team; otherwise the
+	// person_id whose data the metrics were scoped to. The
+	// service refuses any non-team-member filter id (uniform
+	// 404) and any filter at all on the contractor surface.
+	MemberFilterID uuid.UUID
+
+	// MemberOptions is the list of teammates the lead may scope
+	// the metrics to (alphabetical by display name, leads
+	// themselves excluded — leads don't receive pulses). Empty
+	// for the contractor surface and for the empty / lead-only
+	// team shapes.
+	MemberOptions []TeamPulseMemberOption
+
+	// NeedsTeammate is true when the team has the lead but zero
+	// active contractors (§5.5 — "needs at least one teammate
+	// to compute"). The UI paints a dedicated empty-state copy.
+	NeedsTeammate bool
+
+	// NoData is true when the team has contractors but no pulse
+	// invitations have been sent yet. Distinct from
+	// NeedsTeammate; the §5.5 copy is different ("no team pulse
+	// data yet").
+	NoData bool
+}
+
+// TeamPulseWeek is one observation in the 8-week trend bar.
+type TeamPulseWeek struct {
+	WeekStart  time.Time
+	Average    float64
+	Suppressed bool
+}
+
+// TeamPulseMemberOption is one entry in the lead-side filter
+// dropdown.
+type TeamPulseMemberOption struct {
+	PersonID    uuid.UUID
+	DisplayName string
+}
+
+// ReadTeamPulseInput is the audited-fetch request shape.
+//
+// MemberFilterID is uuid.Nil for All Team. When non-Nil:
+//   * The actor MUST be the team's lead (contractors are
+//     §5.4-blocked from per-teammate filters).
+//   * The supplied id MUST be a current active contractor on
+//     the team; mismatches return uniform 404.
+//
+// Cross-team and non-member callers always get uniform 404.
+type ReadTeamPulseInput struct {
+	ActorID        uuid.UUID
+	RequestID      uuid.UUID
+	TeamID         uuid.UUID
+	MemberFilterID uuid.UUID // uuid.Nil = All Team
+}
+
+// kudosBodyMax, cohort floor, and trend-window constants. The
+// cohort floor matches the hr-dashboard-design-principles.md
+// locked default ("≥5 with delta suppression"); the trend
+// window is 8 weeks per §5.1.
+const (
+	teamPulseCohortFloor = 5
+	teamPulseTrendWeeks  = 8
+)
+
 // ---- slice D — kudos types ----
 
 // KudosPost is the per-row wire shape for a kudos thread row.

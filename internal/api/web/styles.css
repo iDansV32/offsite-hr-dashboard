@@ -3307,3 +3307,114 @@ input:disabled, textarea:disabled, select:disabled, button:disabled {
   border-radius: 4px;
   cursor: pointer;
 }
+
+/* ============================================================
+ * M4.1 slice E — Team pulse panel
+ * ============================================================
+ *
+ * Three flat tiles. No coloured threshold bands, no sentiment
+ * pills, no ranking — the §5.2 banned-vocabulary contract
+ * applies to CSS class names too. Trend bars are descriptive
+ * height only; greyed bars carry the below-floor signal.
+ */
+
+.team-view__pulse {
+  margin-top: 24px;
+  padding: 16px 20px;
+  border: 1px solid var(--clay-line, #e6e3df);
+  border-radius: 8px;
+  background: #fff;
+}
+.team-view__pulse-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.team-view__pulse-head .team-view__section-heading {
+  margin: 0;
+}
+.team-view__pulse-filter-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+.team-view__pulse-filter {
+  padding: 4px 8px;
+  border: 1px solid var(--clay-line, #e6e3df);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 13px;
+  background: #fff;
+}
+.team-view__pulse-empty {
+  margin: 12px 0;
+  padding: 12px;
+  background: var(--clay-pale, #f4f1ec);
+  border-radius: 6px;
+  font-size: 14px;
+  color: var(--ink-soft);
+  font-style: italic;
+}
+.team-view__pulse-tiles {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+.team-view__pulse-tile {
+  padding: 12px 14px;
+  background: #fafaf8;
+  border-radius: 6px;
+  min-height: 84px;
+}
+.team-view__pulse-tile-label {
+  font-size: 12px;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 6px;
+}
+.team-view__pulse-tile-value {
+  font-size: 28px;
+  font-weight: 600;
+  color: var(--ink-default);
+}
+.team-view__pulse-tile-sub {
+  font-size: 12px;
+  color: var(--ink-muted);
+  margin-top: 4px;
+}
+.team-view__pulse-tile--trend {
+  grid-column: 1 / -1;
+}
+.team-view__pulse-trend {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  height: 60px;
+  margin-top: 8px;
+}
+.team-view__pulse-trend-bar {
+  flex: 1;
+  background: var(--ink-default);
+  border-radius: 2px 2px 0 0;
+  min-height: 4px;
+  position: relative;
+}
+.team-view__pulse-trend-bar--suppressed {
+  background: var(--clay-line, #e6e3df);
+}
+.team-view__pulse-trend-bar--empty {
+  background: transparent;
+  border-bottom: 1px solid var(--clay-line, #e6e3df);
+  height: 1px;
+  align-self: flex-end;
+}
+.team-view__pulse-note {
+  margin-top: 12px;
+  font-size: 12px;
+  color: var(--ink-muted);
+  font-style: italic;
+}

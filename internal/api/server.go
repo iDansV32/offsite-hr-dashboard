@@ -561,6 +561,14 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("GET /api/team",                 s.handleGetMyTeam)
 	apiMux.HandleFunc("GET /api/teams/{teamId}",       s.handleGetExplicitTeam)
 
+	// M4.1 slice E — team pulse aggregate (descriptive metrics
+	// only; no free-text bodies). Default = All Team; lead may
+	// pass ?memberId={contractorId} for the per-teammate
+	// filter. Contractors are §5.4-blocked from per-teammate
+	// scoping. Audits one team_view auth + delivery pair per
+	// fetch (A3); no new audit purpose.
+	apiMux.HandleFunc("GET /api/teams/{teamId}/pulse", s.handleGetTeamPulse)
+
 	// M4.1 slice D — Kudos thread (create + read + tombstone).
 	// GET    /api/teams/{teamId}/kudos          — list page
 	// POST   /api/teams/{teamId}/kudos          — create

@@ -32,6 +32,18 @@ import (
 // fields without changing the JSON keys.
 
 // handleGetMyTeam serves GET /api/team.
+//
+// A3 binding: one team_view audit pair per /api/team fetch.
+// Slice E does NOT inline pulse data on this response —
+// inlining would emit a second pair (the pulse fetch is its
+// own audited unit). The UI fetches /api/teams/{teamId}/pulse
+// separately; that GET earns its own pair. The kudos thread
+// follows the same pattern (slice D).
+//
+// What this response DOES carry for the pulse field: a
+// "ready" status stub with empty slices, signalling the UI
+// to call /pulse for the live metrics. Same shape as the
+// kudos stub.
 func (s *Server) handleGetMyTeam(w http.ResponseWriter, r *http.Request) {
 	actor, _ := actorFromContext(r.Context())
 	in := team.PodInput{
@@ -51,8 +63,9 @@ func (s *Server) handleGetMyTeam(w http.ResponseWriter, r *http.Request) {
 		writeServerError(w, err)
 		return
 	}
+	view := projectTeam(pod)
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, projectTeam(pod))
+	writeJSON(w, http.StatusOK, view)
 }
 
 // handleGetExplicitTeam serves GET /api/teams/{teamId}.
@@ -94,22 +107,24 @@ func (s *Server) handleGetExplicitTeam(w http.ResponseWriter, r *http.Request) {
 		writeServerError(w, err)
 		return
 	}
+	// A3: one team_view audit pair per fetch. Pulse data is
+	// not inlined; the UI calls /api/teams/{teamId}/pulse
+	// separately, which earns its own pair.
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, projectTeam(pod))
 }
 
-// projectTeam renders a team.Pod into the wire shape. Posts is
-// always an empty slice (never nil) so the client renderer can
-// iterate without a null-check. Slice D ships the dedicated
-// kudos endpoint; GET /api/team still returns a coming_soon
-// stub here (the team-detail call doesn't inline the thread —
-// the UI fetches it separately, which earns its own audit
-// pair per §A3).
+// projectTeam renders a team.Pod into the wire shape. Slice E
+// keeps pulse data OUT of this response (A3: one team_view
+// audit pair per fetch). The pulse field carries a "ready"
+// stub with empty slices; the UI knows to call /api/teams/
+// {teamId}/pulse for the live metrics (mirrors the slice-D
+// kudos pattern).
 func projectTeam(pod *team.Pod) teamView {
 	if pod == nil {
 		return teamView{
 			Members: []teamMemberView{},
-			Pulse:   teamPulseStub{Status: "coming_soon"},
+			Pulse:   emptyTeamPulseStub("ready"),
 			Kudos:   teamKudosStub{Status: "ready", Posts: []kudosPostView{}},
 		}
 	}
@@ -117,7 +132,7 @@ func projectTeam(pod *team.Pod) teamView {
 		NoActiveTeam: pod.NoActiveTeam,
 		MemberCount:  pod.MemberCount,
 		Members:      make([]teamMemberView, 0, len(pod.Members)),
-		Pulse:        teamPulseStub{Status: "coming_soon"},
+		Pulse:        emptyTeamPulseStub("ready"),
 		Kudos:        teamKudosStub{Status: "ready", Posts: []kudosPostView{}},
 	}
 	if pod.TeamID != uuid.Nil {
@@ -307,6 +322,123 @@ func (s *Server) handleDeleteKudos(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, projectKudosPost(*post))
+}
+
+// emptyTeamPulseStub returns the default-empty pulse shape so
+// every team-detail response carries non-nil JSON slices (the
+// UI iterates without null-checks).
+func emptyTeamPulseStub(status string) teamPulseStub {
+	return teamPulseStub{
+		Status:        status,
+		TrendSeries:   []teamPulseWeekView{},
+		MemberOptions: []teamPulseMemberOption{},
+	}
+}
+
+// projectTeamPulse renders a team.TeamPulse into the wire
+// shape. NeedsTeammate / NoData are surfaced on dedicated
+// boolean keys so the UI can branch on those before painting
+// the metric tiles.
+func projectTeamPulse(p *team.TeamPulse) teamPulseStub {
+	if p == nil {
+		return emptyTeamPulseStub("ready")
+	}
+	out := teamPulseStub{
+		Status:                  "ready",
+		LatestAverageRating:     p.LatestAverageRating,
+		LatestAverageSuppressed: p.LatestAverageSuppressed,
+		ResponseRateResponded:   p.ResponseRateResponded,
+		ResponseRateDenominator: p.ResponseRateDenominator,
+		TrendSeries:             make([]teamPulseWeekView, 0, len(p.TrendSeries)),
+		PerMemberAvailable:      p.PerMemberAvailable,
+		MemberOptions:           make([]teamPulseMemberOption, 0, len(p.MemberOptions)),
+		NeedsTeammate:           p.NeedsTeammate,
+		NoData:                  p.NoData,
+	}
+	for _, w := range p.TrendSeries {
+		out.TrendSeries = append(out.TrendSeries, teamPulseWeekView{
+			WeekStart:  w.WeekStart.UTC().Format("2006-01-02"),
+			Average:    roundOneDecimal(w.Average),
+			Suppressed: w.Suppressed,
+		})
+	}
+	for _, o := range p.MemberOptions {
+		out.MemberOptions = append(out.MemberOptions, teamPulseMemberOption{
+			PersonID:    o.PersonID.String(),
+			DisplayName: o.DisplayName,
+		})
+	}
+	if p.MemberFilterID != uuid.Nil {
+		out.MemberFilterID = p.MemberFilterID.String()
+	}
+	if p.LatestAverageRating != nil {
+		// One-decimal rounding at the wire layer so the UI
+		// doesn't try to format floats.
+		rounded := roundOneDecimal(*p.LatestAverageRating)
+		out.LatestAverageRating = &rounded
+	}
+	return out
+}
+
+// roundOneDecimal rounds to one decimal place (half-up).
+func roundOneDecimal(v float64) float64 {
+	if v < 0 {
+		return -roundOneDecimal(-v)
+	}
+	return float64(int(v*10+0.5)) / 10
+}
+
+// handleGetTeamPulse serves GET
+// /api/teams/{teamId}/pulse[?memberId=...].
+//
+// Wire shape: teamPulseStub (same as the inline pulse field
+// on /api/team). Members of the team see the All Team aggregate
+// by default. memberId is lead-only:
+//
+//   * lead + valid teammate id → per-member metrics (mirrors
+//     the M3.2a per-contractor pulse view; no new audit purpose).
+//   * lead + non-team-member id → uniform 404.
+//   * contractor + any memberId → uniform 404 (§5.4 binding).
+//
+// Audits one team_view auth + delivery pair per fetch (A3).
+func (s *Server) handleGetTeamPulse(w http.ResponseWriter, r *http.Request) {
+	actor, _ := actorFromContext(r.Context())
+	teamID, err := uuid.Parse(r.PathValue("teamId"))
+	if err != nil {
+		writeNotFound(w)
+		return
+	}
+	in := team.ReadTeamPulseInput{
+		ActorID:   actor.PersonID,
+		RequestID: uuid.New(),
+		TeamID:    teamID,
+	}
+	if m := r.URL.Query().Get("memberId"); m != "" {
+		mid, parseErr := uuid.Parse(m)
+		if parseErr != nil {
+			// Don't echo "memberId malformed" — keep the uniform
+			// 404 envelope so a probe of the query-param shape
+			// reveals nothing.
+			writeNotFound(w)
+			return
+		}
+		in.MemberFilterID = mid
+	}
+	pulse, err := team.ReadTeamPulse(r.Context(), s.pool, in)
+	if err != nil {
+		if errors.Is(err, team.ErrInvalidInput) {
+			writeInvalidInput(w, err.Error())
+			return
+		}
+		if errors.Is(err, team.ErrUniformNotFound) {
+			writeNotFound(w)
+			return
+		}
+		writeServerError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, projectTeamPulse(pulse))
 }
 
 // projectKudosPost renders a team.KudosPost into the wire

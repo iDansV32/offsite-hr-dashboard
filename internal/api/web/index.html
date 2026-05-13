@@ -1196,12 +1196,48 @@
       </p>
     </section>
 
-    <!-- Pulse panel stub. Slice E lands the live data. -->
-    <section class="team-view__pulse-stub" id="team-view-pulse-stub"
-             aria-label="Team pulse (coming soon)">
-      <h2 class="team-view__section-heading">Team pulse</h2>
-      <p class="team-view__panel-stub-copy" id="team-view-pulse-stub-copy">
-        Team pulse will appear here once this slice is enabled.
+    <!-- M4.1 slice E — Team pulse aggregate.
+         Three descriptive metric tiles (latest average, response
+         rate, 8-week trend) plus the lead-only per-teammate
+         filter (§5.3 / §5.4 binding). Contractors never see the
+         filter dropdown. The descriptive-only contract is pinned
+         by the slice-E static tripwire. -->
+    <section class="team-view__pulse" id="team-view-pulse"
+             aria-labelledby="team-view-pulse-heading">
+      <div class="team-view__pulse-head">
+        <h2 class="team-view__section-heading" id="team-view-pulse-heading">Team pulse</h2>
+        <label class="team-view__pulse-filter-label" id="team-view-pulse-filter-label" hidden>
+          <span class="team-view__pulse-filter-label-text">Show</span>
+          <select class="team-view__pulse-filter" id="team-view-pulse-filter">
+            <option value="">All team</option>
+          </select>
+        </label>
+      </div>
+
+      <p class="team-view__pulse-empty" id="team-view-pulse-empty" hidden></p>
+
+      <div class="team-view__pulse-tiles" id="team-view-pulse-tiles">
+        <div class="team-view__pulse-tile">
+          <div class="team-view__pulse-tile-label">Latest team average</div>
+          <div class="team-view__pulse-tile-value" id="team-view-pulse-average">—</div>
+          <div class="team-view__pulse-tile-sub" id="team-view-pulse-average-sub"></div>
+        </div>
+        <div class="team-view__pulse-tile">
+          <div class="team-view__pulse-tile-label">Response rate</div>
+          <div class="team-view__pulse-tile-value" id="team-view-pulse-response-rate">—</div>
+          <div class="team-view__pulse-tile-sub" id="team-view-pulse-response-rate-sub"></div>
+        </div>
+        <div class="team-view__pulse-tile team-view__pulse-tile--trend">
+          <div class="team-view__pulse-tile-label">Trend · last 8 weeks</div>
+          <div class="team-view__pulse-trend" id="team-view-pulse-trend"></div>
+        </div>
+      </div>
+
+      <p class="team-view__pulse-note">
+        Team average over the last 8 weeks, computed from responded
+        weekly pulses. Response rate is responded over invitations
+        sent. Missing or expired pulses are not counted as either
+        positive or negative.
       </p>
     </section>
 

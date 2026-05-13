@@ -130,9 +130,13 @@ func TestTeam_LeadReadsOwnTeam_HappyPath(t *testing.T) {
 	if got.MemberCount != 3 {
 		t.Errorf("memberCount: got %d, want 3", got.MemberCount)
 	}
-	// Stub panels.
-	if got.Pulse.Status != "coming_soon" {
-		t.Errorf("pulse.status: got %q, want coming_soon", got.Pulse.Status)
+	// Stub panels. Slice E flipped pulse from "coming_soon"
+	// to "ready" — the live thread surface lives at the
+	// dedicated /api/teams/{teamId}/pulse endpoint; the
+	// field on /api/team carries the status sentinel so the
+	// UI knows to call /pulse separately (mirrors kudos).
+	if got.Pulse.Status != "ready" {
+		t.Errorf("pulse.status: got %q, want ready", got.Pulse.Status)
 	}
 	// Slice D flipped the kudos stub status from "coming_soon"
 	// to "ready" — the live thread surface lives at the
@@ -451,7 +455,10 @@ func readRepoFile(t *testing.T, rel string) string {
 // TestTeam_StaticTripwire_DOMHooks: the team-view DOM is
 // present in index.html with the elements the renderer reads.
 // Slice D replaced the kudos stub with the live composer +
-// thread; the pulse stub stays until slice E ships.
+// thread; slice E replaced the pulse stub with the live
+// aggregate panel. Both slices' DOM hooks are pinned by the
+// kudos + pulse tripwires in their own files; this test
+// covers the slice-C scaffolding that survives.
 func TestTeam_StaticTripwire_DOMHooks(t *testing.T) {
 	html := readRepoFile(t, "internal/api/web/index.html")
 	required := []string{
@@ -461,11 +468,8 @@ func TestTeam_StaticTripwire_DOMHooks(t *testing.T) {
 		`id="team-view-roster-list"`,
 		`id="team-view-roster-empty"`,
 		`id="team-view-no-team"`,
-		`id="team-view-pulse-stub"`,
 		`href="/dashboard/team"`,
 		`id="sidebar-team-link"`,
-		// Slice C pulse stub copy still present.
-		`Team pulse will appear here once this slice is enabled`,
 	}
 	for _, want := range required {
 		if !strings.Contains(html, want) {
@@ -559,45 +563,12 @@ func TestTeam_StaticTripwire_ForbiddenVocab(t *testing.T) {
 // the slice-D scope contract: no PATCH/edit, no anonymous, no
 // Slack, no reactions.)
 
-// TestTeam_StaticTripwire_NoPulseFilterUI: slice C ships pulse
-// as a stub. The team section MUST NOT contain a per-teammate
-// filter dropdown or pulse-aggregate fetch.
-func TestTeam_StaticTripwire_NoPulseFilterUI(t *testing.T) {
-	html := readRepoFile(t, "internal/api/web/index.html")
-	teamSection := sliceBetween(t, html,
-		`<!-- M4.1 slice C — Team / Pod page.`,
-		`<!-- Redaction request modal -->`)
-	if teamSection == "" {
-		t.Fatal("team section not found in index.html")
-	}
-	js := readRepoFile(t, "internal/api/web/app.js")
-	teamJSSection := sliceBetween(t, js,
-		"// ============================================================\n// M4.1 slice C — Team / Pod page",
-		`document.addEventListener('DOMContentLoaded', init);`)
-	if teamJSSection == "" {
-		t.Fatal("team JS section not found in app.js")
-	}
-	// Pulse-filter markers — these are the ids/copy that slice
-	// E would introduce. Slice D's kudos composer uses a single
-	// <select> for mentions, which doesn't match any pulse-
-	// specific id below.
-	for _, b := range []string{
-		`id="team-view-pulse-filter"`,
-		`team-view-pulse-trend`,
-		`team-view-pulse-average`,
-		`team-view-pulse-response-rate`,
-	} {
-		if strings.Contains(teamSection, b) {
-			t.Errorf("team section contains pulse marker %q (deferred to slice E)", b)
-		}
-	}
-	// No pulse-aggregate API call in the team JS section.
-	for _, b := range []string{"team-pulse", "/api/team/pulse", "team_pulse"} {
-		if strings.Contains(teamJSSection, b) {
-			t.Errorf("team JS section references pulse-aggregate marker %q (deferred to slice E)", b)
-		}
-	}
-}
+// (TestTeam_StaticTripwire_NoPulseFilterUI was retired in
+// slice E — the pulse panel + per-teammate filter are now
+// legitimate content. See team_pulse_test.go's
+// TestPulse_StaticTripwire_* for the slice-E scope contract:
+// no free-text leak, no banned vocabulary, no new audit
+// purpose.)
 
 // sliceBetween returns the substring of `s` between the first
 // occurrence of `start` and the next occurrence of `end` (after

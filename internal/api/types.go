@@ -846,12 +846,48 @@ type teamLeadView struct {
 	DisplayName string `json:"displayName"`
 }
 
-// teamPulseStub is the slice-C placeholder for the pulse
-// panel. Status is the only field populated today; slice E
-// flips the status and adds the metric fields under the same
-// key.
+// teamPulseStub is the slice-C/E pulse panel shape. Slice E
+// flipped status from "coming_soon" to "ready" and added the
+// metric fields. The wire keys are stable so a future amendment
+// can extend without versioning.
+//
+//   * LatestAverageRating is *float64 so a nil maps to JSON null
+//     (the cohort-floor suppression case); the UI paints "—"
+//     when null. One decimal at the wire layer.
+//   * ResponseRateResponded / Denominator are surfaced as raw
+//     integers so the UI can render "6 / 8" rather than a
+//     percentage band (mirrors M3.2a's ResponseRate shape).
+//   * TrendSeries has fixed length (8 weeks); each entry's
+//     Suppressed flag carries the below-floor signal.
+//   * PerMemberAvailable + MemberOptions are populated ONLY on
+//     the lead surface (§5.4). Contractors get an empty options
+//     list and PerMemberAvailable=false.
+//   * NeedsTeammate / NoData are the §5.5 empty-state signals.
+//
+// Free-text bodies are deliberately NOT on this shape.
 type teamPulseStub struct {
-	Status string `json:"status"`
+	Status                  string                   `json:"status"`
+	LatestAverageRating     *float64                 `json:"latestAverageRating"`
+	LatestAverageSuppressed bool                     `json:"latestAverageSuppressed"`
+	ResponseRateResponded   int                      `json:"responseRateResponded"`
+	ResponseRateDenominator int                      `json:"responseRateDenominator"`
+	TrendSeries             []teamPulseWeekView      `json:"trendSeries"`
+	PerMemberAvailable      bool                     `json:"perMemberAvailable"`
+	MemberFilterID          string                   `json:"memberFilterId,omitempty"`
+	MemberOptions           []teamPulseMemberOption  `json:"memberOptions"`
+	NeedsTeammate           bool                     `json:"needsTeammate"`
+	NoData                  bool                     `json:"noData"`
+}
+
+type teamPulseWeekView struct {
+	WeekStart  string  `json:"weekStart"`
+	Average    float64 `json:"average"`
+	Suppressed bool    `json:"suppressed"`
+}
+
+type teamPulseMemberOption struct {
+	PersonID    string `json:"personId"`
+	DisplayName string `json:"displayName"`
 }
 
 // teamKudosStub is the slice-C placeholder for the kudos

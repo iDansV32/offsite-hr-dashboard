@@ -4909,6 +4909,11 @@ function renderTeamPage(pod) {
     }
   }
 
+  // Pulse: render whatever the team-detail response inlined,
+  // then wire the filter dropdown (lead-only).
+  renderTeamPulse(pod.pulse || {});
+  wireTeamPulseFilter(pod.teamId);
+
   // Kudos: populate the mention dropdown from the roster, then
   // fetch the thread. The composer is wired once per render so
   // re-render doesn't double-bind. The thread fetch is async;
@@ -4916,6 +4921,180 @@ function renderTeamPage(pod) {
   populateKudosMentionOptions(pod);
   wireKudosComposer(pod.teamId);
   loadAndRenderKudos(pod.teamId);
+}
+
+// ----- M4.1 slice E — Team pulse -----
+//
+// The team-pulse panel renders three descriptive tiles plus an
+// 8-week trend strip. The renderer is split from the fetcher so
+// the filter dropdown (lead-only) can re-fetch and re-paint
+// without disturbing the rest of the page.
+//
+// Vocabulary contract: the panel copy stays descriptive only.
+// The static tripwire pins the full banned-token list at
+// build time — see team_pulse_test.go.
+
+state.teamPulse = {
+  teamId: null,
+};
+
+// renderTeamPulse paints the panel from a teamPulseStub wire
+// shape. Three sub-states drive the layout:
+//
+//   * needsTeammate=true  → empty-state copy, tiles hidden.
+//   * noData=true         → "no pulse data yet" copy, tiles
+//     hidden.
+//   * otherwise           → three tiles, trend bars, filter
+//     dropdown rendered for lead actors.
+function renderTeamPulse(pulse) {
+  const tiles = $('#team-view-pulse-tiles');
+  const empty = $('#team-view-pulse-empty');
+  const filterLabel = $('#team-view-pulse-filter-label');
+  const filterSel = $('#team-view-pulse-filter');
+
+  // Empty / sparse states.
+  if (pulse.needsTeammate) {
+    if (tiles) tiles.hidden = true;
+    if (empty) {
+      empty.textContent = 'Team pulse needs at least one teammate to compute.';
+      empty.hidden = false;
+    }
+    if (filterLabel) filterLabel.hidden = true;
+    return;
+  }
+  if (pulse.noData) {
+    if (tiles) tiles.hidden = true;
+    if (empty) {
+      empty.textContent = "No team pulse data yet. Once your team's weekly pulses start coming back, this panel will show averages and a response rate.";
+      empty.hidden = false;
+    }
+    // Filter still hidden — there's nothing to filter to.
+    if (filterLabel) filterLabel.hidden = true;
+    return;
+  }
+
+  if (empty) empty.hidden = true;
+  if (tiles) tiles.hidden = false;
+
+  // Latest average tile.
+  const avgEl = $('#team-view-pulse-average');
+  const avgSub = $('#team-view-pulse-average-sub');
+  if (avgEl) {
+    if (pulse.latestAverageRating != null) {
+      avgEl.textContent = (pulse.latestAverageRating).toFixed(1);
+      if (avgSub) avgSub.textContent = 'out of 5';
+    } else {
+      avgEl.textContent = '—';
+      if (avgSub) {
+        avgSub.textContent = pulse.latestAverageSuppressed
+          ? 'Below the privacy floor for this week.'
+          : '';
+      }
+    }
+  }
+
+  // Response-rate tile.
+  const rrEl = $('#team-view-pulse-response-rate');
+  const rrSub = $('#team-view-pulse-response-rate-sub');
+  if (rrEl) {
+    const num = pulse.responseRateResponded || 0;
+    const den = pulse.responseRateDenominator || 0;
+    if (den > 0) {
+      const pct = Math.round((num / den) * 100);
+      rrEl.textContent = pct + '%';
+      if (rrSub) rrSub.textContent = num + ' of ' + den + ' weekly pulses';
+    } else {
+      rrEl.textContent = '—';
+      if (rrSub) rrSub.textContent = 'No invitations sent in window';
+    }
+  }
+
+  // Trend strip.
+  const trendEl = $('#team-view-pulse-trend');
+  if (trendEl) {
+    trendEl.innerHTML = '';
+    const series = pulse.trendSeries || [];
+    for (const w of series) {
+      const bar = document.createElement('div');
+      if (w.average > 0 && !w.suppressed) {
+        bar.className = 'team-view__pulse-trend-bar';
+        // Map 1..5 onto a fraction of the bar's height.
+        const frac = Math.max(0, Math.min(1, w.average / 5));
+        bar.style.height = Math.round(frac * 100) + '%';
+        bar.title = 'Week of ' + w.weekStart + ' · ' + w.average.toFixed(1);
+      } else if (w.suppressed) {
+        bar.className = 'team-view__pulse-trend-bar team-view__pulse-trend-bar--suppressed';
+        bar.style.height = '40%';
+        bar.title = 'Below the privacy floor for this week — value suppressed.';
+      } else {
+        bar.className = 'team-view__pulse-trend-bar team-view__pulse-trend-bar--empty';
+        bar.title = 'No data for this week';
+      }
+      trendEl.appendChild(bar);
+    }
+  }
+
+  // Lead-only filter dropdown.
+  if (filterLabel && filterSel) {
+    if (pulse.perMemberAvailable) {
+      filterLabel.hidden = false;
+      // Repopulate the dropdown from the wire options.
+      filterSel.innerHTML = '';
+      const allOpt = document.createElement('option');
+      allOpt.value = '';
+      allOpt.textContent = 'All team';
+      filterSel.appendChild(allOpt);
+      for (const o of (pulse.memberOptions || [])) {
+        const opt = document.createElement('option');
+        opt.value = o.personId;
+        opt.textContent = o.displayName;
+        filterSel.appendChild(opt);
+      }
+      // Preserve the current selection across re-renders.
+      filterSel.value = pulse.memberFilterId || '';
+    } else {
+      filterLabel.hidden = true;
+    }
+  }
+}
+
+// wireTeamPulseFilter binds the filter dropdown to a GET
+// /api/teams/{teamId}/pulse?memberId=... call that re-paints
+// only the pulse panel. Idempotent — uses a dataset flag to
+// avoid double-wiring across re-renders.
+function wireTeamPulseFilter(teamId) {
+  const sel = $('#team-view-pulse-filter');
+  if (!sel) return;
+  state.teamPulse.teamId = teamId;
+  if (sel._teamPulseFilterWired) {
+    sel._teamPulseFilterTeamId = teamId;
+    return;
+  }
+  sel._teamPulseFilterWired = true;
+  sel._teamPulseFilterTeamId = teamId;
+  sel.addEventListener('change', async () => {
+    const tid = sel._teamPulseFilterTeamId;
+    if (!tid) return;
+    const memberId = sel.value || '';
+    let url = '/api/teams/' + encodeURIComponent(tid) + '/pulse';
+    if (memberId) url += '?memberId=' + encodeURIComponent(memberId);
+    try {
+      const resp = await api('GET', url);
+      renderTeamPulse(resp || {});
+    } catch (e) {
+      // Filter mismatch (e.g. teammate left between renders)
+      // → fall back to All Team and refresh.
+      console.warn('team pulse filter fetch failed; falling back', e);
+      sel.value = '';
+      try {
+        const resp = await api('GET',
+          '/api/teams/' + encodeURIComponent(tid) + '/pulse');
+        renderTeamPulse(resp || {});
+      } catch (_) {
+        // Leave whatever's painted.
+      }
+    }
+  });
 }
 
 // ----- M4.1 slice D — Kudos -----
