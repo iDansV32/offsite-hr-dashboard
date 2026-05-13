@@ -772,3 +772,45 @@ type appendLedgerEntryResponse struct {
 	Entry   ledgerEntryView   `json:"entry"`
 	Invoice invoiceHelperView `json:"invoice"`
 }
+
+// ---- M4.2 profile shapes ----
+
+// profileView is the wire shape for every profile GET. Same
+// fields for /api/me/profile and /api/people/{id}/profile;
+// the service's LeadProjection() decides whether Phone is
+// dropped before this view is built. PhoneVisibleToLead is
+// a *bool because we surface it ONLY on self-reads (Editable
+// = true).
+type profileView struct {
+	PersonID           string `json:"personId"`
+	DisplayName        string `json:"displayName"`
+	Role               string `json:"role"`
+	LeadDisplayName    string `json:"leadDisplayName,omitempty"`
+	Editable           bool   `json:"editable"`
+	ProfilePhotoURL    string `json:"profilePhotoUrl,omitempty"`
+	Hometown           string `json:"hometown,omitempty"`
+	CurrentLocation    string `json:"currentLocation,omitempty"`
+	Timezone           string `json:"timezone,omitempty"`
+	PositionTitle      string `json:"positionTitle,omitempty"`
+	HireDate           string `json:"hireDate,omitempty"`
+	AboutMe            string `json:"aboutMe,omitempty"`
+	Phone              string `json:"phone,omitempty"`
+	PhoneVisibleToLead *bool  `json:"phoneVisibleToLead,omitempty"`
+	UpdatedAt          string `json:"updatedAt,omitempty"`
+}
+
+// profileUpdateRequest is the PATCH /api/me/profile payload.
+// Every field is a pointer so the service can distinguish
+// "field omitted from PATCH" (no-op) from "field set to
+// empty string" (clear / store NULL).
+type profileUpdateRequest struct {
+	ProfilePhotoURL    *string `json:"profilePhotoUrl,omitempty"`
+	Hometown           *string `json:"hometown,omitempty"`
+	CurrentLocation    *string `json:"currentLocation,omitempty"`
+	Timezone           *string `json:"timezone,omitempty"`
+	PositionTitle      *string `json:"positionTitle,omitempty"`
+	HireDate           *string `json:"hireDate,omitempty"`
+	AboutMe            *string `json:"aboutMe,omitempty"`
+	Phone              *string `json:"phone,omitempty"`
+	PhoneVisibleToLead *bool   `json:"phoneVisibleToLead,omitempty"`
+}

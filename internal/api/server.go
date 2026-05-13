@@ -538,6 +538,17 @@ func (s *Server) Handler() http.Handler {
 	// responses. Same flag gate as the rest of M4.3.
 	apiMux.HandleFunc("POST /api/events/{eventId}/ledger",      s.handleAppendLedgerEntry)
 
+	// M4.2 slice C — subject-authored profile surface.
+	// GET /api/me/profile        — actor reads own
+	// PATCH /api/me/profile      — actor upserts own
+	// GET /api/people/{id}/profile — actor reads someone
+	//                                 (self OR lead-of); lead
+	//                                 reads are audited under
+	//                                 record_type='person_profile'.
+	apiMux.HandleFunc("GET   /api/me/profile",                s.handleGetMyProfile)
+	apiMux.HandleFunc("PATCH /api/me/profile",                s.handlePatchMyProfile)
+	apiMux.HandleFunc("GET   /api/people/{personId}/profile", s.handleGetPersonProfile)
+
 	// Pulse (M3.2a) — lead-side. Authenticated routes inside the
 	// /api/ chain (RequireSession + CSRF + per-actor rate limit).
 	apiMux.HandleFunc("POST /api/pulse/invitations", s.handleCreatePulse)
