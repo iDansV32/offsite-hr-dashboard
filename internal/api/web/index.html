@@ -4,6 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>HR Coaching Record · v0.5</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700&family=Inter:wght@400;500;600&family=Fraunces:wght@500;600;700&display=swap">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -13,18 +16,33 @@
        events the user triggered. -->
   <div id="live-status" role="status" aria-live="polite" class="visually-hidden"></div>
 
-  <header class="topbar">
-    <div class="topbar__brand">HR Coaching Record <span class="topbar__version">v0.5 · prototype</span></div>
-    <div class="topbar__right">
-      <span class="audited-pill" title="Every read and write on this surface is recorded.">Audited session</span>
-      <div class="actor-selector" id="actor-selector" hidden>
-        <span class="actor-selector__label" id="actor-selector-label">No actor</span>
+  <!-- M4 design pass: sticky translucent chrome with gradient
+       brand mark, audit pill, identity slice, and Sign out. The
+       actor-selector ids (#actor-selector*, #logout-btn) survive
+       so app.js's existing wiring keeps working; only the visual
+       framing changed. -->
+  <header class="chrome">
+    <div class="chrome__inner">
+      <div class="chrome__brand">
+        <div class="chrome__mark"></div>
+        <div class="chrome__name">HR Coaching Record</div>
+        <div class="chrome__ver">v0.5 · prototype</div>
+      </div>
+      <div class="chrome__spacer"></div>
+      <span class="chrome__audit">Audited session</span>
+      <div class="chrome__user actor-selector" id="actor-selector" hidden>
+        <b class="actor-selector__label" id="actor-selector-label">No actor</b>
         <span class="actor-selector__dev-pill" id="actor-selector-dev-pill" hidden title="This session is using the X-Dev-Actor-Id header. Local development only.">DEV AUTH</span>
-        <button type="button" class="actor-selector__btn" id="actor-switch-btn" hidden>Switch actor</button>
-        <button type="button" class="actor-selector__btn" id="logout-btn">Sign out</button>
+        <button type="button" class="chrome__signout actor-selector__btn" id="actor-switch-btn" hidden>Switch actor</button>
+        <button type="button" class="chrome__signout actor-selector__btn" id="logout-btn">Sign out</button>
       </div>
     </div>
   </header>
+
+  <!-- M4 design pass: subtle brand-gradient wash that sits
+       behind every page (canvas surfaces have z-index:1 so
+       they layer above this). Sticky chrome wins on z. -->
+  <div class="wash" aria-hidden="true"></div>
 
   <!-- Sign-in view. Shown when /api/me returns 401. The choices
        rendered here depend on /auth/info — Google button shows only
@@ -385,7 +403,7 @@
        location.pathname. -->
   <main class="meeting-detail" id="meeting-detail-view" hidden>
     <p class="meeting-detail__back-row">
-      <a class="meeting-detail__back" id="meeting-detail-back" href="/">← Back to contractor profile</a>
+      <a class="meeting-detail__back" id="meeting-detail-back" href="/">Back to contractor profile</a>
     </p>
     <!-- M3.6 unavailable banner. Toggled by the JS based on
          availabilityStatus from the API. Neutral styling (no red,
@@ -584,7 +602,7 @@
        contractor projection lands in commit E. -->
   <main class="clients-view" id="clients-view" hidden>
     <p class="clients-view__back-row">
-      <a class="clients-view__back" id="clients-view-back" href="/">← Back to contractors</a>
+      <a class="clients-view__back" id="clients-view-back" href="/">Back to contractors</a>
     </p>
 
     <!-- ============================================================ -->
@@ -852,7 +870,7 @@
        tripwire pins that contract. -->
   <main class="contractor-clients-view" id="contractor-clients-view" hidden>
     <p class="clients-view__back-row">
-      <a class="clients-view__back" id="contractor-clients-view-back" href="/">← Back to dashboard</a>
+      <a class="clients-view__back" id="contractor-clients-view-back" href="/">Back to dashboard</a>
     </p>
 
     <section class="contractor-clients-list-pane" id="contractor-clients-list-pane" hidden>
@@ -1002,7 +1020,7 @@
        affordances). -->
   <main class="profile-editor" id="profile-editor-view" hidden>
     <p class="profile-editor__back-row">
-      <a class="profile-editor__back" id="profile-editor-back" href="/dashboard">← Back to dashboard</a>
+      <a class="profile-editor__back" id="profile-editor-back" href="/dashboard">Back to dashboard</a>
     </p>
 
     <header class="profile-editor__header">
@@ -1112,7 +1130,7 @@
        slice-E tripwire pins that contract. -->
   <main class="lead-bio" id="lead-bio-view" hidden>
     <p class="lead-bio__back-row">
-      <a class="lead-bio__back" id="lead-bio-back" href="/dashboard">← Back to dashboard</a>
+      <a class="lead-bio__back" id="lead-bio-back" href="/dashboard">Back to dashboard</a>
     </p>
 
     <header class="lead-bio__header">
@@ -1179,7 +1197,7 @@
        structure of these panels. -->
   <main class="team-view" id="team-view" hidden>
     <p class="team-view__back-row">
-      <a class="team-view__back" id="team-view-back" href="/dashboard">← Back to dashboard</a>
+      <a class="team-view__back" id="team-view-back" href="/dashboard">Back to dashboard</a>
     </p>
 
     <header class="team-view__header">
