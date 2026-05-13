@@ -1020,3 +1020,80 @@ func TestMeetingDetailPage_LeadPrepEvidenceVerify(t *testing.T) {
 		}
 	}
 }
+
+// TestM4Clients_StaticFiles (M4.3 commit C tripwire): pins the
+// Clients-tab surface in the served static files. Asserts the
+// shape of the lead-only UI: list / client detail / event
+// detail panes, inline compose-offer form, plan-helper copy
+// (A11 binding), and the static-time presence of the
+// server-side total preview hint (A6 binding — client cannot
+// recompute the persisted value).
+func TestM4Clients_StaticFiles(t *testing.T) {
+	html := fetchEmbed(t, "/")
+	js := fetchEmbed(t, "/app.js")
+
+	for _, m := range []string{
+		// DOM hooks the JS renderer drives.
+		`id="clients-view"`,
+		`id="clients-list-pane"`,
+		`id="client-detail-pane"`,
+		`id="event-detail-pane"`,
+		`id="clients-new-form"`,
+		`id="client-new-event-form"`,
+		`id="event-compose-offer-form"`,
+		`id="offer-total-preview"`,
+		`id="sidebar-m4-nav"`,
+		// A11 plan-helper copy — exact strings, pinned by tripwire.
+		`Client pays Offsite upfront for the event; Offsite covers approved event expenses.`,
+		`Concierge plans bill the client for the per-person concierge fee only. Event expenses are not part of this total.`,
+		// A6 binding — the compose form's preview label tells the
+		// lead the persisted total comes from the server.
+		`server-side authoritative`,
+	} {
+		if !strings.Contains(html, m) {
+			t.Errorf("M4.3 commit C: /index.html missing required marker %q", m)
+		}
+	}
+
+	for _, m := range []string{
+		// Route parsers + view renderer.
+		`function clientsRouteParams(`,
+		`function renderClientsView(`,
+		`function renderClientsListPane()`,
+		`function renderClientDetailPane(`,
+		`function renderEventDetailPane(`,
+		// Wire-up helpers for the three inline forms.
+		`function wireNewClientForm()`,
+		`function wireNewEventForm(`,
+		`function wireComposeOfferForm(`,
+		// Plan-label helper enforces A11 copy strings.
+		`function clientsPlanLabel(`,
+		`'Concierge Plus'`,
+		// Money formatter takes cents (no float in storage / wire).
+		`function clientsFormatMoneyCents(`,
+	} {
+		if !strings.Contains(js, m) {
+			t.Errorf("M4.3 commit C: /app.js missing required marker %q", m)
+		}
+	}
+
+	// Negative: contractor-side affordances must NOT be in commit
+	// C. Commit E adds them. Catches a half-merged commit where
+	// E's UI leaks into C.
+	for _, m := range []string{
+		// No contractor-tab function name; tripwire keyed on
+		// `renderContractorClientsTab` (the design's canonical
+		// commit-E renderer name).
+		`renderContractorClientsTab`,
+		// No ledger UI yet.
+		`renderEventLedger`,
+		`renderInvoiceHelper`,
+		// No offer send/accept buttons.
+		`offer-send-btn`,
+		`offer-accept-btn`,
+	} {
+		if strings.Contains(js+html, m) {
+			t.Errorf("M4.3 commit C: out-of-scope marker %q present (belongs in commits D/E/F)", m)
+		}
+	}
+}

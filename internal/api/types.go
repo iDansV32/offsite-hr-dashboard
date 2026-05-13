@@ -486,3 +486,154 @@ type meetingSyncStatusResponse struct {
 	VisibleMeetingCount int     `json:"visibleMeetingCount"`
 	Freshness           string  `json:"freshness"`
 }
+
+// ---- M4.3 commit C — Clients / Events / Offers ----
+//
+// JSON shapes for the lead-only create + read flows. Mirror the
+// service-layer types in internal/clientsledger but in lower
+// camelCase per the rest of the API surface.
+//
+// Money fields are integer cents (A5 binding). Currency is a
+// 3-letter ISO code. Client-side display formatting is locale-
+// aware; the wire shape stays cents.
+
+type clientOrgView struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	CreatedAt string `json:"createdAt"`
+}
+
+type clientContactView struct {
+	ID                 string `json:"id"`
+	Name               string `json:"name"`
+	Title              string `json:"title,omitempty"`
+	Email              string `json:"email,omitempty"`
+	ContractorVisible  bool   `json:"contractorVisible"`
+	IsPrimary          bool   `json:"isPrimary"`
+}
+
+type eventView struct {
+	ID              string `json:"id"`
+	ClientOrgID     string `json:"clientOrgId"`
+	Name            string `json:"name"`
+	TimingText      string `json:"timingText"`
+	Status          string `json:"status"`
+	ActualHeadcount *int   `json:"actualHeadcount,omitempty"`
+	CreatedAt       string `json:"createdAt"`
+}
+
+// offerView is the wire shape for one offer row. All money in
+// integer cents; client UIs format. Lifecycle timestamps emit
+// as null when unset rather than omitempty so the client can
+// pattern-match against null vs missing (A6: the server is
+// authoritative for the lifecycle state, including which
+// transitions have happened).
+type offerView struct {
+	ID                 string  `json:"id"`
+	EventID            string  `json:"eventId"`
+	ClientContactID    string  `json:"clientContactId"`
+	PlanType           string  `json:"planType"`
+	EstimatedHeadcount int     `json:"estimatedHeadcount"`
+	RatePerPersonCents int     `json:"ratePerPersonCents"`
+	Currency           string  `json:"currency"`
+	OriginalTotalCents int     `json:"originalTotalCents"`
+	Notes              string  `json:"notes,omitempty"`
+	Status             string  `json:"status"`
+	SentAt             *string `json:"sentAt"`
+	AcceptedAt         *string `json:"acceptedAt"`
+	AcceptedByName     string  `json:"acceptedByName,omitempty"`
+	AcceptedByMethod   string  `json:"acceptedByMethod,omitempty"`
+	DeclinedAt         *string `json:"declinedAt"`
+	WithdrawnAt        *string `json:"withdrawnAt"`
+	PrepaidAt          *string `json:"prepaidAt"`
+	CreatedAt          string  `json:"createdAt"`
+}
+
+// clientListItemView is one row in GET /api/clients.
+type clientListItemView struct {
+	Org             clientOrgView      `json:"org"`
+	PrimaryContact  *clientContactView `json:"primaryContact"`
+	EventCount      int                `json:"eventCount"`
+	LatestOffer     *offerView         `json:"latestOffer"`
+	LatestEventName string             `json:"latestEventName,omitempty"`
+}
+
+type clientListResponse struct {
+	Clients []clientListItemView `json:"clients"`
+}
+
+// clientDetailResponse is GET /api/clients/{id}.
+type clientDetailResponse struct {
+	Org      clientOrgView         `json:"org"`
+	Contacts []clientContactView   `json:"contacts"`
+	Events   []clientEventSummary  `json:"events"`
+}
+
+type clientEventSummary struct {
+	Event       eventView  `json:"event"`
+	LatestOffer *offerView `json:"latestOffer"`
+}
+
+// eventDetailResponse is GET /api/events/{id}.
+type eventDetailResponse struct {
+	Event   eventView          `json:"event"`
+	Client  clientOrgView      `json:"client"`
+	Contact *clientContactView `json:"contact"`
+	Offers  []offerView        `json:"offers"`
+}
+
+// createClientRequest is the body for POST /api/clients.
+type createClientRequest struct {
+	Name                string `json:"name"`
+	PrimaryContactName  string `json:"primaryContactName,omitempty"`
+	PrimaryContactTitle string `json:"primaryContactTitle,omitempty"`
+	PrimaryContactEmail string `json:"primaryContactEmail,omitempty"`
+}
+
+type createClientResponse struct {
+	OrgID     string `json:"orgId"`
+	ContactID string `json:"contactId,omitempty"`
+}
+
+// addContactRequest is the body for POST /api/clients/{id}/contacts.
+type addContactRequest struct {
+	Name              string `json:"name"`
+	Title             string `json:"title,omitempty"`
+	Email             string `json:"email,omitempty"`
+	ContractorVisible bool   `json:"contractorVisible,omitempty"`
+	IsPrimary         bool   `json:"isPrimary,omitempty"`
+}
+
+type addContactResponse struct {
+	ContactID string `json:"contactId"`
+}
+
+// createEventRequest is the body for POST /api/clients/{id}/events.
+type createEventRequest struct {
+	Name       string `json:"name"`
+	TimingText string `json:"timingText"`
+}
+
+type createEventResponse struct {
+	EventID string `json:"eventId"`
+}
+
+// createDraftOfferRequest is the body for POST /api/events/{id}/offers.
+// originalTotalCents is NOT accepted from the client; the server
+// computes it from estimatedHeadcount × ratePerPersonCents (A5/A6
+// binding). If the field is present, it's ignored — the response
+// carries the server-side value and the lead UI replaces its form
+// preview with that.
+type createDraftOfferRequest struct {
+	ClientContactID    string `json:"clientContactId"`
+	PlanType           string `json:"planType"`
+	EstimatedHeadcount int    `json:"estimatedHeadcount"`
+	RatePerPersonCents int    `json:"ratePerPersonCents"`
+	Currency           string `json:"currency,omitempty"`
+	Notes              string `json:"notes,omitempty"`
+}
+
+type createDraftOfferResponse struct {
+	OfferID            string `json:"offerId"`
+	OriginalTotalCents int    `json:"originalTotalCents"`
+}

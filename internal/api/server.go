@@ -508,6 +508,20 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("GET /api/meetings/{id}/open", s.handleOpenMeeting)
 	apiMux.HandleFunc("GET /api/meetings/{id}", s.handleReadMeeting)
 
+	// M4.3 commit C — Clients / Events / Offers (lead create +
+	// read). Every handler in clientsledger.go gates on
+	// m4ClientsEnabled() at the top, returning uniform 404 when
+	// the feature flag is unset. Routes register unconditionally
+	// so the flag toggle takes effect on the NEXT request
+	// without a process restart (per A1 binding).
+	apiMux.HandleFunc("GET  /api/clients",                  s.handleListClients)
+	apiMux.HandleFunc("POST /api/clients",                  s.handleCreateClient)
+	apiMux.HandleFunc("GET  /api/clients/{id}",             s.handleReadClient)
+	apiMux.HandleFunc("POST /api/clients/{id}/contacts",    s.handleAddContact)
+	apiMux.HandleFunc("POST /api/clients/{id}/events",      s.handleCreateEvent)
+	apiMux.HandleFunc("GET  /api/events/{id}",              s.handleReadEvent)
+	apiMux.HandleFunc("POST /api/events/{id}/offers",       s.handleCreateDraftOffer)
+
 	// Pulse (M3.2a) — lead-side. Authenticated routes inside the
 	// /api/ chain (RequireSession + CSRF + per-actor rate limit).
 	apiMux.HandleFunc("POST /api/pulse/invitations", s.handleCreatePulse)

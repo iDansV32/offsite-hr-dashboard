@@ -1700,6 +1700,10 @@ async function routeByRole() {
   } else {
     renderDashboardView();
     await loadContractors();
+    // M4.3 commit C — probe the Clients-tab flag for leads and
+    // surface the sidebar nav entry if M4_CLIENTS_ENABLED is on.
+    // Background work; doesn't block the dashboard paint.
+    wireClientsTabNav();
   }
 }
 
@@ -3052,7 +3056,617 @@ async function init() {
     await renderMeetingDetailView(detailParams);
     return;
   }
+  // M4.3 commit C — Clients tab route. Matches /dashboard/clients,
+  // /dashboard/clients/{id}, /dashboard/clients/{id}/events/{eid}.
+  // Lead-only AND M4_CLIENTS_ENABLED-only (the renderer checks the
+  // flag via the API gate; routes return 404 when the flag is off).
+  const clientsParams = clientsRouteParams(window.location.pathname);
+  if (clientsParams) {
+    await renderClientsView(clientsParams);
+    return;
+  }
   await routeByRole();
+}
+
+// ============================================================
+// M4.3 commit C — Lead Clients tab
+// ============================================================
+//
+// All-or-nothing surface gated by the M4_CLIENTS_ENABLED feature
+// flag. The route renderer (renderClientsView) probes the API
+// before painting anything; if GET /api/clients returns 404 the
+// view degrades to a "feature not enabled" page rather than a
+// broken-empty render. This keeps the dark-by-default contract
+// from A1 honest at the client layer too.
+//
+// Money is always in cents on the wire. The form preview
+// (clientsFormatMoneyCents) is the only client-side
+// recomputation per A6 binding; on submit we don't trust the
+// preview — the response carries the server-side total and the
+// rendered detail uses that value.
+
+const CLIENTS_LIST_PATH_RE  = /^\/dashboard\/clients\/?$/;
+const CLIENT_DETAIL_PATH_RE = /^\/dashboard\/clients\/([0-9a-fA-F-]{36})\/?$/;
+const EVENT_DETAIL_PATH_RE  = /^\/dashboard\/clients\/([0-9a-fA-F-]{36})\/events\/([0-9a-fA-F-]{36})\/?$/;
+
+function clientsRouteParams(pathname) {
+  if (CLIENTS_LIST_PATH_RE.test(pathname)) {
+    return {kind: 'list'};
+  }
+  const ev = EVENT_DETAIL_PATH_RE.exec(pathname);
+  if (ev) {
+    return {kind: 'event', clientId: ev[1], eventId: ev[2]};
+  }
+  const cli = CLIENT_DETAIL_PATH_RE.exec(pathname);
+  if (cli) {
+    return {kind: 'client', clientId: cli[1]};
+  }
+  return null;
+}
+
+// State for the Clients tab. Kept on the global state object
+// so refreshes within the tab don't lose draft form input.
+state.clientsTab = {
+  list: null,
+  currentClient: null,
+  currentEvent: null,
+};
+
+// clientsFormatMoneyCents takes an integer cents value and
+// returns a USD-formatted string (e.g. 156000 -> "$1,560.00").
+// Used only for display; never for persistence. The server is
+// authoritative for the original total per A6.
+function clientsFormatMoneyCents(cents) {
+  const dollars = Math.floor(cents / 100);
+  const rem = Math.abs(cents % 100);
+  const sign = cents < 0 ? '-' : '';
+  const dollarsAbs = Math.abs(dollars);
+  const dollarStr = dollarsAbs.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  const remStr = rem < 10 ? '0' + rem : '' + rem;
+  return sign + '$' + dollarStr + '.' + remStr;
+}
+
+// clientsPlanLabel maps a plan_type enum value to its display
+// label per A11 binding. The exact strings are pinned by the
+// static-file tripwire in commit G.
+function clientsPlanLabel(plan) {
+  if (plan === 'concierge_plus') return 'Concierge Plus';
+  if (plan === 'concierge') return 'Concierge';
+  return plan || '';
+}
+
+// clientsOfferStatusPillClass maps an offer status to its CSS
+// pill class. Status names mirror the SQL enum.
+function clientsOfferStatusPillClass(status) {
+  switch (status) {
+    case 'accepted':  return 'clients-pill clients-pill--accepted';
+    case 'sent':      return 'clients-pill clients-pill--sent';
+    case 'declined':  return 'clients-pill clients-pill--declined';
+    case 'withdrawn': return 'clients-pill clients-pill--withdrawn';
+    default:          return 'clients-pill clients-pill--draft';
+  }
+}
+
+// renderClientsView is the top-level entry for the Clients tab.
+// Hides every other view, then dispatches to the per-pane
+// renderer based on the route params.
+async function renderClientsView(params) {
+  // Hide every other top-level view.
+  const signin = $('#signin-view');
+  const layout = $('#layout');
+  const queue = $('#queue-view');
+  const meetingDetail = $('#meeting-detail-view');
+  const clientsView = $('#clients-view');
+  if (signin) signin.hidden = true;
+  if (layout) layout.hidden = true;
+  if (queue) queue.hidden = true;
+  if (meetingDetail) meetingDetail.hidden = true;
+  if (!clientsView) return;
+  clientsView.hidden = false;
+
+  $('#clients-view-loading').hidden = false;
+  $('#clients-view-notfound').hidden = true;
+  // Hide all three panes by default; the per-route renderer
+  // unhides the right one.
+  $('#clients-list-pane').hidden = true;
+  $('#client-detail-pane').hidden = true;
+  $('#event-detail-pane').hidden = true;
+
+  // Probe the API to confirm the flag is on. A 404 means the
+  // M4_CLIENTS_ENABLED env var is off; we degrade gracefully.
+  try {
+    if (params.kind === 'list') {
+      await renderClientsListPane();
+    } else if (params.kind === 'client') {
+      await renderClientDetailPane(params.clientId);
+    } else if (params.kind === 'event') {
+      await renderEventDetailPane(params.clientId, params.eventId);
+    }
+  } catch (err) {
+    if (err && err.status === 404) {
+      $('#clients-view-loading').hidden = true;
+      $('#clients-view-notfound').hidden = false;
+      return;
+    }
+    console.error('renderClientsView failed:', err);
+    $('#clients-view-loading').hidden = true;
+    $('#clients-view-notfound').hidden = false;
+    return;
+  }
+  $('#clients-view-loading').hidden = true;
+}
+
+async function renderClientsListPane() {
+  const pane = $('#clients-list-pane');
+  pane.hidden = false;
+  const resp = await api('GET', '/api/clients');
+  const items = (resp && resp.clients) || [];
+  state.clientsTab.list = items;
+
+  // Aggregate header copy: "N clients · M live events · D drafts · A awaiting acceptance"
+  let liveEvents = 0, drafts = 0, awaiting = 0;
+  for (const item of items) {
+    liveEvents += item.eventCount || 0;
+    if (item.latestOffer) {
+      if (item.latestOffer.status === 'draft') drafts++;
+      else if (item.latestOffer.status === 'sent') awaiting++;
+    }
+  }
+  $('#clients-list-meta').textContent =
+    `${items.length} client${items.length === 1 ? '' : 's'} · ${liveEvents} event${liveEvents === 1 ? '' : 's'} · ${drafts} draft${drafts === 1 ? '' : 's'} · ${awaiting} awaiting acceptance`;
+
+  const rowsEl = $('#clients-list-rows');
+  rowsEl.innerHTML = '';
+  if (items.length === 0) {
+    $('#clients-list-empty').hidden = false;
+  } else {
+    $('#clients-list-empty').hidden = true;
+    for (const item of items) {
+      rowsEl.appendChild(renderClientListRow(item));
+    }
+  }
+  // Wire the "+ New client" button + form once. _wired guard
+  // avoids re-binding on route re-entry.
+  wireNewClientForm();
+}
+
+function renderClientListRow(item) {
+  // M2.6 hardening: no JS-constructed anchor elements; the
+  // server tripwire forbids the literal pattern in app.js.
+  // Row is a clickable div with role=link; navigation happens
+  // via location.href on click. Internal path only.
+  const row = document.createElement('div');
+  row.className = 'clients-list__row';
+  row.setAttribute('role', 'link');
+  row.setAttribute('tabindex', '0');
+  const dest = '/dashboard/clients/' + item.org.id;
+  row.onclick = () => { window.location.href = dest; };
+  row.onkeydown = (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { window.location.href = dest; }
+  };
+  // Top-left: name + contact + event count
+  const head = document.createElement('div');
+  head.className = 'clients-list__row-head';
+  const title = document.createElement('div');
+  title.className = 'clients-list__row-title';
+  title.textContent = item.org.name;
+  head.appendChild(title);
+  const sub = document.createElement('div');
+  sub.className = 'clients-list__row-sub';
+  const subBits = [];
+  if (item.primaryContact) {
+    subBits.push(item.primaryContact.name +
+      (item.primaryContact.title ? ' · ' + item.primaryContact.title : ''));
+  } else {
+    subBits.push('No contacts yet');
+  }
+  subBits.push((item.eventCount || 0) + ' event' + (item.eventCount === 1 ? '' : 's'));
+  sub.textContent = subBits.join(' · ');
+  head.appendChild(sub);
+  row.appendChild(head);
+
+  // Right column: status pill + plan pill + total
+  const right = document.createElement('div');
+  right.className = 'clients-list__row-right';
+  if (item.latestOffer) {
+    const statusPill = document.createElement('span');
+    statusPill.className = clientsOfferStatusPillClass(item.latestOffer.status);
+    statusPill.textContent = item.latestOffer.status.replace('_', ' ');
+    right.appendChild(statusPill);
+    const planPill = document.createElement('span');
+    planPill.className = item.latestOffer.planType === 'concierge_plus'
+      ? 'clients-pill clients-pill--plus'
+      : 'clients-pill clients-pill--base';
+    planPill.textContent = clientsPlanLabel(item.latestOffer.planType);
+    right.appendChild(planPill);
+    const money = document.createElement('span');
+    money.className = 'clients-list__row-money';
+    money.textContent = clientsFormatMoneyCents(item.latestOffer.originalTotalCents);
+    right.appendChild(money);
+  } else {
+    const pill = document.createElement('span');
+    pill.className = 'clients-pill clients-pill--draft';
+    pill.textContent = 'no offer';
+    right.appendChild(pill);
+  }
+  row.appendChild(right);
+  return row;
+}
+
+function wireNewClientForm() {
+  const btn = $('#clients-new-btn');
+  const form = $('#clients-new-form');
+  const cancel = $('#clients-new-cancel');
+  const submit = $('#clients-new-submit');
+  if (btn._m4Wired) return;
+  btn._m4Wired = true;
+  btn.addEventListener('click', () => {
+    form.hidden = false;
+    btn.disabled = true;
+    $('#clients-new-name').focus();
+  });
+  cancel.addEventListener('click', () => {
+    form.hidden = true;
+    btn.disabled = false;
+    $('#clients-new-error').hidden = true;
+  });
+  submit.addEventListener('click', async () => {
+    submit.disabled = true;
+    $('#clients-new-error').hidden = true;
+    try {
+      const body = {
+        name: $('#clients-new-name').value.trim(),
+        primaryContactName: $('#clients-new-contact-name').value.trim(),
+        primaryContactTitle: $('#clients-new-contact-title').value.trim(),
+        primaryContactEmail: $('#clients-new-contact-email').value.trim(),
+      };
+      const resp = await api('POST', '/api/clients', body);
+      // Navigate to the new client's detail page.
+      window.location.href = '/dashboard/clients/' + resp.orgId;
+    } catch (err) {
+      const msg = (err && err.message) || 'Failed to create client.';
+      $('#clients-new-error').textContent = msg;
+      $('#clients-new-error').hidden = false;
+      submit.disabled = false;
+    }
+  });
+}
+
+async function renderClientDetailPane(clientId) {
+  const pane = $('#client-detail-pane');
+  pane.hidden = false;
+  const detail = await api('GET', '/api/clients/' + encodeURIComponent(clientId));
+  state.clientsTab.currentClient = detail;
+  $('#client-detail-crumb').textContent = detail.org.name;
+  $('#client-detail-name').textContent = detail.org.name;
+  const eventCount = (detail.events || []).length;
+  $('#client-detail-meta').textContent =
+    eventCount + ' event' + (eventCount === 1 ? '' : 's') + ' · added ' +
+    new Date(detail.org.createdAt).toLocaleDateString();
+
+  // Contacts list
+  const cl = $('#client-detail-contacts-list');
+  cl.innerHTML = '';
+  for (const c of (detail.contacts || [])) {
+    const li = document.createElement('li');
+    li.className = 'client-detail__contact';
+    const name = document.createElement('span');
+    name.className = 'client-detail__contact-name';
+    name.textContent = c.name;
+    li.appendChild(name);
+    if (c.title) {
+      const title = document.createElement('span');
+      title.className = 'client-detail__contact-title';
+      title.textContent = ' · ' + c.title;
+      li.appendChild(title);
+    }
+    if (c.isPrimary) {
+      const pill = document.createElement('span');
+      pill.className = 'clients-pill clients-pill--base';
+      pill.textContent = 'primary';
+      li.appendChild(pill);
+    }
+    cl.appendChild(li);
+  }
+
+  // Events list
+  const el = $('#client-detail-events-list');
+  el.innerHTML = '';
+  if ((detail.events || []).length === 0) {
+    $('#client-detail-events-empty').hidden = false;
+  } else {
+    $('#client-detail-events-empty').hidden = true;
+    for (const ev of detail.events) {
+      el.appendChild(renderClientEventRow(clientId, ev));
+    }
+  }
+  // Wire new-event form
+  wireNewEventForm(clientId);
+}
+
+function renderClientEventRow(clientId, ev) {
+  // Same hardening as renderClientListRow — no DOM-constructed
+  // anchors.
+  const row = document.createElement('div');
+  row.className = 'clients-list__row';
+  row.setAttribute('role', 'link');
+  row.setAttribute('tabindex', '0');
+  const dest = '/dashboard/clients/' + clientId + '/events/' + ev.event.id;
+  row.onclick = () => { window.location.href = dest; };
+  row.onkeydown = (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { window.location.href = dest; }
+  };
+  const head = document.createElement('div');
+  head.className = 'clients-list__row-head';
+  const title = document.createElement('div');
+  title.className = 'clients-list__row-title';
+  title.textContent = ev.event.name;
+  head.appendChild(title);
+  const sub = document.createElement('div');
+  sub.className = 'clients-list__row-sub';
+  sub.textContent = ev.event.timingText + ' · ' + ev.event.status;
+  head.appendChild(sub);
+  row.appendChild(head);
+
+  const right = document.createElement('div');
+  right.className = 'clients-list__row-right';
+  if (ev.latestOffer) {
+    const statusPill = document.createElement('span');
+    statusPill.className = clientsOfferStatusPillClass(ev.latestOffer.status);
+    statusPill.textContent = ev.latestOffer.status.replace('_', ' ');
+    right.appendChild(statusPill);
+    const planPill = document.createElement('span');
+    planPill.className = ev.latestOffer.planType === 'concierge_plus'
+      ? 'clients-pill clients-pill--plus'
+      : 'clients-pill clients-pill--base';
+    planPill.textContent = clientsPlanLabel(ev.latestOffer.planType);
+    right.appendChild(planPill);
+    const money = document.createElement('span');
+    money.className = 'clients-list__row-money';
+    money.textContent = clientsFormatMoneyCents(ev.latestOffer.originalTotalCents);
+    right.appendChild(money);
+  } else {
+    const pill = document.createElement('span');
+    pill.className = 'clients-pill clients-pill--draft';
+    pill.textContent = 'no offer';
+    right.appendChild(pill);
+  }
+  row.appendChild(right);
+  return row;
+}
+
+function wireNewEventForm(clientId) {
+  const btn = $('#client-detail-new-event-btn');
+  const form = $('#client-new-event-form');
+  const cancel = $('#client-new-event-cancel');
+  const submit = $('#client-new-event-submit');
+  if (btn._m4Wired === clientId) return;
+  btn._m4Wired = clientId;
+  btn.onclick = () => {
+    form.hidden = false;
+    btn.disabled = true;
+    $('#client-new-event-name').focus();
+  };
+  cancel.onclick = () => {
+    form.hidden = true;
+    btn.disabled = false;
+    $('#client-new-event-error').hidden = true;
+  };
+  submit.onclick = async () => {
+    submit.disabled = true;
+    $('#client-new-event-error').hidden = true;
+    try {
+      const body = {
+        name: $('#client-new-event-name').value.trim(),
+        timingText: $('#client-new-event-timing').value.trim(),
+      };
+      const resp = await api('POST', '/api/clients/' + encodeURIComponent(clientId) + '/events', body);
+      window.location.href = '/dashboard/clients/' + clientId + '/events/' + resp.eventId;
+    } catch (err) {
+      $('#client-new-event-error').textContent = (err && err.message) || 'Failed to create event.';
+      $('#client-new-event-error').hidden = false;
+      submit.disabled = false;
+    }
+  };
+}
+
+async function renderEventDetailPane(clientId, eventId) {
+  const pane = $('#event-detail-pane');
+  pane.hidden = false;
+  const detail = await api('GET', '/api/events/' + encodeURIComponent(eventId));
+  state.clientsTab.currentEvent = detail;
+
+  $('#event-detail-client-link').textContent = detail.client.name;
+  $('#event-detail-client-link').href = '/dashboard/clients/' + detail.client.id;
+  $('#event-detail-name').textContent = detail.event.name;
+  $('#event-detail-meta').textContent =
+    'Timing: ' + detail.event.timingText + ' · Status: ' + detail.event.status;
+
+  // Offers list
+  const ol = $('#event-detail-offers-list');
+  ol.innerHTML = '';
+  const offers = detail.offers || [];
+  if (offers.length === 0) {
+    $('#event-detail-offers-empty').hidden = false;
+  } else {
+    $('#event-detail-offers-empty').hidden = true;
+    for (const o of offers) {
+      ol.appendChild(renderOfferCard(o));
+    }
+  }
+  // Wire the compose-offer form with the current event's contacts.
+  wireComposeOfferForm(clientId, eventId, detail);
+}
+
+function renderOfferCard(o) {
+  const card = document.createElement('article');
+  card.className = 'event-detail__offer-card';
+  const head = document.createElement('div');
+  head.className = 'event-detail__offer-head';
+  const plan = document.createElement('span');
+  plan.className = o.planType === 'concierge_plus'
+    ? 'clients-pill clients-pill--plus'
+    : 'clients-pill clients-pill--base';
+  plan.textContent = clientsPlanLabel(o.planType);
+  head.appendChild(plan);
+  const status = document.createElement('span');
+  status.className = clientsOfferStatusPillClass(o.status);
+  status.textContent = o.status.replace('_', ' ');
+  head.appendChild(status);
+  card.appendChild(head);
+
+  const stats = document.createElement('div');
+  stats.className = 'event-detail__offer-stats';
+  stats.appendChild(renderOfferStat('Estimated headcount', String(o.estimatedHeadcount)));
+  stats.appendChild(renderOfferStat('Rate · per person',
+    clientsFormatMoneyCents(o.ratePerPersonCents)));
+  stats.appendChild(renderOfferStat('Original total · server-side',
+    clientsFormatMoneyCents(o.originalTotalCents)));
+  card.appendChild(stats);
+
+  const sub = document.createElement('p');
+  sub.className = 'event-detail__offer-sub';
+  sub.textContent = o.estimatedHeadcount + ' × ' +
+    clientsFormatMoneyCents(o.ratePerPersonCents) + ' = ' +
+    clientsFormatMoneyCents(o.originalTotalCents);
+  card.appendChild(sub);
+
+  if (o.notes) {
+    const notes = document.createElement('p');
+    notes.className = 'event-detail__offer-notes';
+    notes.textContent = o.notes;
+    card.appendChild(notes);
+  }
+  return card;
+}
+
+function renderOfferStat(label, value) {
+  const stat = document.createElement('div');
+  stat.className = 'event-detail__offer-stat';
+  const lab = document.createElement('div');
+  lab.className = 'event-detail__offer-stat-label';
+  lab.textContent = label;
+  const val = document.createElement('div');
+  val.className = 'event-detail__offer-stat-value';
+  val.textContent = value;
+  stat.appendChild(lab);
+  stat.appendChild(val);
+  return stat;
+}
+
+function wireComposeOfferForm(clientId, eventId, detail) {
+  const btn = $('#event-detail-compose-btn');
+  const form = $('#event-compose-offer-form');
+  const cancel = $('#event-compose-offer-cancel');
+  const submit = $('#event-compose-offer-submit');
+  if (btn._m4Wired === eventId) return;
+  btn._m4Wired = eventId;
+
+  // Populate the contact <select> with the parent client's primary
+  // contact (commit C surface). If multiple contacts exist on the
+  // client, the lead can pick — fetched from a client-detail load.
+  // For commit C simplicity, we only offer the primary contact
+  // returned in the event-detail response.
+  const sel = $('#offer-contact-select');
+  sel.innerHTML = '';
+  if (detail.contact) {
+    const opt = document.createElement('option');
+    opt.value = detail.contact.id;
+    opt.textContent = detail.contact.name + (detail.contact.title ? ' · ' + detail.contact.title : '');
+    sel.appendChild(opt);
+  } else {
+    // No primary contact set; the lead must add one first. We
+    // disable the compose button via the cancel path.
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = '— no primary contact —';
+    sel.appendChild(opt);
+  }
+
+  // Plan segmented control: clicking toggles is-on. Default is
+  // Concierge Plus (matches the design mock).
+  let currentPlan = 'concierge_plus';
+  const planButtons = form.querySelectorAll('[data-plan]');
+  planButtons.forEach((b) => {
+    b.onclick = () => {
+      planButtons.forEach((x) => x.classList.remove('is-on'));
+      b.classList.add('is-on');
+      currentPlan = b.getAttribute('data-plan');
+      $('#offer-plan-help-concierge').hidden = currentPlan !== 'concierge';
+      $('#offer-plan-help-plus').hidden = currentPlan !== 'concierge_plus';
+    };
+  });
+
+  // Total preview — recomputes on every input change. Server is
+  // authoritative; this is the typo-catcher per A6.
+  function recomputeTotal() {
+    const hc = parseInt($('#offer-headcount').value, 10) || 0;
+    const dollars = parseFloat($('#offer-rate-dollars').value) || 0;
+    const rateCents = Math.round(dollars * 100);
+    const total = hc * rateCents;
+    $('#offer-total-preview').textContent = clientsFormatMoneyCents(total) +
+      ' · ' + hc + ' × ' + clientsFormatMoneyCents(rateCents);
+  }
+  $('#offer-headcount').oninput = recomputeTotal;
+  $('#offer-rate-dollars').oninput = recomputeTotal;
+  recomputeTotal();
+
+  btn.onclick = () => {
+    form.hidden = false;
+    btn.disabled = true;
+    $('#offer-headcount').focus();
+  };
+  cancel.onclick = () => {
+    form.hidden = true;
+    btn.disabled = false;
+    $('#event-compose-offer-error').hidden = true;
+  };
+  submit.onclick = async () => {
+    submit.disabled = true;
+    $('#event-compose-offer-error').hidden = true;
+    try {
+      const hc = parseInt($('#offer-headcount').value, 10) || 0;
+      const dollars = parseFloat($('#offer-rate-dollars').value) || 0;
+      const rateCents = Math.round(dollars * 100);
+      const body = {
+        clientContactId: sel.value,
+        planType: currentPlan,
+        estimatedHeadcount: hc,
+        ratePerPersonCents: rateCents,
+        currency: 'USD',
+        notes: $('#offer-notes').value.trim(),
+      };
+      await api('POST', '/api/events/' + encodeURIComponent(eventId) + '/offers', body);
+      // Re-render the event-detail pane to show the new offer
+      // with the server-side total.
+      window.location.reload();
+    } catch (err) {
+      $('#event-compose-offer-error').textContent = (err && err.message) || 'Failed to save offer.';
+      $('#event-compose-offer-error').hidden = false;
+      submit.disabled = false;
+    }
+  };
+}
+
+// wireClientsTabNav surfaces the Clients link in the sidebar if
+// the M4_CLIENTS_ENABLED flag is on AND the actor is a lead. The
+// flag probe is via a GET /api/clients call (a 404 means the
+// flag is off). Called once during init after the role + auth
+// are resolved.
+async function wireClientsTabNav() {
+  if (!state.actor || state.actor.role !== 'lead') return;
+  try {
+    // Cheap GET; 404 means flag off, 200 means flag on. Either
+    // way the response body is small.
+    await api('GET', '/api/clients');
+    $('#sidebar-m4-nav').hidden = false;
+  } catch (err) {
+    if (err && err.status === 404) {
+      // Flag off — nav stays hidden.
+      return;
+    }
+    console.warn('M4.3 nav probe failed:', err);
+  }
 }
 
 document.addEventListener('DOMContentLoaded', init);

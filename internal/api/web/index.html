@@ -126,6 +126,15 @@
 
   <main class="layout" id="layout" hidden>
     <aside class="sidebar" id="sidebar">
+      <!-- M4.3 commit C — Clients tab nav entry. Rendered by
+           app.js only when M4_CLIENTS_ENABLED is on AND the
+           logged-in role is 'lead'. Always-hidden default so
+           a server with the flag off (and a client.js that
+           checks the flag separately via the gate-status feed)
+           never surfaces it. -->
+      <nav class="sidebar__nav" id="sidebar-m4-nav" hidden>
+        <a class="sidebar__nav-link" id="sidebar-clients-link" href="/dashboard/clients">Clients</a>
+      </nav>
       <section class="sidebar__section">
         <h2 class="sidebar__heading">Active crew</h2>
         <ul class="sidebar__list" id="sidebar-active"></ul>
@@ -550,6 +559,189 @@
          broken-empty page. -->
     <p class="meeting-detail__loading" id="meeting-detail-loading" hidden>Loading meeting…</p>
     <p class="meeting-detail__notfound" id="meeting-detail-notfound" hidden>This meeting is not available for this profile.</p>
+  </main>
+
+  <!-- M4.3 commit C — Clients tab. One <main> container with
+       three internal panes (list / client detail / event detail).
+       Hidden until the SPA router detects /dashboard/clients/* in
+       location.pathname AND the M4_CLIENTS_ENABLED feature flag
+       is on. Forms are inline panels per the design (no
+       modal-driven flow). All affordances are lead-only;
+       contractor projection lands in commit E. -->
+  <main class="clients-view" id="clients-view" hidden>
+    <p class="clients-view__back-row">
+      <a class="clients-view__back" id="clients-view-back" href="/">← Back to contractors</a>
+    </p>
+
+    <!-- ============================================================ -->
+    <!-- Pane 1: Clients list (default landing at /dashboard/clients) -->
+    <!-- ============================================================ -->
+    <section class="clients-list" id="clients-list-pane" hidden>
+      <header class="clients-list__header">
+        <h1 class="clients-list__title">Clients</h1>
+        <div class="clients-list__actions">
+          <button type="button" class="clients-list__new" id="clients-new-btn">+ New client</button>
+        </div>
+      </header>
+      <p class="clients-list__meta" id="clients-list-meta"></p>
+      <div class="clients-list__rows" id="clients-list-rows"></div>
+      <p class="clients-list__empty" id="clients-list-empty" hidden>
+        No clients yet. Use <strong>+ New client</strong> to add the first one.
+      </p>
+
+      <!-- New-client inline form. Hidden until + New client clicked. -->
+      <section class="clients-form" id="clients-new-form" hidden aria-labelledby="clients-new-form-title">
+        <h2 class="clients-form__title" id="clients-new-form-title">New client</h2>
+        <div class="clients-form__grid">
+          <label class="clients-form__field clients-form__field--wide">
+            <span class="clients-form__label">Client name</span>
+            <input type="text" id="clients-new-name" autocomplete="off">
+          </label>
+          <label class="clients-form__field">
+            <span class="clients-form__label">Primary contact name (optional)</span>
+            <input type="text" id="clients-new-contact-name" autocomplete="off">
+          </label>
+          <label class="clients-form__field">
+            <span class="clients-form__label">Contact title (optional)</span>
+            <input type="text" id="clients-new-contact-title" autocomplete="off">
+          </label>
+          <label class="clients-form__field clients-form__field--wide">
+            <span class="clients-form__label">Contact email (optional · contractors do not see this in v1)</span>
+            <input type="email" id="clients-new-contact-email" autocomplete="off">
+          </label>
+        </div>
+        <p class="clients-form__error" id="clients-new-error" hidden></p>
+        <div class="clients-form__actions">
+          <button type="button" class="clients-form__cancel" id="clients-new-cancel">Cancel</button>
+          <button type="button" class="clients-form__submit" id="clients-new-submit">Save client</button>
+        </div>
+      </section>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- Pane 2: Client detail                                         -->
+    <!-- ============================================================ -->
+    <section class="client-detail" id="client-detail-pane" hidden>
+      <header class="client-detail__header">
+        <p class="client-detail__crumb"><a href="/dashboard/clients">Clients</a> · <span id="client-detail-crumb"></span></p>
+        <h1 class="client-detail__name" id="client-detail-name"></h1>
+        <p class="client-detail__meta" id="client-detail-meta"></p>
+        <div class="client-detail__actions">
+          <button type="button" class="client-detail__new-event" id="client-detail-new-event-btn">+ New event</button>
+        </div>
+      </header>
+
+      <section class="client-detail__contacts" aria-labelledby="client-detail-contacts-heading">
+        <h2 class="client-detail__section-heading" id="client-detail-contacts-heading">Contacts</h2>
+        <ul class="client-detail__contacts-list" id="client-detail-contacts-list"></ul>
+      </section>
+
+      <!-- New-event inline form. Hidden until + New event clicked. -->
+      <section class="clients-form" id="client-new-event-form" hidden aria-labelledby="client-new-event-form-title">
+        <h2 class="clients-form__title" id="client-new-event-form-title">New event</h2>
+        <div class="clients-form__grid">
+          <label class="clients-form__field clients-form__field--wide">
+            <span class="clients-form__label">Event name</span>
+            <input type="text" id="client-new-event-name" autocomplete="off">
+          </label>
+          <label class="clients-form__field clients-form__field--wide">
+            <span class="clients-form__label">Event timing (free-form)</span>
+            <input type="text" id="client-new-event-timing" autocomplete="off"
+                   placeholder="e.g. Targeting first or second week of November 2025">
+          </label>
+        </div>
+        <p class="clients-form__error" id="client-new-event-error" hidden></p>
+        <div class="clients-form__actions">
+          <button type="button" class="clients-form__cancel" id="client-new-event-cancel">Cancel</button>
+          <button type="button" class="clients-form__submit" id="client-new-event-submit">Save event</button>
+        </div>
+      </section>
+
+      <section class="client-detail__events" aria-labelledby="client-detail-events-heading">
+        <h2 class="client-detail__section-heading" id="client-detail-events-heading">Events</h2>
+        <div class="client-detail__events-list" id="client-detail-events-list"></div>
+        <p class="client-detail__events-empty" id="client-detail-events-empty" hidden>
+          No events yet. Use <strong>+ New event</strong> to add one.
+        </p>
+      </section>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- Pane 3: Event detail                                          -->
+    <!-- ============================================================ -->
+    <section class="event-detail" id="event-detail-pane" hidden>
+      <header class="event-detail__header">
+        <p class="event-detail__crumb">
+          <a href="/dashboard/clients">Clients</a> ·
+          <a id="event-detail-client-link" href="/dashboard/clients"></a> ·
+          <span>event</span>
+        </p>
+        <h1 class="event-detail__name" id="event-detail-name"></h1>
+        <p class="event-detail__meta" id="event-detail-meta"></p>
+      </header>
+
+      <section class="event-detail__offers" aria-labelledby="event-detail-offers-heading">
+        <h2 class="event-detail__section-heading" id="event-detail-offers-heading">Offers</h2>
+        <div class="event-detail__offers-list" id="event-detail-offers-list"></div>
+        <p class="event-detail__offers-empty" id="event-detail-offers-empty" hidden>
+          No offers yet. Use <strong>+ Compose offer</strong> below to draft one.
+        </p>
+        <div class="event-detail__compose-actions">
+          <button type="button" class="event-detail__compose-btn" id="event-detail-compose-btn">+ Compose offer</button>
+        </div>
+      </section>
+
+      <!-- Compose-offer inline form. Hidden until + Compose offer clicked. -->
+      <section class="clients-form clients-form--offer" id="event-compose-offer-form" hidden aria-labelledby="event-compose-offer-form-title">
+        <h2 class="clients-form__title" id="event-compose-offer-form-title">Compose offer</h2>
+        <div class="clients-form__grid">
+          <label class="clients-form__field">
+            <span class="clients-form__label">Plan</span>
+            <div class="clients-form__seg" id="offer-plan-seg" role="radiogroup" aria-label="Plan type">
+              <button type="button" class="clients-form__seg-opt" data-plan="concierge">Concierge</button>
+              <button type="button" class="clients-form__seg-opt is-on" data-plan="concierge_plus">Concierge Plus</button>
+            </div>
+            <!-- A11 plan helper copy. Static so the static-file
+                 tripwire can scan the literal strings. -->
+            <p class="clients-form__plan-help clients-form__plan-help--concierge" id="offer-plan-help-concierge" hidden>
+              Concierge plans bill the client for the per-person concierge fee only. Event expenses are not part of this total.
+            </p>
+            <p class="clients-form__plan-help clients-form__plan-help--plus" id="offer-plan-help-plus">
+              Client pays Offsite upfront for the event; Offsite covers approved event expenses.
+            </p>
+          </label>
+          <label class="clients-form__field">
+            <span class="clients-form__label">Primary contact</span>
+            <select id="offer-contact-select"></select>
+          </label>
+          <label class="clients-form__field">
+            <span class="clients-form__label">Estimated headcount</span>
+            <input type="number" id="offer-headcount" min="1" step="1" autocomplete="off">
+          </label>
+          <label class="clients-form__field">
+            <span class="clients-form__label">Rate per person · USD</span>
+            <input type="number" id="offer-rate-dollars" min="1" step="0.01" autocomplete="off"
+                   placeholder="60.00">
+          </label>
+          <label class="clients-form__field clients-form__field--wide">
+            <span class="clients-form__label">Original total · auto · server-side authoritative</span>
+            <div class="clients-form__preview" id="offer-total-preview">$0.00</div>
+          </label>
+          <label class="clients-form__field clients-form__field--wide">
+            <span class="clients-form__label">Notes (optional)</span>
+            <textarea id="offer-notes" rows="3"></textarea>
+          </label>
+        </div>
+        <p class="clients-form__error" id="event-compose-offer-error" hidden></p>
+        <div class="clients-form__actions">
+          <button type="button" class="clients-form__cancel" id="event-compose-offer-cancel">Cancel</button>
+          <button type="button" class="clients-form__submit" id="event-compose-offer-submit">Save draft</button>
+        </div>
+      </section>
+    </section>
+
+    <p class="clients-view__loading" id="clients-view-loading" hidden>Loading…</p>
+    <p class="clients-view__notfound" id="clients-view-notfound" hidden>This client is not available.</p>
   </main>
 
   <!-- Redaction request modal -->

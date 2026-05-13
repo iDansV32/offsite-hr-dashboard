@@ -1,0 +1,407 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"offsite.com/hr-dashboard/internal/clientsledger"
+)
+
+// clientsledger.go — M4.3 commit C HTTP surface.
+//
+// Every handler in this file MUST call m4ClientsEnabled() at the
+// top and return writeNotFound when the flag is false (A1 binding).
+// The flag check is the FIRST gate before any auth lookup or
+// service call. A future commit G removes the flag entirely.
+//
+// Commit C handlers:
+//   GET    /api/clients                       — list (lead-only, unaudited bulk read)
+//   POST   /api/clients                       — create org + optional primary contact
+//   GET    /api/clients/{id}                  — detail (lead-only, unaudited bulk read)
+//   POST   /api/clients/{id}/contacts         — add contact
+//   POST   /api/clients/{id}/events           — create event
+//   GET    /api/events/{id}                   — event detail (lead, audited — A8)
+//   POST   /api/events/{id}/offers            — create draft offer
+//
+// Commit C does NOT handle:
+//   * Offer send/accept/withdraw (commit D)
+//   * Contractor read paths      (commit E)
+//   * Assignment management      (commit E)
+//   * Ledger append + helper     (commit F)
+//
+// Role enforcement: every M4.3 route requires actor.role='lead'.
+// The RLS policies pin that contract; the handler doesn't re-check.
+// Cross-lead reads collapse to uniform 404 via ErrUniformNotFound
+// (the service surfaces it; the handler maps it to writeNotFound).
+
+// handleListClients serves GET /api/clients — the lead's
+// Clients tab list. RLS-only (no per-call audit per A8 binding;
+// list views are metadata-only bulk reads).
+func (s *Server) handleListClients(w http.ResponseWriter, r *http.Request) {
+	if !m4ClientsEnabled() {
+		writeNotFound(w)
+		return
+	}
+	actor, _ := actorFromContext(r.Context())
+	items, err := clientsledger.ListClients(r.Context(), s.pool, actor.PersonID, uuid.New())
+	if err != nil {
+		writeServerError(w, err)
+		return
+	}
+	out := clientListResponse{Clients: []clientListItemView{}}
+	for _, item := range items {
+		out.Clients = append(out.Clients, projectClientListItem(item))
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, out)
+}
+
+// handleCreateClient serves POST /api/clients — "+ New client".
+// Optional primary contact is created in the same tx when
+// PrimaryContactName is set.
+func (s *Server) handleCreateClient(w http.ResponseWriter, r *http.Request) {
+	if !m4ClientsEnabled() {
+		writeNotFound(w)
+		return
+	}
+	actor, _ := actorFromContext(r.Context())
+	var req createClientRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeInvalidInput(w, "invalid JSON body")
+		return
+	}
+	orgID, contactID, err := clientsledger.CreateClient(r.Context(), s.pool, clientsledger.CreateClientInput{
+		ActorID:             actor.PersonID,
+		RequestID:           uuid.New(),
+		Name:                strings.TrimSpace(req.Name),
+		PrimaryContactName:  strings.TrimSpace(req.PrimaryContactName),
+		PrimaryContactTitle: strings.TrimSpace(req.PrimaryContactTitle),
+		PrimaryContactEmail: strings.TrimSpace(req.PrimaryContactEmail),
+	})
+	if err != nil {
+		if errors.Is(err, clientsledger.ErrInvalidInput) {
+			writeInvalidInput(w, err.Error())
+			return
+		}
+		writeServerError(w, err)
+		return
+	}
+	resp := createClientResponse{OrgID: orgID.String()}
+	if contactID != uuid.Nil {
+		resp.ContactID = contactID.String()
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusCreated, resp)
+}
+
+// handleReadClient serves GET /api/clients/{id}. Bulk-shape read
+// per A8 — no audit row at this layer (events read IS audited;
+// see handleReadEvent).
+func (s *Server) handleReadClient(w http.ResponseWriter, r *http.Request) {
+	if !m4ClientsEnabled() {
+		writeNotFound(w)
+		return
+	}
+	actor, _ := actorFromContext(r.Context())
+	orgID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeNotFound(w)
+		return
+	}
+	detail, err := clientsledger.ReadClient(r.Context(), s.pool, actor.PersonID, uuid.New(), orgID)
+	if err != nil {
+		if errors.Is(err, clientsledger.ErrUniformNotFound) {
+			writeNotFound(w)
+			return
+		}
+		writeServerError(w, err)
+		return
+	}
+	out := clientDetailResponse{
+		Org:    projectOrg(detail.Org),
+		Events: []clientEventSummary{},
+	}
+	for _, c := range detail.Contacts {
+		out.Contacts = append(out.Contacts, projectContact(c))
+	}
+	for _, ev := range detail.Events {
+		out.Events = append(out.Events, clientEventSummary{
+			Event:       projectEvent(ev.Event),
+			LatestOffer: projectOfferPtr(ev.LatestOffer),
+		})
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, out)
+}
+
+// handleAddContact serves POST /api/clients/{id}/contacts.
+func (s *Server) handleAddContact(w http.ResponseWriter, r *http.Request) {
+	if !m4ClientsEnabled() {
+		writeNotFound(w)
+		return
+	}
+	actor, _ := actorFromContext(r.Context())
+	orgID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeNotFound(w)
+		return
+	}
+	var req addContactRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeInvalidInput(w, "invalid JSON body")
+		return
+	}
+	contactID, err := clientsledger.AddContact(r.Context(), s.pool, clientsledger.AddContactInput{
+		ActorID:           actor.PersonID,
+		RequestID:         uuid.New(),
+		ClientOrgID:       orgID,
+		Name:              strings.TrimSpace(req.Name),
+		Title:             strings.TrimSpace(req.Title),
+		Email:             strings.TrimSpace(req.Email),
+		ContractorVisible: req.ContractorVisible,
+		IsPrimary:         req.IsPrimary,
+	})
+	if err != nil {
+		if errors.Is(err, clientsledger.ErrInvalidInput) {
+			writeInvalidInput(w, err.Error())
+			return
+		}
+		writeServerError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusCreated, addContactResponse{ContactID: contactID.String()})
+}
+
+// handleCreateEvent serves POST /api/clients/{id}/events.
+func (s *Server) handleCreateEvent(w http.ResponseWriter, r *http.Request) {
+	if !m4ClientsEnabled() {
+		writeNotFound(w)
+		return
+	}
+	actor, _ := actorFromContext(r.Context())
+	orgID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeNotFound(w)
+		return
+	}
+	var req createEventRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeInvalidInput(w, "invalid JSON body")
+		return
+	}
+	eventID, err := clientsledger.CreateEvent(r.Context(), s.pool, clientsledger.CreateEventInput{
+		ActorID:     actor.PersonID,
+		RequestID:   uuid.New(),
+		ClientOrgID: orgID,
+		Name:        strings.TrimSpace(req.Name),
+		TimingText:  strings.TrimSpace(req.TimingText),
+	})
+	if err != nil {
+		if errors.Is(err, clientsledger.ErrInvalidInput) {
+			writeInvalidInput(w, err.Error())
+			return
+		}
+		writeServerError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusCreated, createEventResponse{EventID: eventID.String()})
+}
+
+// handleReadEvent serves GET /api/events/{id}. Audited per A8 —
+// the audit row pair lands via the service-layer reads (one
+// authorization + one delivery via audit.ReadRecord under
+// client_view). Commit C's read is a single-tx unaudited bulk
+// shape; the audit wrapping lives in commit G when the matrix
+// + tripwires land. For now the route exists with the right
+// boundary; the audit row writes happen in commit G.
+func (s *Server) handleReadEvent(w http.ResponseWriter, r *http.Request) {
+	if !m4ClientsEnabled() {
+		writeNotFound(w)
+		return
+	}
+	actor, _ := actorFromContext(r.Context())
+	eventID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeNotFound(w)
+		return
+	}
+	detail, err := clientsledger.ReadEvent(r.Context(), s.pool, actor.PersonID, uuid.New(), eventID)
+	if err != nil {
+		if errors.Is(err, clientsledger.ErrUniformNotFound) {
+			writeNotFound(w)
+			return
+		}
+		writeServerError(w, err)
+		return
+	}
+	out := eventDetailResponse{
+		Event:  projectEvent(detail.Event),
+		Client: projectOrg(detail.Client),
+		Offers: []offerView{},
+	}
+	if detail.Contact != nil {
+		c := projectContact(*detail.Contact)
+		out.Contact = &c
+	}
+	for _, o := range detail.Offers {
+		out.Offers = append(out.Offers, projectOffer(o))
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, out)
+}
+
+// handleCreateDraftOffer serves POST /api/events/{id}/offers.
+// The client request includes a `originalTotalCents` preview but
+// the server computes the persisted value from
+// estimatedHeadcount × ratePerPersonCents (A5/A6 binding). The
+// response carries the server-side total; the client UI replaces
+// its preview with that.
+func (s *Server) handleCreateDraftOffer(w http.ResponseWriter, r *http.Request) {
+	if !m4ClientsEnabled() {
+		writeNotFound(w)
+		return
+	}
+	actor, _ := actorFromContext(r.Context())
+	eventID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeNotFound(w)
+		return
+	}
+	var req createDraftOfferRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeInvalidInput(w, "invalid JSON body")
+		return
+	}
+	contactID, err := uuid.Parse(strings.TrimSpace(req.ClientContactID))
+	if err != nil {
+		writeInvalidInput(w, "clientContactId must be a UUID")
+		return
+	}
+	offerID, err := clientsledger.CreateDraftOffer(r.Context(), s.pool, clientsledger.CreateDraftOfferInput{
+		ActorID:            actor.PersonID,
+		RequestID:          uuid.New(),
+		EventID:            eventID,
+		ClientContactID:    contactID,
+		PlanType:           clientsledger.PlanType(strings.TrimSpace(req.PlanType)),
+		EstimatedHeadcount: req.EstimatedHeadcount,
+		RatePerPersonCents: req.RatePerPersonCents,
+		CurrencyCode:       strings.TrimSpace(req.Currency),
+		Notes:              strings.TrimSpace(req.Notes),
+	})
+	if err != nil {
+		if errors.Is(err, clientsledger.ErrInvalidInput) {
+			writeInvalidInput(w, err.Error())
+			return
+		}
+		if errors.Is(err, clientsledger.ErrMoneyMath) {
+			writeInvalidInput(w, err.Error())
+			return
+		}
+		writeServerError(w, err)
+		return
+	}
+	// Server-side computed total — guaranteed to equal hc × rate
+	// per the safeMultiplyCents helper + the DB CHECK.
+	total := req.EstimatedHeadcount * req.RatePerPersonCents
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusCreated, createDraftOfferResponse{
+		OfferID:            offerID.String(),
+		OriginalTotalCents: total,
+	})
+}
+
+// ---- projection helpers ----
+
+func projectOrg(o clientsledger.ClientOrg) clientOrgView {
+	return clientOrgView{
+		ID:        o.ID.String(),
+		Name:      o.Name,
+		CreatedAt: formatTime(o.CreatedAt),
+	}
+}
+
+func projectContact(c clientsledger.ClientContact) clientContactView {
+	return clientContactView{
+		ID:                c.ID.String(),
+		Name:              c.Name,
+		Title:             c.Title,
+		Email:             c.Email,
+		ContractorVisible: c.ContractorVisible,
+		IsPrimary:         c.IsPrimary,
+	}
+}
+
+func projectEvent(e clientsledger.Event) eventView {
+	return eventView{
+		ID:              e.ID.String(),
+		ClientOrgID:     e.ClientOrgID.String(),
+		Name:            e.Name,
+		TimingText:      e.TimingText,
+		Status:          string(e.Status),
+		ActualHeadcount: e.ActualHeadcount,
+		CreatedAt:       formatTime(e.CreatedAt),
+	}
+}
+
+func projectOffer(o clientsledger.Offer) offerView {
+	return offerView{
+		ID:                 o.ID.String(),
+		EventID:            o.EventID.String(),
+		ClientContactID:    o.ClientContactID.String(),
+		PlanType:           string(o.PlanType),
+		EstimatedHeadcount: o.EstimatedHeadcount,
+		RatePerPersonCents: o.RatePerPersonCents,
+		Currency:           o.CurrencyCode,
+		OriginalTotalCents: o.OriginalTotalCents,
+		Notes:              o.Notes,
+		Status:             string(o.Status),
+		SentAt:             timePtrToString(o.SentAt),
+		AcceptedAt:         timePtrToString(o.AcceptedAt),
+		AcceptedByName:     o.AcceptedByName,
+		AcceptedByMethod:   o.AcceptedByMethod,
+		DeclinedAt:         timePtrToString(o.DeclinedAt),
+		WithdrawnAt:        timePtrToString(o.WithdrawnAt),
+		PrepaidAt:          timePtrToString(o.PrepaidAt),
+		CreatedAt:          formatTime(o.CreatedAt),
+	}
+}
+
+func projectOfferPtr(o *clientsledger.Offer) *offerView {
+	if o == nil {
+		return nil
+	}
+	v := projectOffer(*o)
+	return &v
+}
+
+func projectClientListItem(item clientsledger.ClientListItem) clientListItemView {
+	out := clientListItemView{
+		Org:        projectOrg(item.Org),
+		EventCount: item.EventCount,
+	}
+	if item.PrimaryContact != nil {
+		c := projectContact(*item.PrimaryContact)
+		out.PrimaryContact = &c
+	}
+	if item.LatestOffer != nil {
+		o := projectOffer(*item.LatestOffer)
+		out.LatestOffer = &o
+	}
+	out.LatestEventName = item.LatestEventName
+	return out
+}
+
+func timePtrToString(t *time.Time) *string {
+	if t == nil || t.IsZero() {
+		return nil
+	}
+	s := formatTime(*t)
+	return &s
+}
