@@ -3119,6 +3119,17 @@ async function init() {
     await renderLeadBioView(leadBioParams);
     return;
   }
+  // M4.1 slice C — Team / Pod page. Matches /dashboard/team
+  // for both lead and contractor; the server's /api/team
+  // resolver picks the actor's own team. No explicit-team
+  // route on the URL in slice C — that surface (an explicit
+  // teamId in the path) only matters for cross-team-probe
+  // tripwires, which the server's /api/teams/{teamId} handler
+  // owns.
+  if (TEAM_PATH_RE.test(window.location.pathname)) {
+    await renderTeamView();
+    return;
+  }
   await routeByRole();
 }
 
@@ -4046,9 +4057,20 @@ async function wireClientsTabNav() {
     // way the response body is small.
     await api('GET', '/api/clients');
     $('#sidebar-m4-nav').hidden = false;
+    // Whenever the M4 nav surfaces, the Team link rides
+    // alongside the Clients link — Team always renders for
+    // leads (no kill switch); Clients flips per the M4.3 flag.
+    const teamLink = $('#sidebar-team-link');
+    if (teamLink) teamLink.hidden = false;
   } catch (err) {
     if (err && err.status === 404) {
-      // Flag off — nav stays hidden.
+      // Clients flag off — surface the Team link on its own
+      // so leads can still reach /dashboard/team.
+      $('#sidebar-m4-nav').hidden = false;
+      const clientsLink = $('#sidebar-clients-link');
+      if (clientsLink) clientsLink.hidden = true;
+      const teamLink = $('#sidebar-team-link');
+      if (teamLink) teamLink.hidden = false;
       return;
     }
     console.warn('M4.3 nav probe failed:', err);
@@ -4621,6 +4643,7 @@ function hideAllTopLevel() {
     '#clients-view', '#contractor-clients-view',
     '#contractor-root-view', '#profile-editor-view',
     '#lead-bio-view',
+    '#team-view',
   ]) {
     const el = $(id);
     if (el) el.hidden = true;
@@ -4759,6 +4782,199 @@ function setLeadBioMeta(cellSel, valueSel, v) {
   }
   cell.hidden = false;
   value.textContent = v;
+}
+
+// ============================================================
+// M4.1 slice C — Team / Pod page
+// ============================================================
+//
+// Lead and contractor reach this view at /dashboard/team. The
+// server's GET /api/team picks the actor's team (lead's own,
+// or the contractor's active lead). The contractor-without-
+// lead branch returns noActiveTeam=true and a single-panel
+// page (§4.2). The lead-with-no-contractors branch returns a
+// populated team with just the lead in the roster.
+//
+// Pulse and kudos are stub panels in slice C; the panel
+// elements exist in the DOM with "coming soon" copy so the
+// page never has to grow/shrink when D / E flip the data on.
+//
+// The renderer body deliberately avoids the M3.2a banned
+// vocabulary list. See the slice C static tripwire test for
+// the full token set.
+
+const TEAM_PATH_RE = /^\/dashboard\/team\/?$/;
+
+async function renderTeamView() {
+  hideAllTopLevel();
+  const root = $('#team-view');
+  if (!root) return;
+  root.hidden = false;
+
+  const loading = $('#team-view-loading');
+  const notfound = $('#team-view-notfound');
+  if (loading) loading.hidden = false;
+  if (notfound) notfound.hidden = true;
+
+  let pod;
+  try {
+    pod = await api('GET', '/api/team');
+  } catch (e) {
+    if (loading) loading.hidden = true;
+    if (e && e.status === 404) {
+      if (notfound) notfound.hidden = false;
+      return;
+    }
+    if (notfound) {
+      notfound.textContent = 'Could not load this team.';
+      notfound.hidden = false;
+    }
+    return;
+  }
+  if (loading) loading.hidden = true;
+
+  renderTeamPage(pod);
+}
+
+// renderTeamPage paints the team-view DOM from the wire shape.
+// Split from the fetcher so a future slice that prefetches the
+// payload elsewhere can reuse this exact paint without
+// re-fetching.
+function renderTeamPage(pod) {
+  const isContractorActor = state.actor && state.actor.role === 'contractor';
+  const noActiveTeam = !!pod.noActiveTeam;
+
+  // Header.
+  const nameEl = $('#team-view-name');
+  const leadLineEl = $('#team-view-lead-line');
+  const renameLink = $('#team-view-rename-link');
+  const noTeamSection = $('#team-view-no-team');
+  const rosterSection = $('#team-view-roster-section');
+  const pulseSection = $('#team-view-pulse-stub');
+  const kudosSection = $('#team-view-kudos-stub');
+
+  if (noActiveTeam) {
+    // §4.2 no-active-team panel. Hide roster + pulse + kudos
+    // entirely; show the single panel.
+    if (nameEl) nameEl.textContent = 'Your team';
+    if (leadLineEl) leadLineEl.textContent = '';
+    if (renameLink) renameLink.hidden = true;
+    if (noTeamSection) noTeamSection.hidden = false;
+    if (rosterSection) rosterSection.hidden = true;
+    if (pulseSection) pulseSection.hidden = true;
+    if (kudosSection) kudosSection.hidden = true;
+    return;
+  }
+
+  if (noTeamSection) noTeamSection.hidden = true;
+  if (rosterSection) rosterSection.hidden = false;
+  if (pulseSection) pulseSection.hidden = false;
+  if (kudosSection) kudosSection.hidden = false;
+
+  if (nameEl) nameEl.textContent = pod.teamName || 'Your team';
+  if (leadLineEl) {
+    const leadName = (pod.lead && pod.lead.displayName) || '—';
+    const memberCount = typeof pod.memberCount === 'number'
+      ? pod.memberCount
+      : (pod.members || []).length;
+    const memberLabel = memberCount === 1 ? 'member' : 'members';
+    leadLineEl.textContent = 'Lead: ' + leadName + ' · ' + memberCount + ' ' + memberLabel;
+  }
+  // Lead-only: surface the rename link. Contractor never sees
+  // it (their own person_profiles row doesn't carry team_name
+  // per A1; renaming is the lead's affordance).
+  if (renameLink) {
+    renameLink.hidden = isContractorActor;
+  }
+
+  // Roster grid.
+  const list = $('#team-view-roster-list');
+  const empty = $('#team-view-roster-empty');
+  if (!list) return;
+  list.innerHTML = '';
+  const members = pod.members || [];
+  if (members.length === 0) {
+    if (empty) empty.hidden = false;
+    return;
+  }
+  if (empty) {
+    // The lead-with-no-contractors state lands here: only the
+    // lead is in members (count == 1). Surface the empty copy
+    // alongside the lead card so the renderer doesn't pretend
+    // a team without contractors is fully populated.
+    const contractorCount = members.filter(m => !m.isLead).length;
+    empty.hidden = contractorCount > 0;
+  }
+  for (const m of members) {
+    list.appendChild(renderTeamRosterCard(m));
+  }
+}
+
+function renderTeamRosterCard(member) {
+  // The whole card navigates to the M4.2 bio. Implemented as a
+  // <li> + role=link + click handler so the tripwire-banned
+  // anchor synth ban (M2.3 source-chip safety) stays clean.
+  // The destination is always an internal /dashboard/... path
+  // built from the member's personId; we don't accept external
+  // URLs here under any circumstance.
+  const card = document.createElement('li');
+  card.className = 'team-view__roster-card';
+  if (member.isLead) {
+    card.classList.add('team-view__roster-card--lead');
+  }
+  card.setAttribute('role', 'link');
+  card.setAttribute('tabindex', '0');
+  const dest = member.bioHref || ('/dashboard/contractors/' + member.personId + '/profile');
+  // Internal-only navigation; explicitly reject anything that
+  // doesn't start with /dashboard/ so a future server-side
+  // change to bioHref can't smuggle a cross-origin URL into the
+  // click handler.
+  const safeDest = dest.startsWith('/dashboard/') ? dest : '/dashboard/team';
+  card.addEventListener('click', () => {
+    history.pushState({}, '', safeDest);
+    init();
+  });
+  card.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      history.pushState({}, '', safeDest);
+      init();
+    }
+  });
+
+  const avatar = document.createElement('div');
+  avatar.className = 'team-view__avatar';
+  paintAvatar(avatar, member.displayName, member.profilePhotoUrl);
+  card.appendChild(avatar);
+
+  const body = document.createElement('div');
+  body.className = 'team-view__roster-body';
+
+  const name = document.createElement('div');
+  name.className = 'team-view__roster-name';
+  name.textContent = member.displayName || '—';
+  body.appendChild(name);
+
+  if (member.positionTitle) {
+    const title = document.createElement('p');
+    title.className = 'team-view__roster-sub';
+    title.textContent = member.positionTitle;
+    body.appendChild(title);
+  }
+  if (member.currentLocation) {
+    const loc = document.createElement('p');
+    loc.className = 'team-view__roster-sub';
+    loc.textContent = member.currentLocation;
+    body.appendChild(loc);
+  }
+  if (member.isLead) {
+    const tag = document.createElement('span');
+    tag.className = 'team-view__roster-tag';
+    tag.textContent = 'Lead';
+    body.appendChild(tag);
+  }
+  card.appendChild(body);
+  return card;
 }
 
 document.addEventListener('DOMContentLoaded', init);

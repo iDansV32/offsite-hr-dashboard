@@ -814,3 +814,76 @@ type profileUpdateRequest struct {
 	Phone              *string `json:"phone,omitempty"`
 	PhoneVisibleToLead *bool   `json:"phoneVisibleToLead,omitempty"`
 }
+
+// ---- M4.1 slice C — Team roster wire shapes ----
+//
+// Self-scoped (GET /api/team) and explicit (GET /api/teams/
+// {teamId}) both return teamView. Slice C ships roster only;
+// pulse + kudos are honest stubs (status="coming_soon") with
+// empty payload sections. Slices D + E populate them. The
+// stub shape exists on the wire today so the UI can render a
+// stable surface without flipping JSON keys when D/E land.
+//
+// Phone is deliberately NOT included on any roster card,
+// regardless of M4.2's phone_visible_to_lead bit. §3 / §11.2
+// pin the anti-leak contract.
+
+type teamMemberView struct {
+	PersonID        string `json:"personId"`
+	DisplayName     string `json:"displayName"`
+	PositionTitle   string `json:"positionTitle,omitempty"`
+	CurrentLocation string `json:"currentLocation,omitempty"`
+	Hometown        string `json:"hometown,omitempty"`
+	HireDate        string `json:"hireDate,omitempty"`
+	TenureDays      *int   `json:"tenureDays,omitempty"`
+	ProfilePhotoURL string `json:"profilePhotoUrl,omitempty"`
+	IsLead          bool   `json:"isLead"`
+	BioHref         string `json:"bioHref"`
+}
+
+type teamLeadView struct {
+	PersonID    string `json:"personId"`
+	DisplayName string `json:"displayName"`
+}
+
+// teamPulseStub is the slice-C placeholder for the pulse
+// panel. Status is the only field populated today; slice E
+// flips the status and adds the metric fields under the same
+// key.
+type teamPulseStub struct {
+	Status string `json:"status"`
+}
+
+// teamKudosStub is the slice-C placeholder for the kudos
+// thread. Posts is always an empty slice (never nil) so the
+// client renderer has a stable iteration target.
+type teamKudosStub struct {
+	Status string                `json:"status"`
+	Posts  []teamKudosPostStub   `json:"posts"`
+}
+
+// teamKudosPostStub reserves the per-post shape. Empty in
+// slice C; slice D fills it in.
+type teamKudosPostStub struct{}
+
+// teamView is the full slice-C response.
+//
+//   - teamId is present on a populated team; empty (omitted)
+//     when noActiveTeam=true.
+//   - teamName is the lead's person_profiles.team_name with
+//     the "{first}'s Pod" fallback; empty when noActiveTeam.
+//   - lead is present on a populated team; omitted when
+//     noActiveTeam.
+//   - members is always non-nil; on the noActiveTeam shape it
+//     contains just the actor themselves so the contractor
+//     sees their own identity slice on the panel.
+type teamView struct {
+	TeamID       string           `json:"teamId,omitempty"`
+	TeamName     string           `json:"teamName,omitempty"`
+	NoActiveTeam bool             `json:"noActiveTeam,omitempty"`
+	Lead         *teamLeadView    `json:"lead,omitempty"`
+	Members      []teamMemberView `json:"members"`
+	MemberCount  int              `json:"memberCount"`
+	Pulse        teamPulseStub    `json:"pulse"`
+	Kudos        teamKudosStub    `json:"kudos"`
+}

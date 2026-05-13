@@ -134,6 +134,11 @@
            never surfaces it. -->
       <nav class="sidebar__nav" id="sidebar-m4-nav" hidden>
         <a class="sidebar__nav-link" id="sidebar-clients-link" href="/dashboard/clients">Clients</a>
+        <!-- M4.1 slice C — Team tab nav entry. Lead-only on
+             this lead-shell sidebar. The contractor surfaces
+             the Team card from the contractor root view
+             (renderContractorDashboardRoot). -->
+        <a class="sidebar__nav-link" id="sidebar-team-link" href="/dashboard/team">Team</a>
       </nav>
       <section class="sidebar__section">
         <h2 class="sidebar__heading">Active crew</h2>
@@ -971,11 +976,19 @@
         <p class="contractor-root__card-sub">No assigned client events yet.</p>
       </article>
 
-      <!-- Team card (placeholder until M4.1 ships). -->
-      <article class="contractor-root__card contractor-root__card--placeholder"
+      <!-- Team card. M4.1 slice C lands the roster page;
+           slices D + E layer kudos + pulse on top. The link
+           is always wired to /dashboard/team; the server's
+           /api/team handler decides between rendered team or
+           the §4.2 "no active lead" panel. -->
+      <article class="contractor-root__card"
                id="contractor-root-team-card">
         <h2 class="contractor-root__card-name">My Team</h2>
-        <p class="contractor-root__card-sub">Team page coming next.</p>
+        <p class="contractor-root__card-sub">See your lead and teammates.</p>
+        <div class="contractor-root__card-actions">
+          <a class="contractor-root__card-link" id="contractor-root-team-link"
+             href="/dashboard/team">View team →</a>
+        </div>
       </article>
     </section>
   </main>
@@ -1134,6 +1147,75 @@
 
     <p class="clients-view__loading" id="lead-bio-loading" hidden>Loading…</p>
     <p class="clients-view__notfound" id="lead-bio-notfound" hidden>This profile is not available.</p>
+  </main>
+
+  <!-- M4.1 slice C — Team / Pod page.
+       Lead and contractor both reach this view at
+       /dashboard/team. The page shape is intentionally the
+       same (header + roster + pulse-stub + kudos-stub); the
+       role-specific affordances live inside (lead sees the
+       team-name edit link to /dashboard/profile; contractor
+       doesn't). Roster cards link to M4.2's bio surface at
+       /dashboard/contractors/{id}/profile.
+       Pulse and kudos are honest stubs in slice C — slices
+       D and E land the live data without changing the DOM
+       structure of these panels. -->
+  <main class="team-view" id="team-view" hidden>
+    <p class="team-view__back-row">
+      <a class="team-view__back" id="team-view-back" href="/dashboard">← Back to dashboard</a>
+    </p>
+
+    <header class="team-view__header">
+      <h1 class="team-view__name" id="team-view-name">—</h1>
+      <p class="team-view__lead-line" id="team-view-lead-line"></p>
+      <!-- Lead-only: link to the profile editor where the lead
+           may rename their team via the existing M4.2
+           PATCH /api/me/profile path. JS toggles `hidden`
+           based on actor role; contractors never see this. -->
+      <a class="team-view__rename-link" id="team-view-rename-link"
+         href="/dashboard/profile" hidden>Edit team name</a>
+    </header>
+
+    <!-- §4.2 — contractor with no active lead. Single panel.
+         No composer, no roster, no pulse. -->
+    <section class="team-view__no-team" id="team-view-no-team" hidden>
+      <p class="team-view__no-team-copy">
+        You aren't currently assigned to a team. When a lead
+        picks up your assignment, this page will fill in.
+      </p>
+    </section>
+
+    <!-- Roster grid -->
+    <section class="team-view__roster" id="team-view-roster-section">
+      <h2 class="team-view__section-heading">Roster</h2>
+      <ul class="team-view__roster-list" id="team-view-roster-list"></ul>
+      <p class="team-view__roster-empty" id="team-view-roster-empty" hidden>
+        No contractors are assigned to your team yet. When a
+        contractor is assigned via the M1 relationships path,
+        they'll appear here.
+      </p>
+    </section>
+
+    <!-- Pulse panel stub. Slice E lands the live data. -->
+    <section class="team-view__pulse-stub" id="team-view-pulse-stub"
+             aria-label="Team pulse (coming soon)">
+      <h2 class="team-view__section-heading">Team pulse</h2>
+      <p class="team-view__panel-stub-copy" id="team-view-pulse-stub-copy">
+        Team pulse will appear here once this slice is enabled.
+      </p>
+    </section>
+
+    <!-- Kudos panel stub. Slice D lands the composer + thread. -->
+    <section class="team-view__kudos-stub" id="team-view-kudos-stub"
+             aria-label="Kudos (coming soon)">
+      <h2 class="team-view__section-heading">Kudos</h2>
+      <p class="team-view__panel-stub-copy" id="team-view-kudos-stub-copy">
+        Kudos thread coming next.
+      </p>
+    </section>
+
+    <p class="clients-view__loading" id="team-view-loading" hidden>Loading…</p>
+    <p class="clients-view__notfound" id="team-view-notfound" hidden>This team is not available.</p>
   </main>
 
   <!-- Redaction request modal -->

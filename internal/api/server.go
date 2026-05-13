@@ -549,6 +549,18 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("PATCH /api/me/profile",                s.handlePatchMyProfile)
 	apiMux.HandleFunc("GET   /api/people/{personId}/profile", s.handleGetPersonProfile)
 
+	// M4.1 slice C — Team roster read-only surface.
+	// GET /api/team             — actor reads their own team
+	// GET /api/teams/{teamId}   — actor reads explicit team
+	//                              (must match own resolved
+	//                              teamId; otherwise uniform 404)
+	// Both audit one team_view auth + delivery pair per
+	// successful fetch (A3). Pulse + kudos are honest stubs
+	// in slice C; slices D + E fill them in without changing
+	// the JSON keys.
+	apiMux.HandleFunc("GET /api/team",                 s.handleGetMyTeam)
+	apiMux.HandleFunc("GET /api/teams/{teamId}",       s.handleGetExplicitTeam)
+
 	// Pulse (M3.2a) — lead-side. Authenticated routes inside the
 	// /api/ chain (RequireSession + CSRF + per-actor rate limit).
 	apiMux.HandleFunc("POST /api/pulse/invitations", s.handleCreatePulse)

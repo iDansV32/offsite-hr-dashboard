@@ -2977,3 +2977,158 @@ input:disabled, textarea:disabled, select:disabled, button:disabled {
   color: var(--ink-muted);
   font-style: italic;
 }
+
+/* ============================================================
+ * M4.1 slice C — Team / Pod page
+ * ============================================================
+ *
+ * The page is intentionally calm: header line, roster grid,
+ * two muted stub panels for pulse + kudos until slices D + E
+ * land. No ranking colours, no "score" pills — slice C is
+ * roster only.
+ */
+
+.team-view {
+  padding: 32px 40px 80px;
+  max-width: 960px;
+}
+.team-view__back-row {
+  margin: 0 0 16px;
+  font-size: 13px;
+}
+.team-view__back {
+  color: var(--ink-muted);
+  text-decoration: none;
+}
+.team-view__back:hover {
+  text-decoration: underline;
+}
+.team-view__header {
+  margin-bottom: 24px;
+}
+.team-view__name {
+  margin: 0 0 4px;
+  font-size: 28px;
+  font-weight: 600;
+  color: var(--ink-default);
+}
+.team-view__lead-line {
+  margin: 0 0 6px;
+  color: var(--ink-muted);
+  font-size: 14px;
+}
+.team-view__rename-link {
+  font-size: 13px;
+  color: var(--ink-muted);
+  text-decoration: none;
+}
+.team-view__rename-link:hover {
+  text-decoration: underline;
+}
+.team-view__no-team {
+  margin: 16px 0;
+  padding: 20px;
+  border-radius: 8px;
+  background: var(--clay-pale, #f4f1ec);
+}
+.team-view__no-team-copy {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ink-soft);
+}
+.team-view__section-heading {
+  margin: 24px 0 12px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink-soft);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.team-view__roster-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px;
+}
+.team-view__roster-card {
+  display: flex;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--clay-line, #e6e3df);
+  border-radius: 8px;
+  background: #fff;
+  text-decoration: none;
+  color: inherit;
+  transition: border-color 0.15s;
+}
+.team-view__roster-card:hover {
+  border-color: var(--ink-muted);
+}
+.team-view__roster-card--lead {
+  background: var(--clay-pale, #f4f1ec);
+}
+.team-view__avatar {
+  width: 48px;
+  height: 48px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--clay-pale, #f4f1ec);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 500;
+  color: var(--ink-soft);
+  overflow: hidden;
+}
+.team-view__roster-body {
+  flex: 1;
+  min-width: 0;
+}
+.team-view__roster-name {
+  font-weight: 600;
+  font-size: 15px;
+  color: var(--ink-default);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-view__roster-sub {
+  margin: 2px 0 0;
+  font-size: 13px;
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-view__roster-tag {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 11px;
+  background: var(--ink-default);
+  color: #fff;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.team-view__roster-empty {
+  margin: 8px 0;
+  font-style: italic;
+  color: var(--ink-muted);
+}
+.team-view__pulse-stub,
+.team-view__kudos-stub {
+  margin-top: 24px;
+  padding: 16px 20px;
+  border: 1px dashed var(--clay-line, #e6e3df);
+  border-radius: 8px;
+  background: #fafaf8;
+}
+.team-view__panel-stub-copy {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 14px;
+  font-style: italic;
+}
