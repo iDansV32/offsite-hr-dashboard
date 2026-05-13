@@ -4539,9 +4539,19 @@ async function renderProfileEditorView() {
   setVal('#profile-editor-hire-date', profile.hireDate);
   setVal('#profile-editor-about-me', profile.aboutMe);
   setVal('#profile-editor-phone', profile.phone);
+  setVal('#profile-editor-team-name', profile.teamName);
   const phoneFlag = $('#profile-editor-phone-visible-to-lead');
   if (phoneFlag) {
     phoneFlag.checked = !!profile.phoneVisibleToLead;
+  }
+  // Team name field is lead-only — contractors have no team
+  // to rename in v1 (the column is on their own profile row
+  // but is meaningful only for leads). Hide the whole label
+  // wrapper for non-leads so the field doesn't even render.
+  const teamNameField = $('#profile-editor-team-name-field');
+  if (teamNameField) {
+    const isLead = profile.role === 'lead';
+    teamNameField.hidden = !isLead;
   }
 
   // Form interactivity: if the server denied edit (e.g.
@@ -4627,6 +4637,15 @@ function collectProfileFields() {
   const phoneFlag = $('#profile-editor-phone-visible-to-lead');
   if (phoneFlag) {
     out.phoneVisibleToLead = !!phoneFlag.checked;
+  }
+  // Team name: only include in the PATCH body when the
+  // field's wrapper is visible (lead actors). Sending it
+  // from a contractor would be harmless — the column is on
+  // their row but doesn't surface anywhere — but we keep
+  // the wire honest by only sending fields whose UI is on.
+  const teamNameField = $('#profile-editor-team-name-field');
+  if (teamNameField && !teamNameField.hidden) {
+    out.teamName = get('#profile-editor-team-name');
   }
   return out;
 }

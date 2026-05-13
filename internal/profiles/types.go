@@ -95,6 +95,14 @@ type Profile struct {
 	Phone              string
 	PhoneVisibleToLead bool
 
+	// TeamName is the lead-editable display name for the team
+	// this person leads (M4.1 — added by migration 031). Only
+	// meaningful when this profile's owner is a lead; ignored
+	// (NULL) on contractor profiles. The M4.1 team-page header
+	// reads this and falls back to "{first name}'s Pod" when
+	// empty.
+	TeamName string
+
 	// Provenance / state.
 	HasRow    bool      // false when no person_profiles row exists yet
 	CreatedAt time.Time // zero-value when HasRow is false
@@ -156,6 +164,14 @@ type UpdateProfileInput struct {
 	AboutMe            *string
 	Phone              *string
 	PhoneVisibleToLead *bool
+	// TeamName is lead-editable in v1 (the team-page header
+	// surfaces an "Edit team name" link routing here). The
+	// service stores whatever the caller supplies — the role
+	// gate is product-level, not DB-level. Empty / whitespace
+	// clears the column; the DB CHECK pins length <= 80 and
+	// the service additionally rejects > 60 chars to match the
+	// design body §2.2.1 UI cap.
+	TeamName *string
 }
 
 // ---- sentinel errors ----

@@ -88,6 +88,16 @@ func UpdateMyProfile(ctx context.Context, pool *pgxpool.Pool, in UpdateProfileIn
 	if in.Phone != nil && len(*in.Phone) > 64 {
 		return nil, fmt.Errorf("%w: phone exceeds 64-char limit", ErrInvalidInput)
 	}
+	// Team name: design body §2.2.1 caps the UI at 60 chars
+	// (DB CHECK allows up to 80). The service mirrors the
+	// 60-char UI cap so a hand-crafted PATCH doesn't slip a
+	// 75-char string past the form.
+	if in.TeamName != nil {
+		trimmed := strings.TrimSpace(*in.TeamName)
+		if len(trimmed) > 60 {
+			return nil, fmt.Errorf("%w: team_name exceeds 60-char limit", ErrInvalidInput)
+		}
+	}
 	var normalisedHireDate *time.Time
 	var hireDateNullify bool
 	if in.HireDate != nil {
@@ -319,6 +329,7 @@ func loadProfile(ctx context.Context, tx pgx.Tx, personID uuid.UUID) (*Profile, 
 		aboutMe                    *string
 		hireDate                   *time.Time
 		phoneVisibleToLead         *bool
+		teamName                   *string
 		createdAt, updatedAt       *time.Time
 		updatedByPtr               *uuid.UUID
 		leadName                   *string
@@ -327,7 +338,8 @@ func loadProfile(ctx context.Context, tx pgx.Tx, personID uuid.UUID) (*Profile, 
 		SELECT
 			pp.profile_photo_url, pp.hometown, pp.current_location, pp.timezone,
 			pp.position_title, pp.hire_date, pp.about_me, pp.phone,
-			pp.phone_visible_to_lead, pp.created_at, pp.updated_at, pp.updated_by,
+			pp.phone_visible_to_lead, pp.team_name,
+			pp.created_at, pp.updated_at, pp.updated_by,
 			p.display_name, p.role::text,
 			(SELECT lp.display_name
 			   FROM relationships r
@@ -345,7 +357,8 @@ func loadProfile(ctx context.Context, tx pgx.Tx, personID uuid.UUID) (*Profile, 
 	).Scan(
 		&photoURL, &hometown, &currentLocation, &timezone,
 		&positionTitle, &hireDate, &aboutMe, &phone,
-		&phoneVisibleToLead, &createdAt, &updatedAt, &updatedByPtr,
+		&phoneVisibleToLead, &teamName,
+		&createdAt, &updatedAt, &updatedByPtr,
 		&p.DisplayName, &p.Role,
 		&leadName,
 	)
@@ -378,6 +391,7 @@ func loadProfile(ctx context.Context, tx pgx.Tx, personID uuid.UUID) (*Profile, 
 		if phoneVisibleToLead != nil {
 			p.PhoneVisibleToLead = *phoneVisibleToLead
 		}
+		p.TeamName = derefString(teamName)
 		p.CreatedAt = *createdAt
 		if updatedAt != nil {
 			p.UpdatedAt = *updatedAt
@@ -394,17 +408,22 @@ func loadProfile(ctx context.Context, tx pgx.Tx, personID uuid.UUID) (*Profile, 
 func insertProfile(ctx context.Context, tx pgx.Tx, in UpdateProfileInput, photoURL *string, hireDate *time.Time) error {
 	// updated_by + updated_at are always populated. Empty-string
 	// inputs are stored as NULL via NULLIF so the storage shape
-	// matches the "no value" reading in load.
+	// matches the "no value" reading in load. team_name is
+	// trimmed before NULLIF so whitespace-only clears the
+	// column.
+	teamName := strings.TrimSpace(derefStringPtrField(in.TeamName))
 	_, err := tx.Exec(ctx, `
 		INSERT INTO person_profiles (
 			person_id,
 			profile_photo_url, hometown, current_location, timezone,
 			position_title, hire_date, about_me, phone, phone_visible_to_lead,
+			team_name,
 			updated_at, updated_by
 		) VALUES (
 			$1,
 			NULLIF($2, ''), NULLIF($3, ''), NULLIF($4, ''), NULLIF($5, ''),
 			NULLIF($6, ''), $7, NULLIF($8, ''), NULLIF($9, ''), $10,
+			NULLIF($11, ''),
 			NOW(), $1
 		)`,
 		in.ActorID,
@@ -417,6 +436,7 @@ func insertProfile(ctx context.Context, tx pgx.Tx, in UpdateProfileInput, photoU
 		derefStringPtrField(in.AboutMe),
 		derefStringPtrField(in.Phone),
 		derefBoolPtr(in.PhoneVisibleToLead),
+		teamName,
 	)
 	if err != nil {
 		if isRLSDenialError(err) {
@@ -448,6 +468,14 @@ func updateProfile(ctx context.Context, tx pgx.Tx, in UpdateProfileInput, photoU
 	addText("position_title", in.PositionTitle)
 	addText("about_me", in.AboutMe)
 	addText("phone", in.Phone)
+	// team_name: trim before NULLIF so a whitespace-only field
+	// clears the column. addText doesn't trim by itself; the
+	// trim happens once here and the result rides the same
+	// dynamic SET clause as the other text fields.
+	if in.TeamName != nil {
+		trimmed := strings.TrimSpace(*in.TeamName)
+		addText("team_name", &trimmed)
+	}
 
 	if in.HireDate != nil {
 		if hireDateNullify {

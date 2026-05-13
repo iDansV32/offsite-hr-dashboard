@@ -796,7 +796,12 @@ type profileView struct {
 	AboutMe            string `json:"aboutMe,omitempty"`
 	Phone              string `json:"phone,omitempty"`
 	PhoneVisibleToLead *bool  `json:"phoneVisibleToLead,omitempty"`
-	UpdatedAt          string `json:"updatedAt,omitempty"`
+	// TeamName is surfaced ONLY on self-reads (Editable=true);
+	// a lead reading a contractor's profile doesn't need to see
+	// the contractor's team_name (contractors don't have one in
+	// v1 — the column is meaningful only for lead-row profiles).
+	TeamName  string `json:"teamName,omitempty"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
 }
 
 // profileUpdateRequest is the PATCH /api/me/profile payload.
@@ -813,6 +818,7 @@ type profileUpdateRequest struct {
 	AboutMe            *string `json:"aboutMe,omitempty"`
 	Phone              *string `json:"phone,omitempty"`
 	PhoneVisibleToLead *bool   `json:"phoneVisibleToLead,omitempty"`
+	TeamName           *string `json:"teamName,omitempty"`
 }
 
 // ---- M4.1 slice C — Team roster wire shapes ----

@@ -520,6 +520,44 @@ func TestTeam_StaticTripwire_DOMHooks(t *testing.T) {
 	}
 }
 
+// TestTeam_StaticTripwire_TeamNameEditorWired: slice-F
+// stabilization. The team-view "Edit team name" link points at
+// /dashboard/profile; the editor MUST carry a matching
+// team_name input + label so leads can actually rename their
+// pod. Pre-stabilization this surface was dead — the link took
+// the lead to an editor with no team_name field.
+func TestTeam_StaticTripwire_TeamNameEditorWired(t *testing.T) {
+	html := readRepoFile(t, "internal/api/web/index.html")
+	required := []string{
+		// Editor form gained a team-name input + wrapper.
+		`id="profile-editor-team-name-field"`,
+		`id="profile-editor-team-name"`,
+		// Team view header still surfaces the rename CTA.
+		`id="team-view-rename-link"`,
+		`href="/dashboard/profile"`,
+	}
+	for _, want := range required {
+		if !strings.Contains(html, want) {
+			t.Errorf("index.html missing team-name editor hook %q", want)
+		}
+	}
+	js := readRepoFile(t, "internal/api/web/app.js")
+	for _, want := range []string{
+		// JS reads the team_name from the wire shape.
+		`profile-editor-team-name`,
+		`profile.teamName`,
+		// JS hides the field for non-lead actors.
+		`teamNameField.hidden = !isLead`,
+		// collectProfileFields includes team_name when
+		// the field is visible.
+		`out.teamName = get('#profile-editor-team-name')`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js missing team-name editor hook %q", want)
+		}
+	}
+}
+
 // TestTeam_StaticTripwire_RenderFunctions: app.js carries the
 // renderer + the route regex.
 func TestTeam_StaticTripwire_RenderFunctions(t *testing.T) {

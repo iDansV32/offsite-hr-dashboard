@@ -1072,6 +1072,23 @@
             the team roster never shows phone numbers.
           </span>
         </label>
+
+        <!-- M4.1 stabilization — Team name is shown ONLY when
+             the actor's role is 'lead'. JS toggles the wrapper
+             via `hidden`; the field itself stays in the form
+             markup so the wire shape stays stable. -->
+        <label class="profile-editor__field profile-editor__field--wide"
+               id="profile-editor-team-name-field" hidden>
+          <span class="profile-editor__label">
+            Team name <span class="profile-editor__optional">(your team's display name on the Team page)</span>
+          </span>
+          <input type="text" id="profile-editor-team-name" maxlength="60"
+                 placeholder="e.g. Dolphin Pod">
+          <span class="profile-editor__help">
+            Leave empty to use the default "{your first name}'s Pod".
+            Up to 60 characters.
+          </span>
+        </label>
       </div>
 
       <div class="profile-editor__actions">

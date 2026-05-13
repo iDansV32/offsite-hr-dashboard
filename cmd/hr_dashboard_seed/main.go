@@ -28,9 +28,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"offsite.com/hr-dashboard/internal/clientsledger"
 	"offsite.com/hr-dashboard/internal/coaching"
 	"offsite.com/hr-dashboard/internal/meetings"
+	"offsite.com/hr-dashboard/internal/profiles"
 	"offsite.com/hr-dashboard/internal/pulse"
+	"offsite.com/hr-dashboard/internal/team"
 )
 
 // Deterministic UUIDs. The "5eed" prefix makes seed data easy to spot
@@ -110,6 +113,14 @@ func run() error {
 			return err
 		}
 		if err := seedPulses(ctx, appPool, respPool, migPool, encKey); err != nil {
+			return err
+		}
+		// M4 family fixtures (M4.1 team, M4.2 bios, M4.3
+		// clients) are idempotent via per-section probes. The
+		// seed binary re-runs them on already-seeded DBs so a
+		// `make seed` over an existing M1–M3 fixture set picks
+		// up the M4 demo data without a full reset.
+		if err := seedM4(ctx, appPool, migPool); err != nil {
 			return err
 		}
 		printSummary()
@@ -207,6 +218,9 @@ func run() error {
 		return err
 	}
 	if err := seedPulses(ctx, appPool, respPool, migPool, encKey); err != nil {
+		return err
+	}
+	if err := seedM4(ctx, appPool, migPool); err != nil {
 		return err
 	}
 
@@ -497,6 +511,271 @@ func resolveRedaction(ctx context.Context, pool *pgxpool.Pool, recordID, request
 	return nil
 }
 
+// seedM4 lands the M4 family demo fixtures so the dev UI
+// has something meaningful to render on /dashboard/team,
+// /dashboard/clients, and /dashboard/contractors/{id}/profile.
+//
+// Three blocks, each idempotent via a per-section probe:
+//
+//   1. M4.2 profiles — populate Lola + Aurora + Tomás + Renata
+//      with realistic position / location / hometown / hire
+//      date so the M4.1 roster card and the M4.2 bio page
+//      both show populated content. Lola's row gets
+//      team_name = "Dolphin Pod" so the team header reads
+//      something other than the derived "Lola's Pod"
+//      fallback.
+//
+//   2. M4.3 APSM fixture — call clientsledger.SeedAPSMFixture
+//      to create the client org + contact + event + draft
+//      offer the M4.3 design's A12 binding describes. Then
+//      send the offer (draft → sent) and assign Aurora so
+//      the contractor surface has an event to read.
+//
+//   3. M4.1 kudos — three posts on Lola's team so the kudos
+//      thread isn't empty: Lola welcomes Aurora, Aurora
+//      thanks the team, and one mention chip to demonstrate
+//      the @-mention rendering. Tombstones land elsewhere
+//      via the test suite; we don't seed a tombstone here so
+//      the demo thread looks alive.
+//
+// None of these are blocking for boot — a missing demo block
+// prints a hint but continues; tests don't depend on the seed
+// running.
+func seedM4(ctx context.Context, appPool, migPool *pgxpool.Pool) error {
+	if err := seedM4Profiles(ctx, appPool); err != nil {
+		return fmt.Errorf("seedM4: profiles: %w", err)
+	}
+	apsmIDs, err := seedM4APSM(ctx, appPool, migPool)
+	if err != nil {
+		return fmt.Errorf("seedM4: APSM: %w", err)
+	}
+	if apsmIDs != nil {
+		if err := seedM4Assignment(ctx, appPool, migPool, apsmIDs); err != nil {
+			return fmt.Errorf("seedM4: assignment: %w", err)
+		}
+	}
+	if err := seedM4Kudos(ctx, appPool, migPool); err != nil {
+		return fmt.Errorf("seedM4: kudos: %w", err)
+	}
+	return nil
+}
+
+// seedM4Profiles upserts realistic M4.2 profile rows for the
+// seeded personnel. Idempotent: probes for an existing
+// position_title on Lola's row and short-circuits if present.
+// The trigger on person_profiles writes one history row per
+// INSERT/UPDATE; the seed exercises both paths.
+func seedM4Profiles(ctx context.Context, appPool *pgxpool.Pool) error {
+	// Idempotency probe: if Lola already has a position_title,
+	// we've seeded M4.2 already.
+	var lolaPos *string
+	if err := appPool.QueryRow(ctx, `
+		SELECT pp.position_title
+		  FROM person_profiles pp
+		 WHERE pp.person_id = $1`, leadUUID,
+	).Scan(&lolaPos); err == nil && lolaPos != nil && *lolaPos != "" {
+		fmt.Println("seed: M4.2 profiles already populated, skipping")
+		return nil
+	}
+
+	type profileRow struct {
+		actor        uuid.UUID
+		position     string
+		hometown     string
+		currentLoc   string
+		timezone     string
+		hireDate     string
+		aboutMe      string
+		teamName     string // only meaningful for leads
+		photoURL     string // optional
+	}
+	rows := []profileRow{
+		{
+			actor:      leadUUID,
+			position:   "Director of People Operations",
+			hometown:   "Austin, TX",
+			currentLoc: "Lisbon, PT",
+			timezone:   "Europe/Lisbon",
+			hireDate:   "2020-09-14",
+			aboutMe:    "Long-time facilitator of offsites + small-group programming. Recently relocated to Lisbon; happiest with a whiteboard, a thermos of coffee, and the next agenda draft.",
+			teamName:   "Dolphin Pod",
+		},
+		{
+			actor:      contractorAUUID,
+			position:   "Senior offsite planner",
+			hometown:   "Lima, PE",
+			currentLoc: "Berlin, DE",
+			timezone:   "Europe/Berlin",
+			hireDate:   "2024-03-04",
+			aboutMe:    "Coming up on a year with the team. Operating mostly out of Berlin; previously ran retreat ops out of São Paulo.",
+		},
+		{
+			actor:      contractorBUUID,
+			position:   "Logistics + venue ops",
+			hometown:   "Boulder, CO",
+			currentLoc: "Mexico City, MX",
+			timezone:   "America/Mexico_City",
+			hireDate:   "2025-04-21",
+			aboutMe:    "Two weeks in. Background in hotel-side conference ops; here to ramp on offsite-specific vendor flow.",
+		},
+	}
+
+	for _, r := range rows {
+		var (
+			photoURL    *string
+			hireDate    *string
+			teamName    *string
+		)
+		if r.photoURL != "" {
+			photoURL = &r.photoURL
+		}
+		if r.hireDate != "" {
+			hireDate = &r.hireDate
+		}
+		if r.teamName != "" {
+			teamName = &r.teamName
+		}
+		if _, err := profiles.UpdateMyProfile(ctx, appPool, profiles.UpdateProfileInput{
+			ActorID:         r.actor,
+			RequestID:       uuid.New(),
+			ProfilePhotoURL: photoURL,
+			Hometown:        stringPtr(r.hometown),
+			CurrentLocation: stringPtr(r.currentLoc),
+			Timezone:        stringPtr(r.timezone),
+			PositionTitle:   stringPtr(r.position),
+			HireDate:        hireDate,
+			AboutMe:         stringPtr(r.aboutMe),
+			TeamName:        teamName,
+		}); err != nil {
+			return fmt.Errorf("upsert profile %s: %w", r.actor, err)
+		}
+	}
+	fmt.Println("seed: M4.2 profiles populated (Lola/Aurora/Tomás + Lola's team_name='Dolphin Pod')")
+	return nil
+}
+
+// seedM4APSM seeds the M4.3 A12 APSM fixture and transitions
+// the draft offer to 'sent'. Returns the fixture IDs so the
+// caller can chain an assignment.
+//
+// Idempotent via SeedAPSMFixture (which reuses an existing
+// APSM org for the same lead). The SendOffer call swallows
+// ErrOfferStateInvalid so a re-run on an already-sent offer
+// is a no-op.
+func seedM4APSM(ctx context.Context, appPool, migPool *pgxpool.Pool) (*clientsledger.APSMFixtureIDs, error) {
+	_ = migPool // not used; SeedAPSMFixture is idempotent on its own
+	ids, err := clientsledger.SeedAPSMFixture(ctx, appPool, leadUUID)
+	if err != nil {
+		return nil, fmt.Errorf("APSM fixture: %w", err)
+	}
+	if _, err := clientsledger.SendOffer(ctx, appPool, clientsledger.SendOfferInput{
+		ActorID:   leadUUID,
+		RequestID: uuid.New(),
+		EventID:   ids.EventID,
+		OfferID:   ids.OfferID,
+	}); err != nil {
+		if !errors.Is(err, clientsledger.ErrOfferStateInvalid) {
+			return nil, fmt.Errorf("send APSM offer: %w", err)
+		}
+	}
+	fmt.Println("seed: M4.3 APSM fixture landed (org + contact + sent offer)")
+	return ids, nil
+}
+
+// seedM4Assignment assigns Aurora to the APSM event so the
+// contractor's /dashboard/client-events surface has a row to
+// render.
+//
+// Idempotent: probes via the migration pool (bypassing RLS)
+// for an existing active assignment.
+func seedM4Assignment(ctx context.Context, appPool, migPool *pgxpool.Pool, apsm *clientsledger.APSMFixtureIDs) error {
+	var existing bool
+	if err := migPool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM event_assignments
+			 WHERE event_id = $1 AND contractor_id = $2
+			   AND ended_at IS NULL
+		)`,
+		apsm.EventID, contractorAUUID,
+	).Scan(&existing); err == nil && existing {
+		fmt.Println("seed: APSM assignment for Aurora already present, skipping")
+		return nil
+	}
+
+	if _, err := clientsledger.AssignContractor(ctx, appPool, clientsledger.AssignContractorInput{
+		ActorID:      leadUUID,
+		RequestID:    uuid.New(),
+		EventID:      apsm.EventID,
+		ContractorID: contractorAUUID,
+		RoleLabel:    "Event Lead",
+	}); err != nil {
+		return fmt.Errorf("assign Aurora to APSM: %w", err)
+	}
+	fmt.Println("seed: Aurora assigned to APSM 2025 Offsite")
+	return nil
+}
+
+// seedM4Kudos posts three kudos on Lola's team so the kudos
+// thread has content on first render.
+//
+// Idempotent: probes via the migration pool (bypassing RLS)
+// for any existing kudos on the team; if present, skips.
+func seedM4Kudos(ctx context.Context, appPool, migPool *pgxpool.Pool) error {
+	var existing int
+	if err := migPool.QueryRow(ctx, `
+		SELECT count(*) FROM team_kudos_posts WHERE team_id = $1`,
+		leadUUID,
+	).Scan(&existing); err == nil && existing > 0 {
+		fmt.Println("seed: kudos thread already populated, skipping")
+		return nil
+	}
+
+	type kudosRow struct {
+		actor   uuid.UUID
+		body    string
+		mention uuid.UUID
+	}
+	rows := []kudosRow{
+		{
+			actor: leadUUID,
+			body:  "Welcome to the pod, Tomás! Looking forward to ramping you in on the APSM run.",
+		},
+		{
+			actor:   contractorAUUID,
+			body:    "Big thanks to the team for the handoff doc on APSM headcount tracking. Saved me half a day.",
+			mention: leadUUID,
+		},
+		{
+			actor: contractorAUUID,
+			body:  "Heads-up: confirmed venue walkthrough is the second week of October. I'll send around timings once flights are booked.",
+		},
+	}
+	for _, r := range rows {
+		in := team.CreateKudosInput{
+			ActorID:   r.actor,
+			RequestID: uuid.New(),
+			TeamID:    leadUUID, // team_id == lead.person_id (M4.1 A1)
+			Body:      r.body,
+		}
+		if r.mention != uuid.Nil {
+			in.MentionedPersonID = r.mention
+		}
+		if _, err := team.CreateKudos(ctx, appPool, in); err != nil {
+			return fmt.Errorf("post kudos: %w", err)
+		}
+	}
+	fmt.Println("seed: 3 kudos posts landed on the Dolphin Pod thread")
+	return nil
+}
+
+// stringPtr is a small helper for the seed's text fields.
+func stringPtr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
 func printSummary() {
 	fmt.Println()
 	fmt.Println("=========================================================")
@@ -530,5 +809,19 @@ func printSummary() {
 	fmt.Println("    · 1 responded (likert=4, free-text body)")
 	fmt.Println("    · 1 expired (sent 8 days ago, never responded)")
 	fmt.Println("  Pulse fixtures need PULSE_RESPONDER_DATABASE_URL set.")
+	fmt.Println()
+	fmt.Println("  M4 demo data (stabilization pass):")
+	fmt.Println("    · M4.2 profiles for Lola / Aurora / Tomás")
+	fmt.Println("      (position, hometown, current location, hire date,")
+	fmt.Println("       about-me; no profile photos — generated avatars")
+	fmt.Println("       render the initials)")
+	fmt.Println("    · M4.1 team_name='Dolphin Pod' on Lola's profile —")
+	fmt.Println("      /dashboard/team header reads 'Dolphin Pod'")
+	fmt.Println("    · M4.1 three kudos posts on the Dolphin Pod thread")
+	fmt.Println("      (one with a mention chip; none tombstoned)")
+	fmt.Println("    · M4.3 APSM fixture — client_orgs + contact + event")
+	fmt.Println("      + sent offer ($1,560); Aurora assigned (Event Lead)")
+	fmt.Println("    · /dashboard/clients (lead) and /dashboard/client-events")
+	fmt.Println("      (contractor=Aurora) both surface the APSM event")
 	fmt.Println("=========================================================")
 }

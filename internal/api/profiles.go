@@ -70,6 +70,7 @@ func (s *Server) handlePatchMyProfile(w http.ResponseWriter, r *http.Request) {
 		AboutMe:            req.AboutMe,
 		Phone:              req.Phone,
 		PhoneVisibleToLead: req.PhoneVisibleToLead,
+		TeamName:           req.TeamName,
 	}
 
 	p, err := profiles.UpdateMyProfile(r.Context(), s.pool, in)
@@ -176,6 +177,14 @@ func projectProfile(p *profiles.Profile) profileView {
 		if p.Editable {
 			vb := p.PhoneVisibleToLead
 			v.PhoneVisibleToLead = &vb
+			// TeamName is meaningful only on self-reads.
+			// A lead reading a contractor's bio shouldn't see
+			// the contractor's team_name (contractors don't
+			// have one in v1 anyway). The self-read carries
+			// the field so the editor can show + edit it.
+			if p.TeamName != "" {
+				v.TeamName = p.TeamName
+			}
 		}
 		if p.HireDate != nil {
 			s := p.HireDate.Format("2006-01-02")

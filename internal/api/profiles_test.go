@@ -167,6 +167,109 @@ func TestProfile_PatchMyProfile_CreateAndUpdate(t *testing.T) {
 	}
 }
 
+// TestProfile_PatchMyProfile_TeamName: lead PATCHes a custom
+// team_name; GET surfaces it on self-read; the team page picks
+// it up in place of the derived "{first}'s Pod" fallback.
+// Slice-F stabilization: closes the demo-blocker where the
+// team-view "Edit team name" link led to an editor with no
+// matching field.
+func TestProfile_PatchMyProfile_TeamName(t *testing.T) {
+	srv, fx := newTestServer(t)
+	// Lead sets a custom team_name.
+	status, body := patchProfile(t, srv, fx.lead1, map[string]any{
+		"teamName": "Dolphin Pod",
+	})
+	if status != 200 {
+		t.Fatalf("PATCH team_name: status %d body=%s", status, body)
+	}
+	if !strings.Contains(string(body), `"teamName":"Dolphin Pod"`) {
+		t.Errorf("response missing teamName=Dolphin Pod; body=%s", body)
+	}
+	// Self GET must round-trip the field.
+	statusGet, bodyGet := getMyProfile(t, srv, fx.lead1)
+	if statusGet != 200 {
+		t.Fatalf("self GET: %d %s", statusGet, bodyGet)
+	}
+	if !strings.Contains(string(bodyGet), `"teamName":"Dolphin Pod"`) {
+		t.Errorf("self GET missing teamName; body=%s", bodyGet)
+	}
+
+	// The team page's header reads from the same column —
+	// /api/team should now report `teamName='Dolphin Pod'`.
+	statusTeam, bodyTeam := teamGet(t, srv, fx.lead1)
+	if statusTeam != 200 {
+		t.Fatalf("team GET: %d %s", statusTeam, bodyTeam)
+	}
+	if !strings.Contains(string(bodyTeam), `"teamName":"Dolphin Pod"`) {
+		t.Errorf("team GET missing teamName=Dolphin Pod; body=%s", bodyTeam)
+	}
+
+	// Clear the team_name: PATCH "" should drop the column to
+	// NULL and the next /api/team fetch falls back to the
+	// derived "{first}'s Pod".
+	statusClr, bodyClr := patchProfile(t, srv, fx.lead1, map[string]any{
+		"teamName": "",
+	})
+	if statusClr != 200 {
+		t.Fatalf("PATCH clear: %d %s", statusClr, bodyClr)
+	}
+	statusTeam2, bodyTeam2 := teamGet(t, srv, fx.lead1)
+	if statusTeam2 != 200 {
+		t.Fatalf("team GET after clear: %d %s", statusTeam2, bodyTeam2)
+	}
+	if strings.Contains(string(bodyTeam2), `"teamName":"Dolphin Pod"`) {
+		t.Errorf("team GET still carrying old team_name after clear; body=%s", bodyTeam2)
+	}
+}
+
+// TestProfile_PatchMyProfile_TeamName_TooLong: > 60-char
+// team_name rejected at the service layer before the DB CHECK
+// (DB CHECK is 80; service is 60 per design body §2.2.1 UI
+// cap).
+func TestProfile_PatchMyProfile_TeamName_TooLong(t *testing.T) {
+	srv, fx := newTestServer(t)
+	huge := strings.Repeat("X", 61)
+	status, body := patchProfile(t, srv, fx.lead1, map[string]any{
+		"teamName": huge,
+	})
+	if status != 400 {
+		t.Errorf("status %d body=%s; want 400 invalid_input", status, body)
+	}
+	if !strings.Contains(string(body), `"code":"invalid_input"`) {
+		t.Errorf("envelope: body=%s", body)
+	}
+}
+
+// TestProfile_TeamName_NotSurfacedToLeadReadOfContractor: a
+// lead reading a contractor's bio does NOT see the
+// contractor's team_name in the response. The field is
+// meaningful only on self-reads — leads surfaces the value to
+// edit their OWN team name, never to peek at a contractor's
+// row.
+func TestProfile_TeamName_NotSurfacedToLeadReadOfContractor(t *testing.T) {
+	srv, fx := newTestServer(t)
+	// Subject (a contractor) writes a team_name. Storing it
+	// is allowed at the DB level (the column exists on every
+	// profile row); the lead-projection just doesn't surface
+	// it.
+	if status, body := patchProfile(t, srv, fx.contractorA, map[string]any{
+		"teamName": "Should Not Leak",
+	}); status != 200 {
+		t.Fatalf("seed PATCH: %d %s", status, body)
+	}
+	// Lead reads the contractor's profile.
+	statusLead, bodyLead := getPersonProfile(t, srv, fx.lead1, fx.contractorA)
+	if statusLead != 200 {
+		t.Fatalf("lead read: %d %s", statusLead, bodyLead)
+	}
+	if strings.Contains(string(bodyLead), `"teamName"`) {
+		t.Errorf("lead-side bio carries teamName for a contractor; body=%s", bodyLead)
+	}
+	if strings.Contains(string(bodyLead), "Should Not Leak") {
+		t.Errorf("lead-side bio leaked team_name value; body=%s", bodyLead)
+	}
+}
+
 // TestProfile_PatchMyProfile_InvalidPhotoURL: a non-allowlist
 // host returns 400 invalid_input.
 func TestProfile_PatchMyProfile_InvalidPhotoURL(t *testing.T) {
