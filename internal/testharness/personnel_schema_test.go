@@ -42,11 +42,12 @@ func TestPersonnelSchema(t *testing.T) {
 		// 017. 'pulse' was NOT added by 019 — we reuse the Phase 0
 		// reserved value 'pulse_response' for M3.2a audit rows.
 		// 'meeting_call_review' added in 024 for the M3.4.1 Stage 4
-		// lead-prep artifact.
+		// lead-prep artifact. 'client_event' added in 028 for the
+		// M4.3 commit E contractor commercial-read audit pair.
 		assertEnumValues(ctx, t, h.Migration, "record_type",
 			"coaching_note", "audit_event", "pulse_response",
 			"draft_artifact", "compiled_packet", "source", "meeting",
-			"meeting_call_review")
+			"meeting_call_review", "client_event")
 	})
 
 	t.Run("purposes seeded through M4.3 commit B", func(t *testing.T) {

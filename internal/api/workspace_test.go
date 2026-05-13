@@ -1021,14 +1021,20 @@ func TestMeetingDetailPage_LeadPrepEvidenceVerify(t *testing.T) {
 	}
 }
 
-// TestM4Clients_StaticFiles (M4.3 commit C+D tripwire): pins the
-// Clients-tab surface in the served static files. Asserts the
-// shape of the lead-only UI: list / client detail / event
-// detail panes, inline compose-offer form, plan-helper copy
-// (A11 binding), the static-time presence of the server-side
-// total preview hint (A6 binding — client cannot recompute the
-// persisted value), and (commit D) the Send button + state
-// helpers on draft offers.
+// TestM4Clients_StaticFiles (M4.3 commit C+D+E tripwire): pins
+// the Clients-tab surfaces in the served static files. Asserts:
+//
+//   - Lead-only UI from C+D: list / client detail / event detail
+//     panes, inline compose-offer form, A11 plan-helper copy,
+//     A6 server-side total label, Send button (D), OFFER_FROZEN
+//     literal (D).
+//   - Lead-side assignments block from E: list element + Assign
+//     button on event detail.
+//   - Contractor-only UI from E: contractor Clients view + the
+//     read-only event-detail pane.
+//
+// Negative pins still hold the line on F: no ledger UI, no
+// invoice helper, no offer accept/decline buttons.
 func TestM4Clients_StaticFiles(t *testing.T) {
 	html := fetchEmbed(t, "/")
 	js := fetchEmbed(t, "/app.js")
@@ -1050,9 +1056,17 @@ func TestM4Clients_StaticFiles(t *testing.T) {
 		// A6 binding — the compose form's preview label tells the
 		// lead the persisted total comes from the server.
 		`server-side authoritative`,
+		// Commit E — lead-side assignments block.
+		`id="event-detail-assignments"`,
+		`id="event-detail-assignments-list"`,
+		`id="event-detail-assign-btn"`,
+		// Commit E — contractor surface (read-only).
+		`id="contractor-clients-view"`,
+		`id="contractor-clients-list-pane"`,
+		`id="contractor-event-detail-pane"`,
 	} {
 		if !strings.Contains(html, m) {
-			t.Errorf("M4.3 commit C+D: /index.html missing required marker %q", m)
+			t.Errorf("M4.3 commit C+D+E: /index.html missing required marker %q", m)
 		}
 	}
 
@@ -1076,31 +1090,35 @@ func TestM4Clients_StaticFiles(t *testing.T) {
 		`function sendOfferAction(`,
 		`event-detail__offer-send-btn`,
 		`OFFER_FROZEN`,
+		// Commit E — lead-side assignments wiring.
+		`function renderEventAssignments(`,
+		`function assignContractorAction(`,
+		// Commit E — contractor surface renderers.
+		`function contractorClientsRouteParams(`,
+		`function renderContractorClientsTab(`,
+		`function renderContractorClientsListPane(`,
+		`function renderContractorEventDetailPane(`,
 	} {
 		if !strings.Contains(js, m) {
-			t.Errorf("M4.3 commit C+D: /app.js missing required marker %q", m)
+			t.Errorf("M4.3 commit C+D+E: /app.js missing required marker %q", m)
 		}
 	}
 
-	// Negative: contractor-side affordances must NOT be in commit
-	// C or D. Commits E and F add them. Catches a half-merged
-	// commit where later UI leaks earlier.
+	// Negative: F-and-later affordances must NOT be in C/D/E.
+	// Catches a half-merged commit where F's UI leaks back.
 	for _, m := range []string{
-		// No contractor-tab function name; tripwire keyed on
-		// `renderContractorClientsTab` (the design's canonical
-		// commit-E renderer name).
-		`renderContractorClientsTab`,
 		// No ledger UI yet (commit F).
 		`renderEventLedger`,
 		`renderInvoiceHelper`,
-		// No offer accept/decline buttons (post-D state transitions
-		// are out of M4.3 scope as currently sliced — only Send is
-		// in D; client-side accept/decline are E or later).
+		// No offer accept/decline buttons (post-D state
+		// transitions are out of M4.3 scope as currently sliced —
+		// only Send is in D; client-side accept/decline are F or
+		// later).
 		`offer-accept-btn`,
 		`offer-decline-btn`,
 	} {
 		if strings.Contains(js+html, m) {
-			t.Errorf("M4.3 commit C+D: out-of-scope marker %q present (belongs in commits E/F)", m)
+			t.Errorf("M4.3 commit C+D+E: out-of-scope marker %q present (belongs in commit F)", m)
 		}
 	}
 }

@@ -178,8 +178,27 @@ type EventListItem struct {
 type EventDetail struct {
 	Event   Event
 	Client  ClientOrg
-	Contact *ClientContact // primary contact for the parent org
-	Offers  []Offer        // ordered by created_at DESC
+	Contact *ClientContact   // primary contact for the parent org
+	Offers  []Offer          // ordered by created_at DESC
+	// E: active contractor assignments on this event. Empty
+	// slice (never nil) when none. Ordered by assigned_at ASC
+	// so the first-assigned contractor sits at the top of the
+	// lead's UI list. C left this nil; E populates it.
+	Assignments []EventAssignment
+}
+
+// EventAssignment is one row from event_assignments joined to
+// the contractor's display name. ended_at non-nil represents a
+// tombstoned (past) assignment; the lead-side UI typically
+// filters to active rows.
+type EventAssignment struct {
+	EventID        uuid.UUID
+	ContractorID   uuid.UUID
+	ContractorName string
+	AssignedBy     uuid.UUID
+	AssignedAt     time.Time
+	RoleLabel      string
+	EndedAt        *time.Time
 }
 
 // ---- input shapes (commit C creates) ----
@@ -237,6 +256,83 @@ type CreateDraftOfferInput struct {
 	RatePerPersonCents int
 	CurrencyCode       string // optional; defaults to "USD"
 	Notes              string
+}
+
+// ---- M4.3 commit E — assignment + contractor read shapes ----
+
+// AssignContractorInput is the lead's "Assign contractor" form
+// payload. Lead can assign only a contractor they currently lead
+// (relationships.ended_at IS NULL); the service enforces that
+// stewardship gate explicitly before the INSERT, because RLS
+// alone does not check the leadership boundary — that lives in
+// the relationships table, not in events.
+type AssignContractorInput struct {
+	ActorID      uuid.UUID
+	RequestID    uuid.UUID
+	EventID      uuid.UUID
+	ContractorID uuid.UUID
+	RoleLabel    string // optional free-form
+}
+
+// ContractorEventListItem is one row in the contractor's
+// Clients tab list. Carries the minimum surface for the list
+// view: event identity + org name + the live commercial-active
+// offer's plan + original total. No audit row is emitted for
+// the list (A8 + §10.3 — bulk read).
+type ContractorEventListItem struct {
+	Event       Event
+	OrgName     string
+	LatestOffer *Offer // nil if no sent/accepted offer (RLS would have hidden the event entirely in that case)
+}
+
+// ContractorEventDetail is the read shape for
+// /api/me/client-events/{eventId}. Per A2:
+//   - plan type
+//   - original estimated headcount
+//   - rate per person
+//   - original total
+//   - current projected total
+//   - signed delta
+//   - immutable ledger (empty list in E; F populates)
+//
+// Per A10 v1: Contact email + future phone NOT exposed to
+// contractors. ProjectedTotalCents == OriginalTotalCents until F
+// adds ledger deltas; SignedDeltaCents is always zero in E.
+type ContractorEventDetail struct {
+	Event                 Event
+	OrgName               string
+	Contact               *ContractorContactView // nil if no primary contact; never carries email in v1
+	Offer                 Offer                  // the live offer (status IN sent/accepted); RLS guarantees no draft leaks
+	OriginalTotalCents    int                    // mirror of Offer.OriginalTotalCents — surfaced explicitly for the contractor card
+	ProjectedTotalCents   int                    // E: == OriginalTotalCents. F: original + Σ ledger.delta_cents
+	SignedDeltaCents      int                    // E: 0. F: ProjectedTotalCents − OriginalTotalCents
+	LedgerEntries         []LedgerEntry          // E: empty slice (F populates)
+}
+
+// ContractorContactView is the contractor-projected slice of a
+// client_contacts row. Email + phone are deliberately omitted —
+// the type itself encodes A10 v1 invariant. (Forward-compat: F
+// or later may add a single field surfaced only when
+// contractor_visible=true on the source row.)
+type ContractorContactView struct {
+	ID    uuid.UUID
+	Name  string
+	Title string
+	// NO Email field, by design. The struct's shape is the privacy contract.
+}
+
+// LedgerEntry is the per-row shape for event_ledger projections.
+// E ships the type so the JSON contract is stable; F populates
+// the slice.
+type LedgerEntry struct {
+	ID          uuid.UUID
+	EventID     uuid.UUID
+	DeltaCents  int
+	NewValue    string
+	Reason      string
+	CreatedAt   time.Time
+	AuthorID    uuid.UUID
+	AuthorName  string
 }
 
 // ---- sentinel errors ----

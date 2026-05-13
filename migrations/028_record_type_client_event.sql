@@ -1,0 +1,22 @@
+-- ============================================================
+-- M4.3 commit E — record_type additions for A8 audit rows
+-- ============================================================
+-- A8 binds contractor reads of commercial terms (offer card +
+-- ledger entries) to a per-fetch audit pair via the existing
+-- audit.ReadRecord framework. That framework requires every
+-- audit.read_authorization_decisions row to carry a record_type
+-- enum value (NOT NULL, FK to the record_type type).
+--
+-- Adding the value here, in its own migration, keeps the change
+-- additive: no existing table is touched, no policy redefined.
+-- ALTER TYPE ... ADD VALUE is non-transactional in older PG
+-- versions (must run outside an explicit BEGIN), so we keep this
+-- migration alone — no other DDL co-mingled.
+--
+-- Why a single client_event value and not separate offer / org
+-- / contact values? The audit unit per §10.3 is the EVENT-DETAIL
+-- fetch, not each card on the page. A page that re-renders five
+-- cards from the same fetched payload produces ONE audit pair on
+-- the original fetch — see design doc §10.3 audit shape.
+
+ALTER TYPE record_type ADD VALUE IF NOT EXISTS 'client_event';

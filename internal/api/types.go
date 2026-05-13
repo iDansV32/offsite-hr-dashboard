@@ -580,6 +580,21 @@ type eventDetailResponse struct {
 	Client  clientOrgView      `json:"client"`
 	Contact *clientContactView `json:"contact"`
 	Offers  []offerView        `json:"offers"`
+	// E: active contractor assignments on this event. Empty
+	// slice (never nil) when none — the JSON contract is "an
+	// assignments array always exists".
+	Assignments []eventAssignmentView `json:"assignments"`
+}
+
+// eventAssignmentView is the per-row shape for the lead-side
+// assignments list on event detail. Carries the contractor's
+// display name so the lead UI doesn't need a separate
+// /api/contractors fetch to render the chips.
+type eventAssignmentView struct {
+	ContractorID   string `json:"contractorId"`
+	ContractorName string `json:"contractorName"`
+	AssignedAt     string `json:"assignedAt"`
+	RoleLabel      string `json:"roleLabel,omitempty"`
 }
 
 // createClientRequest is the body for POST /api/clients.
@@ -645,4 +660,64 @@ type createDraftOfferResponse struct {
 // off the same payload.
 type sendOfferResponse struct {
 	Offer offerView `json:"offer"`
+}
+
+// ---- M4.3 commit E — assignment + contractor read shapes ----
+
+type assignContractorRequest struct {
+	ContractorID string `json:"contractorId"`
+	RoleLabel    string `json:"roleLabel,omitempty"`
+}
+
+type assignContractorResponse struct {
+	EventID      string `json:"eventId"`
+	ContractorID string `json:"contractorId"`
+	AssignedAt   string `json:"assignedAt"`
+}
+
+// contractorContactView omits email/phone by design — A10 v1
+// blocks them regardless of the contractor_visible column.
+type contractorContactView struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Title string `json:"title,omitempty"`
+}
+
+// contractorEventListItemView is the per-row shape for
+// GET /api/me/client-events.
+type contractorEventListItemView struct {
+	Event       eventView  `json:"event"`
+	OrgName     string     `json:"orgName"`
+	LatestOffer *offerView `json:"latestOffer,omitempty"`
+}
+
+type contractorEventListResponse struct {
+	Events []contractorEventListItemView `json:"events"`
+}
+
+// contractorLedgerEntryView is the per-row shape inside
+// contractorEventDetailResponse.LedgerEntries. E always returns
+// an empty slice; F populates the rows.
+type contractorLedgerEntryView struct {
+	ID         string `json:"id"`
+	DeltaCents int    `json:"deltaCents"`
+	NewValue   string `json:"newValue"`
+	Reason     string `json:"reason"`
+	CreatedAt  string `json:"createdAt"`
+	AuthorName string `json:"authorName"`
+}
+
+// contractorEventDetailResponse is the 200 body for
+// GET /api/me/client-events/{eventId}. Carries the A2 fields:
+// plan, original / projected / signed delta, and the immutable
+// ledger placeholder.
+type contractorEventDetailResponse struct {
+	Event               eventView                   `json:"event"`
+	OrgName             string                      `json:"orgName"`
+	Contact             *contractorContactView      `json:"contact,omitempty"`
+	Offer               offerView                   `json:"offer"`
+	OriginalTotalCents  int                         `json:"originalTotalCents"`
+	ProjectedTotalCents int                         `json:"projectedTotalCents"`
+	SignedDeltaCents    int                         `json:"signedDeltaCents"`
+	LedgerEntries       []contractorLedgerEntryView `json:"ledgerEntries"`
 }

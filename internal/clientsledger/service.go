@@ -656,7 +656,36 @@ func ReadEvent(ctx context.Context, pool *pgxpool.Pool, actorID, requestID, even
 			}
 			detail.Offers = append(detail.Offers, o)
 		}
-		return orows.Err()
+		if err := orows.Err(); err != nil {
+			return err
+		}
+
+		// E: active contractor assignments. Joined to people to
+		// surface the contractor's display name in the lead UI.
+		// The event_assignments_lead_select RLS policy gates this
+		// to assignments under events the actor owns; cross-lead
+		// rows are invisible.
+		arows, err := tx.Query(ctx, `
+			SELECT ea.event_id, ea.contractor_id, COALESCE(p.display_name, ''),
+			       ea.assigned_by, ea.assigned_at, COALESCE(ea.role_label, ''),
+			       ea.ended_at
+			FROM event_assignments ea
+			JOIN people p ON p.id = ea.contractor_id
+			WHERE ea.event_id = $1 AND ea.ended_at IS NULL
+			ORDER BY ea.assigned_at ASC`, eventID)
+		if err != nil {
+			return fmt.Errorf("clientsledger: load assignments: %w", err)
+		}
+		defer arows.Close()
+		for arows.Next() {
+			var a EventAssignment
+			if err := arows.Scan(&a.EventID, &a.ContractorID, &a.ContractorName,
+				&a.AssignedBy, &a.AssignedAt, &a.RoleLabel, &a.EndedAt); err != nil {
+				return fmt.Errorf("clientsledger: scan assignment: %w", err)
+			}
+			detail.Assignments = append(detail.Assignments, a)
+		}
+		return arows.Err()
 	})
 	if err != nil {
 		return nil, err

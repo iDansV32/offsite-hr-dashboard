@@ -1704,6 +1704,11 @@ async function routeByRole() {
     // surface the sidebar nav entry if M4_CLIENTS_ENABLED is on.
     // Background work; doesn't block the dashboard paint.
     wireClientsTabNav();
+    // M4.3 commit E — probe the contractor surface for
+    // contractors. Same flag gate; surfaces a "Your client
+    // events" link in the sidebar when the contractor has at
+    // least one assigned visible event.
+    wireContractorClientsTabNav();
   }
 }
 
@@ -3065,6 +3070,14 @@ async function init() {
     await renderClientsView(clientsParams);
     return;
   }
+  // M4.3 commit E — Contractor Clients tab route. Matches
+  // /dashboard/client-events and /dashboard/client-events/{eid}.
+  // Contractor-only; the server's role gate returns 404 to leads.
+  const contractorParams = contractorClientsRouteParams(window.location.pathname);
+  if (contractorParams) {
+    await renderContractorClientsTab(contractorParams);
+    return;
+  }
   await routeByRole();
 }
 
@@ -3496,6 +3509,122 @@ async function renderEventDetailPane(clientId, eventId) {
   }
   // Wire the compose-offer form with the current event's contacts.
   wireComposeOfferForm(clientId, eventId, detail);
+
+  // M4.3 commit E — assignments list + Assign-contractor form.
+  await renderEventAssignments(eventId, detail);
+}
+
+// renderEventAssignments paints the lead-side assignments
+// section: the list of currently-assigned contractors plus the
+// "Assign a contractor" dropdown sourced from /api/contractors.
+// Called from renderEventDetailPane on every detail-pane render
+// so the list stays current after a successful assignment POST.
+async function renderEventAssignments(eventId, detail) {
+  const list = $('#event-detail-assignments-list');
+  const empty = $('#event-detail-assignments-empty');
+  const select = $('#event-detail-assign-select');
+  const btn = $('#event-detail-assign-btn');
+  const statusEl = $('#event-detail-assign-status');
+  if (!list || !empty || !select || !btn || !statusEl) return;
+  // Reset status copy on every render so a stale "assigned"
+  // message doesn't bleed across navigation.
+  statusEl.textContent = '';
+  statusEl.classList.remove('event-detail__assign-status--error');
+
+  // Assignments list
+  list.innerHTML = '';
+  const assignments = (detail && detail.assignments) || [];
+  if (assignments.length === 0) {
+    empty.hidden = false;
+  } else {
+    empty.hidden = true;
+    for (const a of assignments) {
+      const li = document.createElement('li');
+      li.className = 'event-detail__assignments-item';
+      li.dataset.assignmentRow = '1';
+      li.dataset.contractorId = a.contractorId;
+      const name = document.createElement('strong');
+      name.textContent = a.contractorName || a.contractorId;
+      li.appendChild(name);
+      if (a.roleLabel) {
+        const role = document.createElement('span');
+        role.className = 'event-detail__assignments-role';
+        role.textContent = ' · ' + a.roleLabel;
+        li.appendChild(role);
+      }
+      list.appendChild(li);
+    }
+  }
+
+  // Populate the dropdown with the lead's active crew. We
+  // exclude contractors who already have an active assignment
+  // on this event so the lead can't double-assign by mistake.
+  let crew;
+  try {
+    crew = await api('GET', '/api/contractors');
+  } catch (e) {
+    statusEl.textContent = 'Could not load contractor list.';
+    statusEl.classList.add('event-detail__assign-status--error');
+    return;
+  }
+  const active = (crew && crew.active) || [];
+  const alreadyAssigned = new Set(assignments.map(a => a.contractorId));
+  select.innerHTML = '';
+  const placeholder = document.createElement('option');
+  placeholder.value = '';
+  placeholder.textContent = 'Select a contractor…';
+  select.appendChild(placeholder);
+  for (const c of active) {
+    if (alreadyAssigned.has(c.id)) continue;
+    const opt = document.createElement('option');
+    opt.value = c.id;
+    opt.textContent = c.displayName;
+    select.appendChild(opt);
+  }
+
+  // Re-bind the assign button. We use _eMappedTo to avoid
+  // double-binding when renderEventDetailPane re-runs.
+  if (btn._eMappedTo !== eventId) {
+    btn.addEventListener('click', () => assignContractorAction(eventId, select, btn, statusEl));
+    btn._eMappedTo = eventId;
+  }
+}
+
+// assignContractorAction posts to POST /api/events/{id}/assignments
+// then re-renders the event-detail pane on success. 404 → "this
+// contractor is no longer assignable" (collapses the cross-
+// stewardship and cross-lead deny classes per A9).
+async function assignContractorAction(eventId, select, btn, statusEl) {
+  const contractorId = select.value;
+  if (!contractorId) {
+    statusEl.textContent = 'Pick a contractor first.';
+    statusEl.classList.add('event-detail__assign-status--error');
+    return;
+  }
+  btn.disabled = true;
+  statusEl.textContent = '';
+  statusEl.classList.remove('event-detail__assign-status--error');
+  try {
+    await api('POST', '/api/events/' + encodeURIComponent(eventId) + '/assignments', {
+      contractorId
+    });
+    // Reload the event detail pane to surface the new
+    // assignment row and refresh the eligible-contractor list.
+    const params = clientsRouteParams(location.pathname);
+    if (params && params.clientId && params.eventId) {
+      await renderEventDetailPane(params.clientId, params.eventId);
+    }
+  } catch (e) {
+    btn.disabled = false;
+    if (e.status === 404) {
+      statusEl.textContent = 'This contractor is not available to assign.';
+    } else if (e.code === 'invalid_input') {
+      statusEl.textContent = e.message || 'Invalid assignment request.';
+    } else {
+      statusEl.textContent = 'Could not assign contractor. Please try again.';
+    }
+    statusEl.classList.add('event-detail__assign-status--error');
+  }
 }
 
 function renderOfferCard(o) {
@@ -3722,6 +3851,253 @@ async function wireClientsTabNav() {
       return;
     }
     console.warn('M4.3 nav probe failed:', err);
+  }
+}
+
+// ============================================================
+// M4.3 commit E — Contractor Clients tab (read-only)
+// ============================================================
+//
+// Mirror-shape of renderClientsView for the contractor role.
+// Two surfaces: list (/dashboard/client-events) and detail
+// (/dashboard/client-events/{eventId}). Both gated by:
+//   * M4_CLIENTS_ENABLED (server returns 404 when off)
+//   * role=contractor (handler short-circuits non-contractors)
+// The renderer never exposes an edit / mutate affordance —
+// the static-files tripwire pins that contract.
+
+const CONTRACTOR_CLIENTS_LIST_RE    = /^\/dashboard\/client-events\/?$/;
+const CONTRACTOR_EVENT_DETAIL_RE    = /^\/dashboard\/client-events\/([0-9a-fA-F-]{36})\/?$/;
+
+function contractorClientsRouteParams(pathname) {
+  if (CONTRACTOR_CLIENTS_LIST_RE.test(pathname)) {
+    return {kind: 'list'};
+  }
+  const m = CONTRACTOR_EVENT_DETAIL_RE.exec(pathname);
+  if (m) return {kind: 'event', eventId: m[1]};
+  return null;
+}
+
+// renderContractorClientsTab is the top-level entry for the
+// contractor's Clients surface. Hides every other top-level
+// view, then dispatches to the list or detail pane.
+async function renderContractorClientsTab(params) {
+  // Hide every other top-level view, mirroring renderClientsView.
+  const signin = $('#signin-view');
+  const layout = $('#layout');
+  const queue = $('#queue-view');
+  const meetingDetail = $('#meeting-detail-view');
+  const clientsView = $('#clients-view');
+  const contractorView = $('#contractor-clients-view');
+  if (signin) signin.hidden = true;
+  if (layout) layout.hidden = true;
+  if (queue) queue.hidden = true;
+  if (meetingDetail) meetingDetail.hidden = true;
+  if (clientsView) clientsView.hidden = true;
+  if (!contractorView) return;
+  contractorView.hidden = false;
+
+  const list = $('#contractor-clients-list-pane');
+  const detail = $('#contractor-event-detail-pane');
+  const loading = $('#contractor-clients-loading');
+  const notfound = $('#contractor-clients-notfound');
+  if (list) list.hidden = true;
+  if (detail) detail.hidden = true;
+  if (notfound) notfound.hidden = true;
+  if (loading) loading.hidden = false;
+
+  try {
+    if (params.kind === 'list') {
+      await renderContractorClientsListPane();
+    } else if (params.kind === 'event') {
+      await renderContractorEventDetailPane(params.eventId);
+    }
+  } catch (err) {
+    console.error('renderContractorClientsTab failed:', err);
+    if (err && err.status === 404) {
+      if (notfound) notfound.hidden = false;
+    } else {
+      if (notfound) {
+        notfound.textContent = 'Could not load your assigned events.';
+        notfound.hidden = false;
+      }
+    }
+  } finally {
+    if (loading) loading.hidden = true;
+  }
+}
+
+async function renderContractorClientsListPane() {
+  const pane = $('#contractor-clients-list-pane');
+  if (!pane) return;
+  pane.hidden = false;
+  const resp = await api('GET', '/api/me/client-events');
+  const events = (resp && resp.events) || [];
+  const list = $('#contractor-clients-list-items');
+  const empty = $('#contractor-clients-list-empty');
+  const meta = $('#contractor-clients-list-meta');
+  list.innerHTML = '';
+  if (events.length === 0) {
+    if (empty) empty.hidden = false;
+    if (meta) meta.textContent = '0 assigned events';
+    return;
+  }
+  if (empty) empty.hidden = true;
+  if (meta) meta.textContent = events.length + ' assigned event' + (events.length === 1 ? '' : 's');
+  for (const item of events) {
+    const li = document.createElement('li');
+    li.className = 'clients-list__item';
+    li.dataset.contractorEventRow = item.event.id;
+    li.setAttribute('role', 'link');
+    li.tabIndex = 0;
+    li.addEventListener('click', () => {
+      history.pushState({}, '', '/dashboard/client-events/' + item.event.id);
+      renderContractorClientsTab({kind: 'event', eventId: item.event.id});
+    });
+    const head = document.createElement('div');
+    head.className = 'clients-list__head';
+    const name = document.createElement('strong');
+    name.textContent = item.event.name + ' · ' + item.orgName;
+    head.appendChild(name);
+    li.appendChild(head);
+
+    const meta2 = document.createElement('div');
+    meta2.className = 'clients-list__meta-line';
+    meta2.textContent = 'Timing: ' + item.event.timingText;
+    li.appendChild(meta2);
+
+    if (item.latestOffer) {
+      const sub = document.createElement('div');
+      sub.className = 'clients-list__sub';
+      const plan = document.createElement('span');
+      plan.className = item.latestOffer.planType === 'concierge_plus'
+        ? 'clients-pill clients-pill--plus'
+        : 'clients-pill clients-pill--base';
+      plan.textContent = clientsPlanLabel(item.latestOffer.planType);
+      sub.appendChild(plan);
+      const status = document.createElement('span');
+      status.className = clientsOfferStatusPillClass(item.latestOffer.status);
+      status.textContent = item.latestOffer.status;
+      sub.appendChild(status);
+      const money = document.createElement('span');
+      money.className = 'clients-list__money';
+      money.textContent = clientsFormatMoneyCents(item.latestOffer.originalTotalCents);
+      sub.appendChild(money);
+      li.appendChild(sub);
+    }
+    list.appendChild(li);
+  }
+}
+
+async function renderContractorEventDetailPane(eventId) {
+  const pane = $('#contractor-event-detail-pane');
+  if (!pane) return;
+  pane.hidden = false;
+  const detail = await api('GET', '/api/me/client-events/' + encodeURIComponent(eventId));
+
+  $('#contractor-event-detail-name').textContent = detail.event.name;
+  $('#contractor-event-detail-meta').textContent =
+    'Timing: ' + detail.event.timingText + ' · Status: ' + detail.event.status;
+  $('#contractor-event-detail-org').textContent = detail.orgName;
+  if (detail.contact) {
+    const title = detail.contact.title ? ' · ' + detail.contact.title : '';
+    // A10 v1: NO email shown, regardless of contractor_visible.
+    // The API doesn't return email either; double-defense.
+    $('#contractor-event-detail-contact').textContent =
+      'Primary contact: ' + detail.contact.name + title;
+  } else {
+    $('#contractor-event-detail-contact').textContent = '';
+  }
+
+  // Original agreement card. Same shape as the lead-side offer
+  // card but with no Send / Compose / footer actions — pure
+  // commercial snapshot per A2.
+  const cardHost = $('#contractor-event-detail-agreement');
+  cardHost.innerHTML = '';
+  const head = document.createElement('div');
+  head.className = 'event-detail__offer-head';
+  const plan = document.createElement('span');
+  plan.className = detail.offer.planType === 'concierge_plus'
+    ? 'clients-pill clients-pill--plus'
+    : 'clients-pill clients-pill--base';
+  plan.textContent = clientsPlanLabel(detail.offer.planType);
+  head.appendChild(plan);
+  const status = document.createElement('span');
+  status.className = clientsOfferStatusPillClass(detail.offer.status);
+  status.textContent = detail.offer.status;
+  head.appendChild(status);
+  cardHost.appendChild(head);
+
+  const stats = document.createElement('div');
+  stats.className = 'event-detail__offer-stats';
+  stats.appendChild(renderOfferStat('Estimated headcount', String(detail.offer.estimatedHeadcount)));
+  stats.appendChild(renderOfferStat('Rate · per person',
+    clientsFormatMoneyCents(detail.offer.ratePerPersonCents)));
+  stats.appendChild(renderOfferStat('Original total · server-side',
+    clientsFormatMoneyCents(detail.offer.originalTotalCents)));
+  cardHost.appendChild(stats);
+
+  const sub = document.createElement('p');
+  sub.className = 'event-detail__offer-sub';
+  sub.textContent = detail.offer.estimatedHeadcount + ' × ' +
+    clientsFormatMoneyCents(detail.offer.ratePerPersonCents) + ' = ' +
+    clientsFormatMoneyCents(detail.offer.originalTotalCents);
+  cardHost.appendChild(sub);
+
+  // Commercial summary strip.
+  $('#contractor-event-detail-original-total').textContent =
+    clientsFormatMoneyCents(detail.originalTotalCents);
+  $('#contractor-event-detail-projected-total').textContent =
+    clientsFormatMoneyCents(detail.projectedTotalCents);
+  const delta = detail.signedDeltaCents || 0;
+  const deltaStr = (delta >= 0 ? '+' : '') + clientsFormatMoneyCents(delta);
+  $('#contractor-event-detail-signed-delta').textContent = deltaStr;
+
+  // Ledger. E ships an always-empty list; F populates.
+  const ledger = $('#contractor-event-detail-ledger');
+  const ledgerEmpty = $('#contractor-event-detail-ledger-empty');
+  ledger.innerHTML = '';
+  const entries = detail.ledgerEntries || [];
+  if (entries.length === 0) {
+    if (ledgerEmpty) ledgerEmpty.hidden = false;
+  } else {
+    if (ledgerEmpty) ledgerEmpty.hidden = true;
+    for (const e of entries) {
+      const li = document.createElement('li');
+      li.className = 'contractor-event-detail__ledger-row';
+      li.textContent = e.reason + ' · ' + clientsFormatMoneyCents(e.deltaCents)
+        + ' · by ' + (e.authorName || 'unknown');
+      ledger.appendChild(li);
+    }
+  }
+}
+
+// wireContractorClientsTabNav surfaces a "Clients" link in the
+// contractor sidebar — but only if the contractor has at least
+// one assigned event AND M4_CLIENTS_ENABLED is on. The probe is
+// GET /api/me/client-events; 404 means flag off (or non-
+// contractor role), 200 with empty list means flag on but no
+// assignments (still hide the nav so we don't ship an empty
+// surface), 200 with rows means show.
+async function wireContractorClientsTabNav() {
+  if (!state.actor || state.actor.role !== 'contractor') return;
+  try {
+    const resp = await api('GET', '/api/me/client-events');
+    if (resp && Array.isArray(resp.events) && resp.events.length > 0) {
+      // Reuse the existing #sidebar-m4-nav element — same shape
+      // as the lead's Clients link but pointing at the
+      // contractor route.
+      const nav = $('#sidebar-m4-nav');
+      const link = $('#sidebar-clients-link');
+      if (nav && link) {
+        link.href = '/dashboard/client-events';
+        link.textContent = 'Your client events';
+        nav.hidden = false;
+      }
+    }
+  } catch (err) {
+    if (err && err.status === 404) return;
+    console.warn('M4.3 contractor nav probe failed:', err);
   }
 }
 

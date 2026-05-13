@@ -2460,3 +2460,85 @@ input:disabled, textarea:disabled, select:disabled, button:disabled {
 .event-detail__offer-send-status--error {
   color: var(--danger-fg, #b3261e);
 }
+
+/* M4.3 commit E — lead-side assignments block on event detail */
+.event-detail__assignments {
+  margin-top: 28px;
+  padding-top: 16px;
+  border-top: 1px solid var(--clay-line);
+}
+.event-detail__assignments-list {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.event-detail__assignments-item {
+  font-size: 14px;
+  color: var(--ink-soft);
+}
+.event-detail__assignments-role {
+  color: var(--ink-muted);
+}
+.event-detail__assignments-empty {
+  font-size: 13px;
+  color: var(--ink-muted);
+  font-style: italic;
+}
+.event-detail__assign-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+.event-detail__assign-label {
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+.event-detail__assign-status {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.event-detail__assign-status--error {
+  color: var(--danger-fg, #b3261e);
+}
+
+/* M4.3 commit E — contractor Clients tab */
+.contractor-clients-view {
+  padding: 24px;
+  max-width: 960px;
+  margin: 0 auto;
+}
+.contractor-event-detail__org {
+  font-weight: 600;
+  margin: 4px 0;
+}
+.contractor-event-detail__contact {
+  color: var(--ink-soft);
+  margin: 0;
+}
+.contractor-event-detail__agreement {
+  margin-top: 18px;
+}
+.contractor-event-detail__commercials {
+  margin-top: 24px;
+}
+.contractor-event-detail__ledger {
+  list-style: none;
+  padding: 0;
+  margin: 14px 0 0;
+}
+.contractor-event-detail__ledger-row {
+  font-size: 13px;
+  padding: 6px 0;
+  border-bottom: 1px dashed var(--clay-line);
+}
+.contractor-event-detail__ledger-empty {
+  font-size: 13px;
+  color: var(--ink-muted);
+  font-style: italic;
+  margin-top: 14px;
+}

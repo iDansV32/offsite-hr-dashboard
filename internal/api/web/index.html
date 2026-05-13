@@ -691,6 +691,33 @@
         </div>
       </section>
 
+      <!-- M4.3 commit E — contractor assignments (lead surface).
+           Shows current contractors assigned to this event +
+           an "Assign contractor" form. Form sources contractor
+           options from /api/contractors (existing lead-side
+           endpoint). Backend RLS gates the INSERT — the
+           dropdown is just affordance. -->
+      <section class="event-detail__assignments" id="event-detail-assignments"
+               aria-labelledby="event-detail-assignments-heading">
+        <h2 class="event-detail__section-heading" id="event-detail-assignments-heading">
+          Assigned contractors
+        </h2>
+        <ul class="event-detail__assignments-list" id="event-detail-assignments-list"></ul>
+        <p class="event-detail__assignments-empty"
+           id="event-detail-assignments-empty" hidden>
+          No contractors assigned yet.
+        </p>
+        <div class="event-detail__assign-row">
+          <label class="event-detail__assign-label" for="event-detail-assign-select">
+            Assign a contractor:
+          </label>
+          <select id="event-detail-assign-select"></select>
+          <button type="button" class="event-detail__assign-btn"
+                  id="event-detail-assign-btn">Assign</button>
+          <span class="event-detail__assign-status" id="event-detail-assign-status"></span>
+        </div>
+      </section>
+
       <!-- Compose-offer inline form. Hidden until + Compose offer clicked. -->
       <section class="clients-form clients-form--offer" id="event-compose-offer-form" hidden aria-labelledby="event-compose-offer-form-title">
         <h2 class="clients-form__title" id="event-compose-offer-form-title">Compose offer</h2>
@@ -742,6 +769,87 @@
 
     <p class="clients-view__loading" id="clients-view-loading" hidden>Loading…</p>
     <p class="clients-view__notfound" id="clients-view-notfound" hidden>This client is not available.</p>
+  </main>
+
+  <!-- M4.3 commit E — contractor Clients tab. Read-only surface.
+       Visible only when M4_CLIENTS_ENABLED is on AND the actor
+       role is 'contractor'. No buttons, no forms, no edit
+       affordances anywhere inside this tree — the static-files
+       tripwire pins that contract. -->
+  <main class="contractor-clients-view" id="contractor-clients-view" hidden>
+    <p class="clients-view__back-row">
+      <a class="clients-view__back" id="contractor-clients-view-back" href="/">← Back to dashboard</a>
+    </p>
+
+    <section class="contractor-clients-list-pane" id="contractor-clients-list-pane" hidden>
+      <header class="clients-list__header">
+        <h1 class="clients-list__title">Your assigned events</h1>
+      </header>
+      <p class="clients-list__meta" id="contractor-clients-list-meta"></p>
+      <ul class="clients-list__items" id="contractor-clients-list-items"></ul>
+      <p class="clients-list__empty" id="contractor-clients-list-empty" hidden>
+        No assigned events yet. The lead who runs the event will assign you here.
+      </p>
+    </section>
+
+    <section class="contractor-event-detail" id="contractor-event-detail-pane" hidden>
+      <header class="event-detail__header">
+        <p class="event-detail__crumb">
+          <a href="/dashboard/client-events" id="contractor-event-detail-back">Your events</a> ·
+          <span>event</span>
+        </p>
+        <h1 class="event-detail__name" id="contractor-event-detail-name"></h1>
+        <p class="event-detail__meta" id="contractor-event-detail-meta"></p>
+      </header>
+
+      <section class="contractor-event-detail__client">
+        <h2 class="event-detail__section-heading">Client</h2>
+        <p class="contractor-event-detail__org" id="contractor-event-detail-org"></p>
+        <p class="contractor-event-detail__contact" id="contractor-event-detail-contact"></p>
+      </section>
+
+      <!-- The original agreement card. Read-only commercial
+           snapshot per A2. -->
+      <section class="contractor-event-detail__agreement"
+               aria-labelledby="contractor-event-detail-agreement-heading">
+        <h2 class="event-detail__section-heading"
+            id="contractor-event-detail-agreement-heading">Original agreement</h2>
+        <article class="event-detail__offer-card contractor-event-detail__agreement-card"
+                 id="contractor-event-detail-agreement"></article>
+      </section>
+
+      <!-- Commercial computation strip. Original vs projected
+           with the signed delta. E always renders delta=$0 and
+           ledger-list empty — F populates both. -->
+      <section class="contractor-event-detail__commercials">
+        <h2 class="event-detail__section-heading">Commercial summary</h2>
+        <div class="event-detail__offer-stats">
+          <div class="event-detail__offer-stat">
+            <div class="event-detail__offer-stat-label">Original total</div>
+            <div class="event-detail__offer-stat-value"
+                 id="contractor-event-detail-original-total">—</div>
+          </div>
+          <div class="event-detail__offer-stat">
+            <div class="event-detail__offer-stat-label">Current projected total</div>
+            <div class="event-detail__offer-stat-value"
+                 id="contractor-event-detail-projected-total">—</div>
+          </div>
+          <div class="event-detail__offer-stat">
+            <div class="event-detail__offer-stat-label">Signed delta</div>
+            <div class="event-detail__offer-stat-value"
+                 id="contractor-event-detail-signed-delta">—</div>
+          </div>
+        </div>
+        <ul class="contractor-event-detail__ledger" id="contractor-event-detail-ledger"></ul>
+        <p class="contractor-event-detail__ledger-empty"
+           id="contractor-event-detail-ledger-empty">
+          No ledger entries yet. Changes to headcount or rate appear here once recorded.
+        </p>
+      </section>
+    </section>
+
+    <p class="clients-view__loading" id="contractor-clients-loading" hidden>Loading…</p>
+    <p class="clients-view__notfound" id="contractor-clients-notfound" hidden>This event is not available.</p>
   </main>
 
   <!-- Redaction request modal -->

@@ -242,9 +242,10 @@ func (s *Server) handleReadEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := eventDetailResponse{
-		Event:  projectEvent(detail.Event),
-		Client: projectOrg(detail.Client),
-		Offers: []offerView{},
+		Event:       projectEvent(detail.Event),
+		Client:      projectOrg(detail.Client),
+		Offers:      []offerView{},
+		Assignments: []eventAssignmentView{},
 	}
 	if detail.Contact != nil {
 		c := projectContact(*detail.Contact)
@@ -252,6 +253,14 @@ func (s *Server) handleReadEvent(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, o := range detail.Offers {
 		out.Offers = append(out.Offers, projectOffer(o))
+	}
+	for _, a := range detail.Assignments {
+		out.Assignments = append(out.Assignments, eventAssignmentView{
+			ContractorID:   a.ContractorID.String(),
+			ContractorName: a.ContractorName,
+			AssignedAt:     a.AssignedAt.UTC().Format(time.RFC3339),
+			RoleLabel:      a.RoleLabel,
+		})
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, out)
@@ -387,6 +396,172 @@ const (
 	codeOfferFrozen    = "OFFER_FROZEN"
 	messageOfferFrozen = "This offer has already been sent and cannot be modified."
 )
+
+// ---- M4.3 commit E — assignment + contractor reads ----
+
+// handleAssignContractor serves
+// POST /api/events/{eventId}/assignments — the lead's "Assign
+// contractor" action. Lead can only assign a contractor they
+// currently lead (relationships.ended_at IS NULL); the service
+// enforces that stewardship gate explicitly.
+//
+// Cross-stewardship (contractor exists but actor doesn't lead
+// them) and cross-lead event tampering both collapse to uniform
+// 404 (A9). 201 Created on success.
+func (s *Server) handleAssignContractor(w http.ResponseWriter, r *http.Request) {
+	if !m4ClientsEnabled() {
+		writeNotFound(w)
+		return
+	}
+	actor, _ := actorFromContext(r.Context())
+	eventID, err := uuid.Parse(r.PathValue("eventId"))
+	if err != nil {
+		writeNotFound(w)
+		return
+	}
+	var req assignContractorRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeInvalidInput(w, "invalid JSON body")
+		return
+	}
+	contractorID, err := uuid.Parse(strings.TrimSpace(req.ContractorID))
+	if err != nil {
+		writeInvalidInput(w, "contractorId must be a UUID")
+		return
+	}
+	assignedAt, err := clientsledger.AssignContractor(r.Context(), s.pool, clientsledger.AssignContractorInput{
+		ActorID:      actor.PersonID,
+		RequestID:    uuid.New(),
+		EventID:      eventID,
+		ContractorID: contractorID,
+		RoleLabel:    strings.TrimSpace(req.RoleLabel),
+	})
+	if err != nil {
+		if errors.Is(err, clientsledger.ErrInvalidInput) {
+			writeInvalidInput(w, err.Error())
+			return
+		}
+		if errors.Is(err, clientsledger.ErrUniformNotFound) {
+			writeNotFound(w)
+			return
+		}
+		writeServerError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusCreated, assignContractorResponse{
+		EventID:      eventID.String(),
+		ContractorID: contractorID.String(),
+		AssignedAt:   assignedAt.UTC().Format(time.RFC3339),
+	})
+}
+
+// handleListContractorEvents serves GET /api/me/client-events.
+// Contractor-only surface — leads hit this and get 404 (the
+// purpose stays `client_view`, but the RLS contractor SELECT
+// policies require the actor to be a contractor; a lead actor
+// finds zero rows and the response is just an empty list).
+//
+// To keep the deny envelope honest we additionally short-circuit
+// non-contractor roles to writeNotFound before even running the
+// query — same shape as a contractor with no assignments.
+//
+// Bulk read; no audit row per A8 + §10.3.
+func (s *Server) handleListContractorEvents(w http.ResponseWriter, r *http.Request) {
+	if !m4ClientsEnabled() {
+		writeNotFound(w)
+		return
+	}
+	actor, _ := actorFromContext(r.Context())
+	if actor.Role != "contractor" {
+		// Not strictly necessary (RLS would yield an empty
+		// list), but emitting 404 keeps the surface honest:
+		// /api/me/client-events is the contractor's
+		// inventory, not a generic list query. Leads have
+		// /api/clients.
+		writeNotFound(w)
+		return
+	}
+	items, err := clientsledger.ListContractorEvents(r.Context(), s.pool, actor.PersonID, uuid.New())
+	if err != nil {
+		writeServerError(w, err)
+		return
+	}
+	out := contractorEventListResponse{Events: []contractorEventListItemView{}}
+	for _, it := range items {
+		view := contractorEventListItemView{
+			Event:   projectEvent(it.Event),
+			OrgName: it.OrgName,
+		}
+		if it.LatestOffer != nil {
+			lo := projectOffer(*it.LatestOffer)
+			view.LatestOffer = &lo
+		}
+		out.Events = append(out.Events, view)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, out)
+}
+
+// handleReadContractorEvent serves
+// GET /api/me/client-events/{eventId}. Audited per A8 —
+// ReadContractorEventDetailAudited writes one authorization +
+// one delivery row under purpose=client_view, record_type=
+// client_event.
+//
+// Non-contractor actors are short-circuited to 404 BEFORE the
+// audited call, so the audit framework isn't polluted with
+// "lead probed the contractor surface" decisions. The route's
+// existence is itself surface-private to contractors.
+func (s *Server) handleReadContractorEvent(w http.ResponseWriter, r *http.Request) {
+	if !m4ClientsEnabled() {
+		writeNotFound(w)
+		return
+	}
+	actor, _ := actorFromContext(r.Context())
+	if actor.Role != "contractor" {
+		writeNotFound(w)
+		return
+	}
+	eventID, err := uuid.Parse(r.PathValue("eventId"))
+	if err != nil {
+		writeNotFound(w)
+		return
+	}
+	detail, err := clientsledger.ReadContractorEventDetailAudited(
+		r.Context(), s.pool, actor.PersonID, uuid.New(), eventID,
+	)
+	if err != nil {
+		if errors.Is(err, clientsledger.ErrInvalidInput) {
+			writeInvalidInput(w, err.Error())
+			return
+		}
+		if errors.Is(err, clientsledger.ErrUniformNotFound) {
+			writeNotFound(w)
+			return
+		}
+		writeServerError(w, err)
+		return
+	}
+	out := contractorEventDetailResponse{
+		Event:               projectEvent(detail.Event),
+		OrgName:             detail.OrgName,
+		Offer:               projectOffer(detail.Offer),
+		OriginalTotalCents:  detail.OriginalTotalCents,
+		ProjectedTotalCents: detail.ProjectedTotalCents,
+		SignedDeltaCents:    detail.SignedDeltaCents,
+		LedgerEntries:       []contractorLedgerEntryView{},
+	}
+	if detail.Contact != nil {
+		out.Contact = &contractorContactView{
+			ID:    detail.Contact.ID.String(),
+			Name:  detail.Contact.Name,
+			Title: detail.Contact.Title,
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, out)
+}
 
 // ---- projection helpers ----
 

@@ -526,6 +526,13 @@ func (s *Server) Handler() http.Handler {
 	// and freezes the snapshot (A4). Same flag gate as commit C.
 	apiMux.HandleFunc("POST /api/events/{eventId}/offers/{offerId}/send", s.handleSendOffer)
 
+	// M4.3 commit E — assignment + contractor read-only surface.
+	// Lead assigns a contractor to an event; contractor reads
+	// their own assigned events (audited per A8). Same flag gate.
+	apiMux.HandleFunc("POST /api/events/{eventId}/assignments", s.handleAssignContractor)
+	apiMux.HandleFunc("GET  /api/me/client-events",             s.handleListContractorEvents)
+	apiMux.HandleFunc("GET  /api/me/client-events/{eventId}",   s.handleReadContractorEvent)
+
 	// Pulse (M3.2a) — lead-side. Authenticated routes inside the
 	// /api/ chain (RequireSession + CSRF + per-actor rate limit).
 	apiMux.HandleFunc("POST /api/pulse/invitations", s.handleCreatePulse)

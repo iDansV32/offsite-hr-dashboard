@@ -30,6 +30,11 @@ func TestM4Clients_FlagGate_DarkByDefault(t *testing.T) {
 		{"POST", "/api/events/" + id + "/offers", `{}`},
 		// Commit D — send-offer route also gated by the same flag.
 		{"POST", "/api/events/" + id + "/offers/" + uuid.New().String() + "/send", ""},
+		// Commit E — assignment + contractor surface routes
+		// all share the M4_CLIENTS_ENABLED gate.
+		{"POST", "/api/events/" + id + "/assignments", `{"contractorId":"` + uuid.New().String() + `"}`},
+		{"GET", "/api/me/client-events", ""},
+		{"GET", "/api/me/client-events/" + id, ""},
 	}
 	for _, r := range routes {
 		t.Run(r.method+r.path, func(t *testing.T) {
@@ -301,6 +306,287 @@ func createEventAPI(t *testing.T, srv *httptest.Server, actor uuid.UUID, orgID, 
 		t.Fatalf("createEventAPI decode: %v", err)
 	}
 	return created.EventID
+}
+
+// ---- M4.3 commit E — assignment + contractor read HTTP tests ----
+
+// TestM4Clients_AssignContractor_HappyPath: lead assigns one of
+// their own contractors. 201 with assignedAt; subsequent
+// GET /api/events/{id} carries the assignment row.
+func TestM4Clients_AssignContractor_HappyPath(t *testing.T) {
+	t.Setenv("M4_CLIENTS_ENABLED", "true")
+	srv, fx := newTestServer(t)
+	orgID, _ := createClientAPI(t, srv, fx.lead1, "AssignHTTPCo", "Tyson")
+	eventID := createEventAPI(t, srv, fx.lead1, orgID, "AssignHTTPEvt", "Nov 2025")
+
+	body, _ := json.Marshal(map[string]string{
+		"contractorId": fx.contractorA.String(),
+		"roleLabel":    "Lead facilitator",
+	})
+	resp := rawRequest(t, srv, "POST", "/api/events/"+eventID+"/assignments", fx.lead1, body)
+	defer resp.Body.Close()
+	if resp.StatusCode != 201 {
+		buf, _ := io.ReadAll(resp.Body)
+		t.Fatalf("assign: status %d body=%s", resp.StatusCode, buf)
+	}
+	var assigned struct {
+		EventID      string `json:"eventId"`
+		ContractorID string `json:"contractorId"`
+		AssignedAt   string `json:"assignedAt"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&assigned); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if assigned.ContractorID != fx.contractorA.String() {
+		t.Errorf("contractor id round-trip: got %q", assigned.ContractorID)
+	}
+	if assigned.AssignedAt == "" {
+		t.Error("assignedAt should be populated")
+	}
+
+	// Detail read includes the assignment.
+	detailResp := rawRequest(t, srv, "GET", "/api/events/"+eventID, fx.lead1, nil)
+	defer detailResp.Body.Close()
+	var detail struct {
+		Assignments []struct {
+			ContractorID   string `json:"contractorId"`
+			ContractorName string `json:"contractorName"`
+			RoleLabel      string `json:"roleLabel"`
+		} `json:"assignments"`
+	}
+	if err := json.NewDecoder(detailResp.Body).Decode(&detail); err != nil {
+		t.Fatalf("decode detail: %v", err)
+	}
+	if len(detail.Assignments) != 1 {
+		t.Fatalf("assignments: got %d, want 1", len(detail.Assignments))
+	}
+	if detail.Assignments[0].ContractorID != fx.contractorA.String() {
+		t.Errorf("assignment contractor: got %q", detail.Assignments[0].ContractorID)
+	}
+	if detail.Assignments[0].RoleLabel != "Lead facilitator" {
+		t.Errorf("role label: got %q", detail.Assignments[0].RoleLabel)
+	}
+}
+
+// TestM4Clients_AssignContractor_CrossStewardship_404: L1 tries
+// to assign contractor C (whom L2 leads). 404 uniform.
+func TestM4Clients_AssignContractor_CrossStewardship_404(t *testing.T) {
+	t.Setenv("M4_CLIENTS_ENABLED", "true")
+	srv, fx := newTestServer(t)
+	orgID, _ := createClientAPI(t, srv, fx.lead1, "CrossStewardHTTPCo", "")
+	eventID := createEventAPI(t, srv, fx.lead1, orgID, "Evt", "TBD")
+
+	body, _ := json.Marshal(map[string]string{"contractorId": fx.contractorC.String()})
+	resp := rawRequest(t, srv, "POST", "/api/events/"+eventID+"/assignments", fx.lead1, body)
+	defer resp.Body.Close()
+	if resp.StatusCode != 404 {
+		buf, _ := io.ReadAll(resp.Body)
+		t.Errorf("cross-stewardship: status %d, want 404; body=%s", resp.StatusCode, buf)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(got), `"code":"not_found"`) {
+		t.Errorf("uniform 404 shape: body=%s", got)
+	}
+}
+
+// TestM4Clients_AssignContractor_CrossLeadEvent_404: L1 tries to
+// assign their contractor (A) to L2's event. 404 uniform.
+func TestM4Clients_AssignContractor_CrossLeadEvent_404(t *testing.T) {
+	t.Setenv("M4_CLIENTS_ENABLED", "true")
+	srv, fx := newTestServer(t)
+	orgID, _ := createClientAPI(t, srv, fx.lead2, "L2EventCo", "")
+	eventID := createEventAPI(t, srv, fx.lead2, orgID, "L2Evt", "TBD")
+
+	body, _ := json.Marshal(map[string]string{"contractorId": fx.contractorA.String()})
+	resp := rawRequest(t, srv, "POST", "/api/events/"+eventID+"/assignments", fx.lead1, body)
+	defer resp.Body.Close()
+	if resp.StatusCode != 404 {
+		buf, _ := io.ReadAll(resp.Body)
+		t.Errorf("cross-lead event: status %d, want 404; body=%s", resp.StatusCode, buf)
+	}
+}
+
+// TestM4Clients_ContractorList_RoleGate_404: a LEAD hitting the
+// contractor list endpoint gets 404 — the surface is private to
+// contractors.
+func TestM4Clients_ContractorList_RoleGate_404(t *testing.T) {
+	t.Setenv("M4_CLIENTS_ENABLED", "true")
+	srv, fx := newTestServer(t)
+	resp := rawRequest(t, srv, "GET", "/api/me/client-events", fx.lead1, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Errorf("lead on contractor list: status %d, want 404", resp.StatusCode)
+	}
+}
+
+// TestM4Clients_ContractorList_Empty: contractor with no
+// assignments gets 200 + empty events array.
+func TestM4Clients_ContractorList_Empty(t *testing.T) {
+	t.Setenv("M4_CLIENTS_ENABLED", "true")
+	srv, fx := newTestServer(t)
+	resp := rawRequest(t, srv, "GET", "/api/me/client-events", fx.contractorA, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		buf, _ := io.ReadAll(resp.Body)
+		t.Fatalf("contractor list: status %d body=%s", resp.StatusCode, buf)
+	}
+	var got struct {
+		Events []any `json:"events"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got.Events == nil {
+		t.Errorf("events should be empty array not null")
+	}
+	if len(got.Events) != 0 {
+		t.Errorf("contractor with no assignments: got %d events, want 0", len(got.Events))
+	}
+}
+
+// TestM4Clients_ContractorDetail_EndToEnd: lead creates +
+// sends offer + assigns; contractor reads the detail.
+// Asserts:
+//   - 200 OK
+//   - commercial fields match (originalTotal=156000)
+//   - signed delta = 0 (E)
+//   - ledgerEntries is empty array (E)
+//   - contact object exists with name + title but no email field
+func TestM4Clients_ContractorDetail_EndToEnd(t *testing.T) {
+	t.Setenv("M4_CLIENTS_ENABLED", "true")
+	srv, fx := newTestServer(t)
+	orgID, contactID := createClientAPI(t, srv, fx.lead1, "E2ECo", "Tyson")
+	eventID := createEventAPI(t, srv, fx.lead1, orgID, "E2EEvt", "Nov 2025")
+	offerID := createDraftOfferAPI(t, srv, fx.lead1, eventID, contactID, 26, 6000)
+	// Send the offer.
+	if r := rawRequest(t, srv, "POST",
+		"/api/events/"+eventID+"/offers/"+offerID+"/send", fx.lead1, nil); r.StatusCode != 200 {
+		buf, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		t.Fatalf("send: status %d body=%s", r.StatusCode, buf)
+	}
+	// Assign A.
+	assignBody, _ := json.Marshal(map[string]string{"contractorId": fx.contractorA.String()})
+	if r := rawRequest(t, srv, "POST",
+		"/api/events/"+eventID+"/assignments", fx.lead1, assignBody); r.StatusCode != 201 {
+		buf, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		t.Fatalf("assign: status %d body=%s", r.StatusCode, buf)
+	}
+
+	// Contractor reads detail.
+	resp := rawRequest(t, srv, "GET",
+		"/api/me/client-events/"+eventID, fx.contractorA, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		buf, _ := io.ReadAll(resp.Body)
+		t.Fatalf("contractor detail: status %d body=%s", resp.StatusCode, buf)
+	}
+	var detail struct {
+		Event struct {
+			ID     string `json:"id"`
+			Name   string `json:"name"`
+			Status string `json:"status"`
+		} `json:"event"`
+		OrgName string `json:"orgName"`
+		Contact *struct {
+			Name  string `json:"name"`
+			Title string `json:"title"`
+			// We pin the absence of an Email field below.
+		} `json:"contact"`
+		Offer struct {
+			Status             string `json:"status"`
+			PlanType           string `json:"planType"`
+			EstimatedHeadcount int    `json:"estimatedHeadcount"`
+			RatePerPersonCents int    `json:"ratePerPersonCents"`
+			OriginalTotalCents int    `json:"originalTotalCents"`
+		} `json:"offer"`
+		OriginalTotalCents  int   `json:"originalTotalCents"`
+		ProjectedTotalCents int   `json:"projectedTotalCents"`
+		SignedDeltaCents    int   `json:"signedDeltaCents"`
+		LedgerEntries       []any `json:"ledgerEntries"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&detail); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if detail.Event.ID != eventID {
+		t.Errorf("event id: got %q", detail.Event.ID)
+	}
+	if detail.Offer.Status != "sent" {
+		t.Errorf("offer status: got %q, want sent", detail.Offer.Status)
+	}
+	if detail.OriginalTotalCents != 156000 || detail.Offer.OriginalTotalCents != 156000 {
+		t.Errorf("totals: got original=%d offer.original=%d, want 156000 each",
+			detail.OriginalTotalCents, detail.Offer.OriginalTotalCents)
+	}
+	if detail.ProjectedTotalCents != 156000 {
+		t.Errorf("projected total: got %d, want 156000 (E binding: == original)", detail.ProjectedTotalCents)
+	}
+	if detail.SignedDeltaCents != 0 {
+		t.Errorf("signed delta: got %d, want 0 (E binding)", detail.SignedDeltaCents)
+	}
+	if detail.LedgerEntries == nil {
+		t.Errorf("ledger entries should be empty array not null")
+	}
+	if len(detail.LedgerEntries) != 0 {
+		t.Errorf("ledger entries: got %d, want 0 (E binding: F populates)", len(detail.LedgerEntries))
+	}
+	if detail.Contact == nil {
+		t.Fatal("contact should be present")
+	}
+	if detail.Contact.Name != "Tyson" {
+		t.Errorf("contact name: got %q", detail.Contact.Name)
+	}
+
+	// Pin A10: the contractor response body must NOT contain
+	// "email" anywhere. Read the raw response again to scan.
+	rawResp := rawRequest(t, srv, "GET",
+		"/api/me/client-events/"+eventID, fx.contractorA, nil)
+	defer rawResp.Body.Close()
+	rawBody, _ := io.ReadAll(rawResp.Body)
+	if strings.Contains(string(rawBody), `"email"`) {
+		t.Errorf("A10 binding: contractor response leaked email; body=%s", rawBody)
+	}
+}
+
+// TestM4Clients_ContractorDetail_Unassigned_404: contractor B
+// tries to read an event L1 set up for A. Uniform 404.
+func TestM4Clients_ContractorDetail_Unassigned_404(t *testing.T) {
+	t.Setenv("M4_CLIENTS_ENABLED", "true")
+	srv, fx := newTestServer(t)
+	orgID, contactID := createClientAPI(t, srv, fx.lead1, "OnlyForACo", "Tyson")
+	eventID := createEventAPI(t, srv, fx.lead1, orgID, "OnlyForAEvt", "Nov 2025")
+	offerID := createDraftOfferAPI(t, srv, fx.lead1, eventID, contactID, 10, 5000)
+	if r := rawRequest(t, srv, "POST",
+		"/api/events/"+eventID+"/offers/"+offerID+"/send", fx.lead1, nil); r.StatusCode != 200 {
+		r.Body.Close()
+		t.Fatalf("send: status %d", r.StatusCode)
+	}
+	// Assign only A.
+	assignBody, _ := json.Marshal(map[string]string{"contractorId": fx.contractorA.String()})
+	rawRequest(t, srv, "POST", "/api/events/"+eventID+"/assignments", fx.lead1, assignBody).Body.Close()
+
+	// B (also under L1) tries to read.
+	resp := rawRequest(t, srv, "GET",
+		"/api/me/client-events/"+eventID, fx.contractorB, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Errorf("unassigned contractor read: status %d, want 404", resp.StatusCode)
+	}
+}
+
+// TestM4Clients_ContractorDetail_LeadAccess_404: a lead hitting
+// the contractor-event-detail endpoint gets 404 — same surface-
+// privacy as the list.
+func TestM4Clients_ContractorDetail_LeadAccess_404(t *testing.T) {
+	t.Setenv("M4_CLIENTS_ENABLED", "true")
+	srv, fx := newTestServer(t)
+	resp := rawRequest(t, srv, "GET",
+		"/api/me/client-events/"+uuid.New().String(), fx.lead1, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Errorf("lead on contractor detail: status %d, want 404", resp.StatusCode)
+	}
 }
 
 func createDraftOfferAPI(t *testing.T, srv *httptest.Server, actor uuid.UUID, eventID, contactID string, hc, rate int) string {
