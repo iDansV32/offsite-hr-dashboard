@@ -272,13 +272,18 @@ func TestStaticFiles_ServeRoot(t *testing.T) {
 		t.Errorf("status: %d", resp.StatusCode)
 	}
 	body, _ := io.ReadAll(resp.Body)
-	if !strings.Contains(string(body), "HR Coaching Record") {
+	// Title-string drift catcher.  The brand rename to "The
+	// Dolphin Pod" happened in the M5.x UX follow-up pass;
+	// this assertion was carried forward so future renames
+	// of the served document still produce a single,
+	// recognisable trip-wire failure.
+	if !strings.Contains(strings.ToLower(string(body)), "dolphin pod") {
 		t.Errorf("index missing expected title: %s", body[:min(200, len(body))])
 	}
 }
 
 // TestStaticFiles_UniversalHiddenRule: tripwire for the universal
-// [hidden] CSS rule. Three CSS-specificity bugs hit the prototype
+// [hidden] CSS rule. Three CSS-specificity bugs hit the app
 // during preview review (modal stays visible; redaction modal renders
 // behind everything; placeholder eats the content area). All three
 // shared the same root cause: class rules with `display: flex` /
@@ -2589,6 +2594,10 @@ func newTestServer(t *testing.T) (*httptest.Server, *fixture) {
 		DevAuthEnv:    "true",
 		Env:           "test",
 		EncryptionKey: testEncryptionKey,
+		// Per-test upload dir keeps M5.x profile-photo
+		// writes out of the source tree and isolates each
+		// test from artefacts of a previous run.
+		UploadDir: t.TempDir(),
 	})
 	if err != nil {
 		pool.Close()

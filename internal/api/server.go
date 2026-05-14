@@ -50,6 +50,7 @@ import (
 	"offsite.com/hr-dashboard/internal/invites"
 	"offsite.com/hr-dashboard/internal/llm"
 	"offsite.com/hr-dashboard/internal/meetings"
+	"offsite.com/hr-dashboard/internal/profilemedia"
 	"offsite.com/hr-dashboard/internal/pulse"
 )
 
@@ -82,6 +83,14 @@ type Config struct {
 	// HR_DASHBOARD_PUBLIC_URL. When empty, defaults to "http://"+Addr
 	// (acceptable for local dev). Production runs must set this.
 	PublicBaseURL string
+
+	// UploadDir is the writable base directory used by the
+	// M5.x profile-photo upload pipeline.  Each upload lands
+	// at {UploadDir}/profile-photos/{personID}/{hash}.jpg.
+	// Set via HR_DASHBOARD_UPLOAD_DIR.  When empty, defaults
+	// to "var/uploads" relative to the server's working dir
+	// — fine for local dev, must be explicit in production.
+	UploadDir string
 }
 
 type Server struct {
@@ -140,6 +149,14 @@ type Server struct {
 	llmClient    llm.Client
 	llmProvider  string
 	llmModelID   string
+
+	// M5.x profile photos — managed-upload store.  Built in
+	// NewServer from cfg.UploadDir; the POST /api/me/profile/photo
+	// + GET /api/profile-photos/{personId}/{filename} handlers
+	// use it.  Nil only if construction failed (NewServer would
+	// have returned the error already), so handlers can deref
+	// without an extra nil check.
+	photoStore *profilemedia.Store
 }
 
 func NewServer(pool *pgxpool.Pool, cfg Config) (*Server, error) {
@@ -164,6 +181,20 @@ func NewServer(pool *pgxpool.Pool, cfg Config) (*Server, error) {
 		// a production deploy missing this; for local + test it falls
 		// back to http://<listen-addr>.
 		publicBaseURL = "http://" + cfg.Addr
+	}
+
+	// M5.x profile photos — managed-upload store.  Defaults
+	// to ./var/uploads for local dev; an operator-set
+	// HR_DASHBOARD_UPLOAD_DIR overrides.  Construction also
+	// mkdir-alls the per-folder layout so the first upload
+	// after a clean deploy doesn't race to create the tree.
+	uploadDir := cfg.UploadDir
+	if uploadDir == "" {
+		uploadDir = "var/uploads"
+	}
+	photoStore, err := profilemedia.NewStore(uploadDir)
+	if err != nil {
+		return nil, fmt.Errorf("api: build profile-photo store: %w", err)
 	}
 
 	return &Server{
@@ -191,6 +222,7 @@ func NewServer(pool *pgxpool.Pool, cfg Config) (*Server, error) {
 		pulseLimiter:  auth.NewLimiter(30.0/60.0, 10, 10*time.Minute),
 
 		pulsePublicURL: publicBaseURL,
+		photoStore:     photoStore,
 	}, nil
 }
 
@@ -581,6 +613,14 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("PATCH /api/me/profile",                s.handlePatchMyProfile)
 	apiMux.HandleFunc("GET   /api/people/{personId}/profile", s.handleGetPersonProfile)
 
+	// M5.x profile photos — managed upload + authenticated
+	// serve.  POST writes a re-encoded 512×512 JPEG to disk
+	// and updates the actor's profile_photo_url; GET serves
+	// the bytes after running the same authorization gate the
+	// profile-read endpoint uses.
+	apiMux.HandleFunc("POST /api/me/profile/photo",                    s.handleUploadMyProfilePhoto)
+	apiMux.HandleFunc("GET  /api/profile-photos/{personId}/{filename}", s.handleServeProfilePhoto)
+
 	// M4.1 slice C — Team roster read-only surface.
 	// GET /api/team             — actor reads their own team
 	// GET /api/teams/{teamId}   — actor reads explicit team
@@ -823,6 +863,7 @@ func EnvConfig() Config {
 		AppDBURL:       os.Getenv("APP_DATABASE_URL"),
 		MigrationDBURL: os.Getenv("DATABASE_URL"),
 		PublicBaseURL:  os.Getenv("HR_DASHBOARD_PUBLIC_URL"),
+		UploadDir:      os.Getenv("HR_DASHBOARD_UPLOAD_DIR"),
 	}
 }
 
