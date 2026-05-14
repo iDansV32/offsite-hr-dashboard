@@ -45,6 +45,12 @@ var (
 	contractorBUUID  = uuid.MustParse("5eedc011-0000-0000-0000-00000000000b")
 	contractorCUUID  = uuid.MustParse("5eedc011-0000-0000-0000-00000000000c") // past stewardship
 	policyOwnerUUID  = uuid.MustParse("5eed0900-0000-0000-0000-000000000001")
+	// adminUUID is the seeded admin that grants the M5.1 invite_manager
+	// capability to the demo lead. The admin is the GRANTER only — the
+	// demo walk operates as the lead. Email is `@offsite.com` so the
+	// real Google OAuth path would link if anyone ever signed in as
+	// the admin, but the demo does not require that.
+	adminUUID = uuid.MustParse("5eed0ad1-0000-0000-0000-000000000001")
 )
 
 func main() {
@@ -121,6 +127,17 @@ func run() error {
 		// `make seed` over an existing M1–M3 fixture set picks
 		// up the M4 demo data without a full reset.
 		if err := seedM4(ctx, appPool, migPool); err != nil {
+			return err
+		}
+		// M5.1 invite_manager grant. Idempotent — a re-run over
+		// an older seed lands the capability without disturbing
+		// the rest of the fixture. Requires the admin row to
+		// exist too; if it doesn't, log a hint pointing at
+		// `make db-reset` rather than silently break the demo.
+		if err := ensureAdminExistsForCapability(ctx, migPool); err != nil {
+			return err
+		}
+		if err := insertCapabilities(ctx, migPool); err != nil {
 			return err
 		}
 		printSummary()
@@ -223,8 +240,39 @@ func run() error {
 	if err := seedM4(ctx, appPool, migPool); err != nil {
 		return err
 	}
+	if err := insertCapabilities(ctx, migPool); err != nil {
+		return err
+	}
 
 	printSummary()
+	return nil
+}
+
+// ensureAdminExistsForCapability is called only on the
+// already-seeded reseed path. The admin row was added by the
+// M5.1 demo-prep slice; an older DB that was seeded before
+// that change won't have it. We INSERT idempotently here so
+// `insertCapabilities` can find a non-self granter.
+//
+// In the fresh-seed path the admin row is inserted via
+// `insertPersonnel` and this helper is not called.
+func ensureAdminExistsForCapability(ctx context.Context, pool *pgxpool.Pool) error {
+	var exists bool
+	if err := pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM people WHERE id = $1)`, adminUUID,
+	).Scan(&exists); err != nil {
+		return fmt.Errorf("probe admin: %w", err)
+	}
+	if exists {
+		return nil
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO people (id, role, display_name, identity_source, email)
+		VALUES ($1, 'admin', 'Offsite Admin', 'magic_link', 'admin@offsite.com')`,
+		adminUUID,
+	); err != nil {
+		return fmt.Errorf("insert admin: %w", err)
+	}
 	return nil
 }
 
@@ -234,7 +282,7 @@ func run() error {
 // upsert) — same code that production runs.
 func seedMeetings(ctx context.Context, pool *pgxpool.Pool) error {
 	const (
-		leadEmail        = "lola.reyes@example.com"
+		leadEmail        = "madison.crane@offsite.com"
 		contractorAEmail = "aurora.sato@example.com"
 		contractorBEmail = "tomas.albright@example.com"
 	)
@@ -248,7 +296,7 @@ func seedMeetings(ctx context.Context, pool *pgxpool.Pool) error {
 			TranscriptURL:  "https://app.fireflies.ai/view/seed-001",
 			MeetingLink:    "https://zoom.us/j/seed001",
 			Attendees: []meetings.FirefliesAttendee{
-				{Email: leadEmail, DisplayName: "Lola Reyes"},
+				{Email: leadEmail, DisplayName: "Madison Crane"},
 				{Email: contractorAEmail, DisplayName: "Aurora Sato"},
 			},
 		},
@@ -260,7 +308,7 @@ func seedMeetings(ctx context.Context, pool *pgxpool.Pool) error {
 			OrganizerEmail: leadEmail,
 			TranscriptURL:  "https://app.fireflies.ai/view/seed-002",
 			Attendees: []meetings.FirefliesAttendee{
-				{Email: leadEmail, DisplayName: "Lola Reyes"},
+				{Email: leadEmail, DisplayName: "Madison Crane"},
 				{Email: contractorAEmail, DisplayName: "Aurora Sato"},
 			},
 		},
@@ -273,7 +321,7 @@ func seedMeetings(ctx context.Context, pool *pgxpool.Pool) error {
 			TranscriptURL:  "https://app.fireflies.ai/view/seed-003",
 			MeetingLink:    "https://meet.google.com/abc-defg-hij",
 			Attendees: []meetings.FirefliesAttendee{
-				{Email: leadEmail, DisplayName: "Lola Reyes"},
+				{Email: leadEmail, DisplayName: "Madison Crane"},
 				{Email: contractorAEmail, DisplayName: "Aurora Sato"},
 				{Email: contractorBEmail, DisplayName: "Tomas Albright"},
 			},
@@ -397,18 +445,24 @@ func extractTokenFromURL(u string) string {
 // ---- inserts ----
 
 func insertPersonnel(ctx context.Context, pool *pgxpool.Pool) error {
-	// Email is populated so the SSO link-by-email flow (Step 8) has
-	// something to match against in local dev. Domains are unowned
-	// (example.com / example.org) — these never resolve to a real
-	// Google Workspace; they exist purely so the lookup paths can
-	// exercise both branches (sub match vs first-time link).
+	// Email is populated so the SSO link-by-email flow (M3.x +
+	// M5.1) has something to match against in local dev.
+	//
+	// Madison (the lead) + Admin use `@offsite.com` so the real
+	// Google OAuth path with HOSTED_DOMAIN=offsite.com will link
+	// either of them on first sign-in. Contractors stay on
+	// `example.com` — they're not signing in as part of the M5.1
+	// demo walk (the walk INVITES a fresh @offsite.com account
+	// during the demo; the seeded contractors exist to populate
+	// the dashboard surfaces around the operator).
 	stmts := []struct {
 		id    uuid.UUID
 		role  string
 		name  string
 		email string
 	}{
-		{leadUUID, "lead", "Lola Reyes", "lola.reyes@example.com"},
+		{leadUUID, "lead", "Madison Crane", "madison.crane@offsite.com"},
+		{adminUUID, "admin", "Offsite Admin", "admin@offsite.com"},
 		{contractorAUUID, "contractor", "Aurora Sato", "aurora.sato@example.com"},
 		{contractorBUUID, "contractor", "Tomás Albright", "tomas.albright@example.com"},
 		{contractorCUUID, "contractor", "Renata Pell", "renata.pell@example.com"},
@@ -420,6 +474,44 @@ func insertPersonnel(ctx context.Context, pool *pgxpool.Pool) error {
 			VALUES ($1, $2, $3, 'magic_link', $4)`, p.id, p.role, p.name, p.email); err != nil {
 			return fmt.Errorf("insert person %s: %w", p.name, err)
 		}
+	}
+	return nil
+}
+
+// insertCapabilities grants Madison the M5.1 `invite_manager`
+// capability so the demo walk exercises the lead+capability
+// path (NOT the admin role). The grant is idempotent: on a
+// re-run the unique partial index
+// `person_capabilities_active` would refuse a duplicate
+// active row, so we probe first.
+//
+// `granted_by` is the seeded admin (NOT Madison herself —
+// the `pc_grantor_distinct` CHECK refuses self-grant of
+// `invite_manager`). Reason is verbatim and meaningful
+// because the row sticks around for audit.
+func insertCapabilities(ctx context.Context, pool *pgxpool.Pool) error {
+	var exists bool
+	if err := pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM person_capabilities
+			 WHERE person_id  = $1
+			   AND capability = 'invite_manager'
+			   AND revoked_at IS NULL
+		)`, leadUUID,
+	).Scan(&exists); err != nil {
+		return fmt.Errorf("probe invite_manager: %w", err)
+	}
+	if exists {
+		return nil
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO person_capabilities
+		    (person_id, capability, granted_by, granted_reason)
+		VALUES ($1, 'invite_manager', $2,
+		        'Demo seed: granted to the team lead so the lead-with-capability path is exercisable end-to-end without promoting her to admin (M5.1 §4 binding).')`,
+		leadUUID, adminUUID,
+	); err != nil {
+		return fmt.Errorf("grant invite_manager: %w", err)
 	}
 	return nil
 }
@@ -517,12 +609,12 @@ func resolveRedaction(ctx context.Context, pool *pgxpool.Pool, recordID, request
 //
 // Three blocks, each idempotent via a per-section probe:
 //
-//   1. M4.2 profiles — populate Lola + Aurora + Tomás + Renata
-//      with realistic position / location / hometown / hire
-//      date so the M4.1 roster card and the M4.2 bio page
-//      both show populated content. Lola's row gets
+//   1. M4.2 profiles — populate Madison + Aurora + Tomás +
+//      Renata with realistic position / location / hometown /
+//      hire date so the M4.1 roster card and the M4.2 bio page
+//      both show populated content. Madison's row gets
 //      team_name = "Dolphin Pod" so the team header reads
-//      something other than the derived "Lola's Pod"
+//      something other than the derived "Madison's Pod"
 //      fallback.
 //
 //   2. M4.3 APSM fixture — call clientsledger.SeedAPSMFixture
@@ -531,12 +623,12 @@ func resolveRedaction(ctx context.Context, pool *pgxpool.Pool, recordID, request
 //      send the offer (draft → sent) and assign Aurora so
 //      the contractor surface has an event to read.
 //
-//   3. M4.1 kudos — three posts on Lola's team so the kudos
-//      thread isn't empty: Lola welcomes Aurora, Aurora
-//      thanks the team, and one mention chip to demonstrate
-//      the @-mention rendering. Tombstones land elsewhere
-//      via the test suite; we don't seed a tombstone here so
-//      the demo thread looks alive.
+//   3. M4.1 kudos — three posts on Madison's team so the
+//      kudos thread isn't empty: Madison welcomes Aurora,
+//      Aurora thanks the team, and one mention chip to
+//      demonstrate the @-mention rendering. Tombstones land
+//      elsewhere via the test suite; we don't seed a
+//      tombstone here so the demo thread looks alive.
 //
 // None of these are blocking for boot — a missing demo block
 // prints a hint but continues; tests don't depend on the seed
@@ -562,18 +654,18 @@ func seedM4(ctx context.Context, appPool, migPool *pgxpool.Pool) error {
 
 // seedM4Profiles upserts realistic M4.2 profile rows for the
 // seeded personnel. Idempotent: probes for an existing
-// position_title on Lola's row and short-circuits if present.
-// The trigger on person_profiles writes one history row per
-// INSERT/UPDATE; the seed exercises both paths.
+// position_title on Madison's row and short-circuits if
+// present. The trigger on person_profiles writes one history
+// row per INSERT/UPDATE; the seed exercises both paths.
 func seedM4Profiles(ctx context.Context, appPool *pgxpool.Pool) error {
-	// Idempotency probe: if Lola already has a position_title,
+	// Idempotency probe: if Madison already has a position_title,
 	// we've seeded M4.2 already.
-	var lolaPos *string
+	var leadPos *string
 	if err := appPool.QueryRow(ctx, `
 		SELECT pp.position_title
 		  FROM person_profiles pp
 		 WHERE pp.person_id = $1`, leadUUID,
-	).Scan(&lolaPos); err == nil && lolaPos != nil && *lolaPos != "" {
+	).Scan(&leadPos); err == nil && leadPos != nil && *leadPos != "" {
 		fmt.Println("seed: M4.2 profiles already populated, skipping")
 		return nil
 	}
@@ -650,7 +742,7 @@ func seedM4Profiles(ctx context.Context, appPool *pgxpool.Pool) error {
 			return fmt.Errorf("upsert profile %s: %w", r.actor, err)
 		}
 	}
-	fmt.Println("seed: M4.2 profiles populated (Lola/Aurora/Tomás + Lola's team_name='Dolphin Pod')")
+	fmt.Println("seed: M4.2 profiles populated (Madison/Aurora/Tomás + Madison's team_name='Dolphin Pod')")
 	return nil
 }
 
@@ -715,7 +807,7 @@ func seedM4Assignment(ctx context.Context, appPool, migPool *pgxpool.Pool, apsm 
 	return nil
 }
 
-// seedM4Kudos posts three kudos on Lola's team so the kudos
+// seedM4Kudos posts three kudos on Madison's team so the kudos
 // thread has content on first render.
 //
 // Idempotent: probes via the migration pool (bypassing RLS)
@@ -783,9 +875,20 @@ func printSummary() {
 	fmt.Println("=========================================================")
 	fmt.Println()
 	fmt.Printf("  Lead UUID:        %s\n", leadUUID)
-	fmt.Println("  (Paste this into the dev actor selector in the UI.)")
+	fmt.Println("  Lead name:        Madison Crane")
+	fmt.Println("  Lead email:       madison.crane@offsite.com")
+	fmt.Println("  Capability:       invite_manager (M5.1 §4)")
+	fmt.Println("  (Paste the UUID into the dev actor selector; OR")
+	fmt.Println("   sign in via Google as madison.crane@offsite.com")
+	fmt.Println("   to exercise the real OAuth link-by-email branch.)")
 	fmt.Println()
-	fmt.Println("  Lead name:        Lola Reyes")
+	fmt.Printf("  Admin UUID:       %s\n", adminUUID)
+	fmt.Println("  Admin name:       Offsite Admin")
+	fmt.Println("  Admin email:      admin@offsite.com")
+	fmt.Println("  (Granter of Madison's invite_manager capability.")
+	fmt.Println("   The demo walk DOES NOT sign in as the admin —")
+	fmt.Println("   Madison + invite_manager is the operator path.)")
+	fmt.Println()
 	fmt.Println("  Active crew:      Aurora Sato, Tomás Albright")
 	fmt.Println("  Past stewardship: Renata Pell")
 	fmt.Println()
@@ -811,11 +914,11 @@ func printSummary() {
 	fmt.Println("  Pulse fixtures need PULSE_RESPONDER_DATABASE_URL set.")
 	fmt.Println()
 	fmt.Println("  M4 demo data (stabilization pass):")
-	fmt.Println("    · M4.2 profiles for Lola / Aurora / Tomás")
+	fmt.Println("    · M4.2 profiles for Madison / Aurora / Tomás")
 	fmt.Println("      (position, hometown, current location, hire date,")
 	fmt.Println("       about-me; no profile photos — generated avatars")
 	fmt.Println("       render the initials)")
-	fmt.Println("    · M4.1 team_name='Dolphin Pod' on Lola's profile —")
+	fmt.Println("    · M4.1 team_name='Dolphin Pod' on Madison's profile —")
 	fmt.Println("      /dashboard/team header reads 'Dolphin Pod'")
 	fmt.Println("    · M4.1 three kudos posts on the Dolphin Pod thread")
 	fmt.Println("      (one with a mention chip; none tombstoned)")
@@ -823,5 +926,8 @@ func printSummary() {
 	fmt.Println("      + sent offer ($1,560); Aurora assigned (Event Lead)")
 	fmt.Println("    · /dashboard/clients (lead) and /dashboard/client-events")
 	fmt.Println("      (contractor=Aurora) both surface the APSM event")
+	fmt.Println()
+	fmt.Println("  Next: see docs/M5.1-demo-checklist.md for the click-by-")
+	fmt.Println("  click invite + bulk-pulse walk (Console + Real-email).")
 	fmt.Println("=========================================================")
 }

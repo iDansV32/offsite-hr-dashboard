@@ -1,4 +1,4 @@
-.PHONY: db-up db-down db-reset build migrate seed serve scheduler clean m3-posture-check
+.PHONY: db-up db-down db-reset build migrate seed serve scheduler clean m3-posture-check demo-check
 
 db-up:
 	docker-compose up -d
@@ -17,6 +17,7 @@ build:
 	go build -o bin/m3_posture_check ./cmd/m3_posture_check
 	go build -o bin/hr_dashboard_fireflies_sync ./cmd/hr_dashboard_fireflies_sync
 	go build -o bin/hr_dashboard_scheduler ./cmd/hr_dashboard_scheduler
+	go build -o bin/hr_dashboard_demo_check ./cmd/hr_dashboard_demo_check
 
 migrate: build
 	./bin/hr_dashboard_migrate
@@ -45,6 +46,15 @@ scheduler: build
 # M3_MODEL_ID. See docs/m3-posture-check.md for the full contract.
 m3-posture-check: build
 	./bin/m3_posture_check
+
+# M5.1 demo readiness probe. Read-only — prints public URL,
+# Google OAuth + SMTP env presence, expected mailer mode,
+# whether Madison is seeded + has invite_manager, and the
+# schema migration max. NEVER prints secrets. Safe to run
+# at any time before / during the demo walk.
+# See docs/M5.1-demo-checklist.md.
+demo-check: build
+	./bin/hr_dashboard_demo_check
 
 clean:
 	rm -rf bin/
