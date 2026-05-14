@@ -6259,3 +6259,60 @@ body {
   border-color: var(--ember-500, #f97316);
 }
 .pulse-modal__send:disabled { opacity: 0.6; cursor: wait; }
+
+/* ============================================================
+ * UX simplification pass — Messages container.
+ *
+ * Sibling of Meeting notes + Vibes on the contractor detail
+ * dashboard. v1 ships a friendly placeholder; no backend wired
+ * for this pass. Visual treatment mirrors `.meetings` so the
+ * three siblings read as a row of equivalent cards.
+ * ============================================================ */
+
+.messages {
+  margin: 0 0 32px;
+  padding: 16px 18px 18px;
+  border: 1px solid var(--clay-line);
+  background: rgba(255, 255, 255, 0.94);
+  border-radius: 10px;
+  box-shadow: var(--shadow-sm);
+}
+.messages__header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 6px;
+}
+.messages__heading {
+  margin: 0;
+  font-family: var(--serif);
+  font-weight: 500;
+  font-size: 17px;
+  color: var(--ink);
+}
+.messages__pill {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #006b8f;
+  background: var(--info-soft);
+  border: 1px solid rgba(0, 163, 255, 0.28);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+.messages__copy {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--ink-muted);
+  line-height: 1.5;
+}
+.messages__empty {
+  margin: 12px 0 0;
+  padding: 14px 16px;
+  font-size: 13px;
+  color: var(--ink-muted);
+  background: var(--cream);
+  border: 1px dashed var(--clay-line);
+  border-radius: 8px;
+  text-align: center;
+}

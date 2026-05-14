@@ -165,7 +165,7 @@
       <section class="sidebar__section sidebar__section--past">
         <button class="sidebar__heading sidebar__heading--toggle" id="past-toggle" type="button" aria-expanded="false">
           <span class="sidebar__chevron" aria-hidden="true">▸</span>
-          Past stewardship
+          Previous teammates
         </button>
         <ul class="sidebar__list sidebar__list--past" id="sidebar-past" hidden></ul>
       </section>
@@ -188,21 +188,20 @@
             <a class="profile__bio-link" id="profile-bio-link" href="/dashboard"
                data-profile-bio-link="1">View bio →</a>
           </div>
-          <dl class="profile__meta">
-            <div class="profile__meta-cell">
-              <dt>Stewardship</dt><dd id="profile-stewardship">—</dd>
-            </div>
-            <div class="profile__meta-cell">
-              <dt>Retention</dt><dd>Standard</dd>
-            </div>
-            <div class="profile__meta-cell">
-              <dt>Visibility</dt><dd>Assigned lead only</dd>
-            </div>
-            <div class="profile__meta-cell">
-              <dt>Subject access</dt><dd>Self-serve via policy review</dd>
-            </div>
-          </dl>
-          <p class="disclosure-strip">Write as if eventually disclosed. Notes are encrypted at rest, retained, and may be surfaced to the subject through policy review.</p>
+          <!-- UX simplification pass — the four-cell governance dl
+               (Stewardship / Retention / Visibility / Subject access)
+               and the "Write as if eventually disclosed" banner used
+               to live here. They've been removed from the lead-facing
+               dashboard. The underlying behaviour is unchanged:
+               relationship lifecycle, retention class, lead-only RLS,
+               and the policy-review subject-export path all still
+               apply at the DB + service layer. This change is
+               presentation-only.
+
+               The #profile-stewardship hook is preserved (as a
+               hidden span) so legacy JS that targets the id without
+               nil-checking doesn't crash. -->
+          <span id="profile-stewardship" hidden></span>
         </header>
 
         <!-- Review summary strip (M3.3). Counts-only descriptive
@@ -215,30 +214,26 @@
              possible values. Empty data renders as "—". -->
         <section class="review-summary" id="review-summary" aria-label="Review summary">
           <button type="button" class="review-summary__chip" id="review-summary-meetings"
-                  aria-label="Recent meetings count">
+                  aria-label="Recent meeting count">
             <span class="review-summary__chip-label">Meetings (14d)</span>
             <span class="review-summary__chip-value" id="review-summary-meetings-value">—</span>
           </button>
           <button type="button" class="review-summary__chip" id="review-summary-pulses"
-                  aria-label="Recent pulses count">
-            <span class="review-summary__chip-label">Pulses (30d)</span>
+                  aria-label="Recent vibe-check count">
+            <span class="review-summary__chip-label">Vibes (30d)</span>
             <span class="review-summary__chip-value" id="review-summary-pulses-value">—</span>
           </button>
           <div class="review-summary__chip review-summary__chip--static"
-               aria-label="Latest pulse rating value (no qualitative label)">
-            <span class="review-summary__chip-label">Latest rating</span>
+               aria-label="Latest vibe rating value (no qualitative label)">
+            <span class="review-summary__chip-label">Latest vibe</span>
             <span class="review-summary__chip-value" id="review-summary-rating-value">—</span>
           </div>
-          <button type="button" class="review-summary__chip" id="review-summary-pending"
-                  aria-label="Pending redaction count">
-            <span class="review-summary__chip-label">Pending redactions</span>
-            <span class="review-summary__chip-value" id="review-summary-pending-value">—</span>
-          </button>
-          <button type="button" class="review-summary__chip" id="review-summary-tombstones"
-                  aria-label="Redacted source tombstone count">
-            <span class="review-summary__chip-label">Source tombstones</span>
-            <span class="review-summary__chip-value" id="review-summary-tombstones-value">—</span>
-          </button>
+          <!-- UX simplification pass — the "Pending redactions" and
+               "Source tombstones" chips have been removed from the
+               lead-facing dashboard. The corresponding service
+               surfaces (policy-owner redaction queue, source
+               redaction lifecycle) are intentionally retained at
+               the API + DB layer; only the dashboard chip is gone. -->
         </section>
 
         <!-- Meeting intelligence (M3.1a). Visually distinct from the
@@ -247,7 +242,7 @@
              no AI summaries, no action items, no transcript bodies. -->
         <section class="meetings" id="meetings" aria-labelledby="meetings-heading">
           <header class="meetings__header">
-            <h2 class="meetings__heading" id="meetings-heading">Meeting intelligence</h2>
+            <h2 class="meetings__heading" id="meetings-heading">Meeting notes</h2>
             <span class="meetings__pill" title="Synced from Fireflies. Metadata only — no summaries or action items in this view.">Fireflies metadata</span>
             <!-- M3.5 sync-status badge. Populated by renderMeetingsSyncStatus.
                  Hidden until the first /api/meetings/sync-status response lands so
@@ -279,35 +274,52 @@
           </div>
         </section>
 
-        <!-- Pulse (M3.2a). Sibling of meeting intelligence and the
-             timeline; metrics are descriptive only (Amendment 4).
-             No score / sentiment / risk surface — the section is the
-             "how is this contractor feeling over time?" loop, not a
-             performance evaluation. -->
+        <!-- Vibes (the user-facing name for M3.2a pulse). The
+             section is the "how is this teammate feeling over
+             time?" loop, not a judgment surface. DOM ids and
+             class names remain `pulse-*` so the existing JS
+             hooks + CSS continue to apply; only user-visible
+             text was renamed in the UX simplification pass. -->
         <section class="pulse" id="pulse" aria-labelledby="pulse-heading">
           <header class="pulse__header">
-            <h2 class="pulse__heading" id="pulse-heading">Pulse</h2>
-            <span class="pulse__pill" title="Contractor-submitted feedback. Descriptive metrics only — no scoring or risk labels.">Contractor check-ins</span>
-            <button type="button" class="pulse__send" id="pulse-send-btn">Send pulse</button>
+            <h2 class="pulse__heading" id="pulse-heading">Vibes</h2>
+            <span class="pulse__pill" title="Short check-ins sent by email. Just descriptive — no scoring.">Teammate check-ins</span>
+            <button type="button" class="pulse__send" id="pulse-send-btn">Send vibe check</button>
           </header>
           <p class="pulse__copy">
-            Lightweight check-ins sent to this contractor by email. Your role
-            is to read what they wrote, not interpret it.
+            A short check-in you can send to your teammate. Their answers come
+            back as-is — read what they wrote.
           </p>
           <div class="pulse__metrics" id="pulse-metrics" aria-live="polite"></div>
-          <p class="pulse__empty" id="pulse-empty" hidden>No pulses sent yet for this contractor.</p>
+          <p class="pulse__empty" id="pulse-empty" hidden>No vibe checks sent yet for this teammate.</p>
         </section>
 
-        <!-- Pulse send modal. Lives outside the section so it can
+        <!-- Messages container — UX simplification pass.
+             Sibling of Vibes + Meeting notes. v1 ships a friendly
+             placeholder; a future slice may wire in the team-page
+             kudos thread preview here. No backend route is added
+             for this pass. -->
+        <section class="messages" id="messages" aria-labelledby="messages-heading">
+          <header class="messages__header">
+            <h2 class="messages__heading" id="messages-heading">Messages</h2>
+            <span class="messages__pill" title="Friendly notes shared with the team.">Team thread</span>
+          </header>
+          <p class="messages__copy">
+            Short messages your team has shared lately. Kudos, shout-outs,
+            and quick check-ins live here.
+          </p>
+          <p class="messages__empty" id="messages-empty">No team messages yet.</p>
+        </section>
+
+        <!-- Vibe-check modal. Lives outside the section so it can
              overlay the layout without breaking the section flow. -->
         <div class="modal" id="pulse-send-modal" hidden>
           <div class="modal__backdrop" data-close-pulse-send></div>
           <div class="modal__panel" role="dialog" aria-labelledby="pulse-send-title">
-            <h2 id="pulse-send-title" class="modal__title">Send a pulse check-in</h2>
+            <h2 id="pulse-send-title" class="modal__title">Send a vibe check</h2>
             <p class="modal__copy">
-              The contractor will receive a single-use link. Their answers are
-              visible to you and stored encrypted at rest. Non-response is not
-              flagged as risk.
+              Your teammate gets a one-time link by email. Their answers
+              come back to you. Not anonymous.
             </p>
             <label class="modal__field">
               <span class="modal__field-label">Template</span>
@@ -328,15 +340,15 @@
             </div>
             <div class="modal__actions">
               <button type="button" class="modal__cancel" data-close-pulse-send>Cancel</button>
-              <button type="button" class="modal__submit" id="pulse-send-submit">Send pulse</button>
+              <button type="button" class="modal__submit" id="pulse-send-submit">Send vibe check</button>
             </div>
             <p class="modal__error" id="pulse-send-error" hidden></p>
             <div class="pulse__preview" id="pulse-send-preview" hidden>
               <p class="pulse__preview-label">Dev preview link (this environment only):</p>
               <code class="pulse__preview-url" id="pulse-send-preview-url"></code>
               <p class="pulse__preview-hint">
-                Copy this link if you need to hand it to the contractor manually.
-                In production the contractor receives it via email.
+                Copy this link if you need to hand it to your teammate manually.
+                In production they'll receive it by email.
               </p>
             </div>
           </div>
@@ -386,7 +398,6 @@
             <button type="button" class="composer__correction-clear" id="composer-correction-clear">Clear</button>
           </div>
           <div class="composer__footer">
-            <p class="composer__footer-reminder">Write as if eventually disclosed.</p>
             <button type="button" class="composer__submit" id="composer-submit">Save note</button>
           </div>
           <p class="composer__error" id="composer-error" hidden></p>
@@ -1324,7 +1335,7 @@
     <section class="team-view__pulse" id="team-view-pulse"
              aria-labelledby="team-view-pulse-heading">
       <div class="team-view__pulse-head">
-        <h2 class="team-view__section-heading" id="team-view-pulse-heading">Team pulse</h2>
+        <h2 class="team-view__section-heading" id="team-view-pulse-heading">Team vibes</h2>
         <label class="team-view__pulse-filter-label" id="team-view-pulse-filter-label" hidden>
           <span class="team-view__pulse-filter-label-text">Show</span>
           <select class="team-view__pulse-filter" id="team-view-pulse-filter">
@@ -1340,19 +1351,19 @@
         <button type="button"
                 class="team-view__pulse-send-btn"
                 id="team-view-pulse-send-btn"
-                hidden>Send pulse</button>
+                hidden>Send vibe check</button>
       </div>
 
       <p class="team-view__pulse-empty" id="team-view-pulse-empty" hidden></p>
 
       <div class="team-view__pulse-tiles" id="team-view-pulse-tiles">
         <div class="team-view__pulse-tile">
-          <div class="team-view__pulse-tile-label">Latest team average</div>
+          <div class="team-view__pulse-tile-label">Latest team vibe</div>
           <div class="team-view__pulse-tile-value" id="team-view-pulse-average">—</div>
           <div class="team-view__pulse-tile-sub" id="team-view-pulse-average-sub"></div>
         </div>
         <div class="team-view__pulse-tile">
-          <div class="team-view__pulse-tile-label">Response rate</div>
+          <div class="team-view__pulse-tile-label">Replies</div>
           <div class="team-view__pulse-tile-value" id="team-view-pulse-response-rate">—</div>
           <div class="team-view__pulse-tile-sub" id="team-view-pulse-response-rate-sub"></div>
         </div>
@@ -1363,10 +1374,9 @@
       </div>
 
       <p class="team-view__pulse-note">
-        Team average over the last 8 weeks, computed from responded
-        weekly pulses. Response rate is responded over invitations
-        sent. Missing or expired pulses are not counted as either
-        positive or negative.
+        Average vibe over the last 8 weeks, drawn from check-ins your
+        teammates replied to. Missing or expired check-ins aren't
+        counted as either positive or negative.
       </p>
     </section>
 
@@ -1381,10 +1391,10 @@
       <div class="pulse-modal__backdrop" id="pulse-modal-backdrop"></div>
       <div class="pulse-modal__card" role="dialog" aria-modal="true"
            aria-labelledby="pulse-modal-title">
-        <h2 class="pulse-modal__title" id="pulse-modal-title">Send pulse</h2>
+        <h2 class="pulse-modal__title" id="pulse-modal-title">Send vibe check</h2>
         <p class="pulse-modal__sub">
-          The chosen contractor(s) will get an email with a
-          one-time pulse link. Responses are not anonymous.
+          Your teammates will get an email with a one-time link.
+          Their replies come back to you. Not anonymous.
         </p>
         <form id="pulse-modal-form" novalidate>
           <fieldset class="pulse-modal__scope">
@@ -1438,7 +1448,7 @@
                     id="pulse-modal-cancel">Cancel</button>
             <button type="submit"
                     class="pulse-modal__send"
-                    id="pulse-modal-send">Send pulse</button>
+                    id="pulse-modal-send">Send vibe check</button>
           </div>
         </form>
       </div>

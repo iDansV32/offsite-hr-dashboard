@@ -55,18 +55,28 @@ func fetchEmbed(t *testing.T, path string) string {
 	return string(body)
 }
 
-// TestWorkspaceStructure (M3.3 tripwire): the lead review workspace
-// renders six sections in a fixed order. A future refactor that
-// silently reorders them — or quietly drops the review-summary
-// strip back to a separate widget — fails this test.
+// TestWorkspaceStructure (M3.3 tripwire, extended by the UX
+// simplification pass): the lead review workspace renders SEVEN
+// sections in a fixed order. A future refactor that silently
+// reorders them — or quietly drops the review-summary strip back
+// to a separate widget — fails this test.
 //
 // The ordering is canonical:
 //
-//	profile header → review summary → meetings → pulse → timeline → composer
+//	profile header → review summary → meetings (Meeting notes) →
+//	pulse (Vibes) → messages → timeline → composer
 //
 // The strip's existence is part of the workspace identity (per
 // design v1.0 §"Review summary strip"); an empty contractor still
 // renders the strip with "—" chips.
+//
+// DOM IDs are intentionally unchanged from the M3.3 form: the
+// UX simplification pass renamed only USER-VISIBLE TEXT
+// (Pulse→Vibes, Meeting intelligence→Meeting notes). The
+// `id="pulse"` / `id="meetings"` element handles + the JS
+// hooks + the `pulse-*` CSS classes all stay so we don't
+// blast-radius into the backend `pulse_*` audit / route /
+// table naming.
 func TestWorkspaceStructure(t *testing.T) {
 	html := fetchEmbed(t, "/")
 
@@ -75,6 +85,7 @@ func TestWorkspaceStructure(t *testing.T) {
 		`id="review-summary"`,
 		`id="meetings"`,
 		`id="pulse"`,
+		`id="messages"`,
 		`id="timeline"`,
 		`id="composer"`,
 	}
@@ -91,14 +102,20 @@ func TestWorkspaceStructure(t *testing.T) {
 		lastIdx = i
 	}
 
-	// The five review-summary chips must all be present so the
+	// The three review-summary chips must all be present so the
 	// strip's empty-state renders before any data has loaded.
+	//
+	// UX simplification pass — the "Pending redactions" and
+	// "Source tombstones" chips were removed from the dashboard
+	// summary (their backend surfaces remain at the API / DB
+	// layer for the policy-owner review path). The three chips
+	// that REMAIN are descriptive only: meeting count, vibe count,
+	// latest rating. Forbidden chip ids are asserted absent in
+	// TestUXSimplification_NoTechnicalCopy below.
 	wantChips := []string{
 		`id="review-summary-meetings-value"`,
 		`id="review-summary-pulses-value"`,
 		`id="review-summary-rating-value"`,
-		`id="review-summary-pending-value"`,
-		`id="review-summary-tombstones-value"`,
 	}
 	for _, c := range wantChips {
 		if !strings.Contains(html, c) {

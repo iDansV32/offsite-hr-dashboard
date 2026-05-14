@@ -343,7 +343,12 @@ function renderSidebar() {
     pastUL.appendChild(li);
   }
 
-  $('.sidebar__section--past').style.display = state.contractors.past.length ? '' : 'none';
+  // UX simplification pass — "Previous teammates" is lead-only.
+  // Even if the contractor list endpoint ever surfaced past rows
+  // to a non-lead actor, the section stays hidden.
+  const isLead = state.actor && state.actor.role === 'lead';
+  $('.sidebar__section--past').style.display =
+    (state.contractors.past.length && isLead) ? '' : 'none';
 }
 
 function renderProfile() {
@@ -356,10 +361,18 @@ function renderProfile() {
   $('#profile').hidden = false;
 
   $('#profile-name').textContent = state.currentContractor.displayName;
+  // UX simplification pass — the profile header no longer renders
+  // the four-cell governance dl (Stewardship/Retention/Visibility/
+  // Subject access). The #profile-stewardship element is now a
+  // hidden span; we still set its textContent so anything
+  // listening on a future-restored dl finds the value, and so
+  // dev tooling that inspects the element doesn't see a stale
+  // "—" placeholder.
   const stewardship = state.currentContractor.relationshipEnded
     ? `Past · ${formatDateOnly(state.currentContractor.relationshipSince)} → ${formatDateOnly(state.currentContractor.relationshipEnded)}`
     : `Active · since ${formatDateOnly(state.currentContractor.relationshipSince)}`;
-  $('#profile-stewardship').textContent = stewardship;
+  const stewardshipEl = $('#profile-stewardship');
+  if (stewardshipEl) stewardshipEl.textContent = stewardship;
 
   // M4.2 slice E — Bio link to the contractor's read-only
   // M4.2 profile page. The href carries the current
@@ -1021,12 +1034,12 @@ function renderPulses() {
     ? '—'
     : Number(m.latestAverageRating).toFixed(1);
   statRow.appendChild(el('div', { className: 'pulse__stat' },
-    el('dt', {}, 'Latest avg rating'),
+    el('dt', {}, 'Latest vibe'),
     el('dd', {}, latestText),
   ));
   const rr = m.responseRate || { responded: 0, sent: 0, windowDays: 90 };
   statRow.appendChild(el('div', { className: 'pulse__stat' },
-    el('dt', {}, `Response rate (${rr.windowDays}d)`),
+    el('dt', {}, `Replies (${rr.windowDays}d)`),
     el('dd', {}, rr.sent === 0 ? '—' : `${rr.responded}/${rr.sent}`),
   ));
   wrap.appendChild(statRow);
@@ -1049,12 +1062,12 @@ function renderPulses() {
     wrap.appendChild(trendWrap);
   } else {
     wrap.appendChild(el('p', { className: 'pulse__trend-empty' },
-      'No trend yet — needs at least one responded pulse.'));
+      'No trend yet — needs at least one reply.'));
   }
 
   // Latest free-text — verbatim.
   if (m.latestFreeText && m.latestFreeText.length > 0) {
-    wrap.appendChild(el('h3', { className: 'pulse__subhead' }, 'Latest free-text answers'));
+    wrap.appendChild(el('h3', { className: 'pulse__subhead' }, 'Latest replies'));
     const list = el('div', { className: 'pulse__list' });
     for (const e of m.latestFreeText) {
       list.appendChild(renderPulseFreeText(e));
@@ -1319,10 +1332,13 @@ async function submitPulseSend() {
     $('#pulse-send-preview-url').textContent = resp.previewUrl;
     $('#pulse-send-preview').hidden = false;
     if (typeof announce === 'function') {
-      announce('Pulse created. Dev preview link is shown below the form.');
+      announce('Vibe check sent. Dev preview link is shown below the form.');
     }
   } else if (typeof announce === 'function') {
-    announce('Pulse created. The contractor will receive an email.');
+    announce('Vibe check sent. Your teammate will get an email.');
+    closePulseSendModal();
+  } else {
+    closePulseSendModal();
   }
   // Refresh metrics so the lead sees the new "sent" tick.
   refreshPulses();
@@ -5139,7 +5155,7 @@ async function submitPulseModal(pod) {
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
-      errEl.textContent = (body && body.message) || 'Could not send pulse.';
+      errEl.textContent = (body && body.message) || 'Could not send vibe check.';
       errEl.hidden = false;
       return;
     }
