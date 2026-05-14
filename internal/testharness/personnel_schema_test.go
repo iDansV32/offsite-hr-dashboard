@@ -47,12 +47,17 @@ func TestPersonnelSchema(t *testing.T) {
 		// 'person_profile' added in 029 for the M4.2 slice B
 		// lead-side bio-read audit pair. 'team' and
 		// 'team_kudos_post' added in 031 for the M4.1 slice B
-		// team-page reads and kudos writes.
+		// team-page reads and kudos writes. 'account_invite',
+		// 'email_delivery', and 'admin_invite' added in 034 for
+		// the M5.1 slice B account-invite + email-delivery audit
+		// pairs (admin_invite is the side-row record_type used by
+		// the §12.7 admin-invites-admin tripwire).
 		assertEnumValues(ctx, t, h.Migration, "record_type",
 			"coaching_note", "audit_event", "pulse_response",
 			"draft_artifact", "compiled_packet", "source", "meeting",
 			"meeting_call_review", "client_event", "person_profile",
-			"team", "team_kudos_post")
+			"team", "team_kudos_post",
+			"account_invite", "email_delivery", "admin_invite")
 	})
 
 	t.Run("purposes seeded through M4.1 slice B", func(t *testing.T) {
@@ -63,8 +68,15 @@ func TestPersonnelSchema(t *testing.T) {
 		// + M3.4.1 Stage 4 (call_review_generate, call_review_view)
 		// + M4.3 commit B (client_view, client_write, ledger_append)
 		// + M4.2 slice B (bio_view, bio_write)
-		// + M4.1 slice B (team_view, team_kudos_write).
+		// + M4.1 slice B (team_view, team_kudos_write)
+		// + M5.1 slice B (account_invite_create,
+		//                 account_invite_claim,
+		//                 account_invite_revoke,
+		//                 email_deliveries_view).
 		want := []string{
+			"account_invite_claim",
+			"account_invite_create",
+			"account_invite_revoke",
 			"admin_break_glass",
 			"audit_review",
 			"bio_view",
@@ -73,6 +85,7 @@ func TestPersonnelSchema(t *testing.T) {
 			"call_review_view",
 			"client_view",
 			"client_write",
+			"email_deliveries_view",
 			"fireflies_ingest",
 			"ledger_append",
 			"manual_coaching_note",
