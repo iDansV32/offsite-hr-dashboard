@@ -22,6 +22,7 @@ import (
 
 	"offsite.com/hr-dashboard/internal/api"
 	"offsite.com/hr-dashboard/internal/email"
+	"offsite.com/hr-dashboard/internal/invites"
 	"offsite.com/hr-dashboard/internal/llm"
 	"offsite.com/hr-dashboard/internal/meetings"
 	"offsite.com/hr-dashboard/internal/pulse"
@@ -146,6 +147,44 @@ func run() error {
 		slog.Info("pulse: wired", "mailer", mailerLabel, "public_base_url", cfg.PublicBaseURL)
 	} else {
 		slog.Info("pulse: NOT wired (PULSE_RESPONDER_DATABASE_URL is empty)")
+	}
+
+	// M5.1 slice D — account invite service. Pick the inner
+	// email.Mailer using the same posture as the pulse mailer
+	// (SMTP when env is configured; ConsoleMailer otherwise).
+	// The invite service uses email.Mailer DIRECTLY — there is no
+	// pulse-shaped adapter for account invites; the renderer
+	// lives in internal/invites.
+	{
+		var (
+			inviteMailer email.Mailer
+			label        string
+		)
+		if email.SMTPEnvConfigured() {
+			smtpCfg, smtpErr := email.SMTPConfigFromEnv()
+			if smtpErr != nil {
+				return fmt.Errorf("email: SMTP env (invites): %w", smtpErr)
+			}
+			sm, smtpErr := email.NewSMTPMailer(pool, smtpCfg)
+			if smtpErr != nil {
+				return fmt.Errorf("email: NewSMTPMailer (invites): %w", smtpErr)
+			}
+			inviteMailer = sm
+			label = "email.SMTPMailer"
+		} else {
+			inviteMailer = email.NewConsoleMailer(pool)
+			label = "email.ConsoleMailer"
+		}
+		if err := email.StartupCheck(cfg.Env, inviteMailer); err != nil {
+			return err
+		}
+		baseURL := cfg.PublicBaseURL
+		if baseURL == "" {
+			baseURL = "http://" + cfg.Addr
+		}
+		inviteService := invites.NewService(pool, inviteMailer, baseURL)
+		server = server.WithInvites(inviteService)
+		slog.Info("invites: wired", "mailer", label, "public_base_url", cfg.PublicBaseURL)
 	}
 
 	// M3.4.1 Stage 3 — wire the Fireflies live client when an API

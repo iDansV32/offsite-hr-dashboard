@@ -3,10 +3,12 @@ package api
 import "time"
 
 // meResponse is returned by GET /api/me. Echo of identity that the UI
-// uses to render the session ribbon. Deliberately excludes actor ID
-// (the ID lives in the dev-auth header the client already supplied;
-// surfacing it back is needless).
+// uses to render the session ribbon. M5.1 slice D adds personId so
+// the team page can match "the viewer is the lead of this team" for
+// the invite-affordance gate (otherwise the invite button would need
+// a separate round-trip).
 type meResponse struct {
+	PersonID    string `json:"personId"`
 	DisplayName string `json:"displayName"`
 	Role        string `json:"role"`
 	// Email is empty for dev-auth sessions (those have no underlying

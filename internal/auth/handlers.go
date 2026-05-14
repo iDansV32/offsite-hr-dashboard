@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
@@ -41,7 +42,29 @@ type Handlers struct {
 	// round-trip — the rest of the callback (state check, identity
 	// resolution, session creation) is exercised against the real DB.
 	ExchangeFunc func(ctx context.Context, code string) (idToken string, err error)
+
+	// PendingInviteClaim is the A1-binding hook called by
+	// resolveIdentity AFTER LookupBySubject + LinkByEmail both
+	// fail. Returns the resolved invitee's person_id + identity_id
+	// when the claim succeeds; returns ErrIdentityNotLinked
+	// (preserved as the third-branch neutral deny) when no pending
+	// invite matches. The auth handler does NOT import
+	// internal/invites directly — production wiring sets this hook
+	// to a function backed by invites.ClaimPendingInviteByEmail.
+	//
+	// Tests can leave this nil to exercise the original two-branch
+	// resolution, or set it to a stub to drive the third branch.
+	PendingInviteClaim PendingInviteClaimer
 }
+
+// PendingInviteClaimer is the function shape resolveIdentity uses
+// to attempt an invite claim. Implementation lives in
+// internal/invites (slice D); this interface keeps the auth package
+// free of an invite-package import.
+type PendingInviteClaimer func(
+	ctx context.Context,
+	provider, claimsEmail, providerSubject string,
+) (personID, identityID uuid.UUID, err error)
 
 func NewHandlers(pool *pgxpool.Pool, cfg *Config, verifier TokenVerifier) *Handlers {
 	cfg.Defaults()
@@ -250,8 +273,30 @@ func (h *Handlers) enforceIdentityPolicy(claims *TokenClaims) error {
 //   1. Lookup by (provider, sub). If found, refresh email snapshot
 //      and last_seen_at, return.
 //   2. Otherwise, attempt one-time link-by-email to an existing
-//      people row that has no existing google identity.
-//   3. Otherwise: ErrIdentityNotLinked. People are never auto-created.
+//      people row that has no existing google identity AND
+//      auth_active=true.
+//   3. Otherwise, attempt the pending-invite claim (M5.1 A1) — a
+//      DEDICATED branch that links a Google identity to a
+//      pre-created auth_active=false invitee. The branch only
+//      activates when PendingInviteClaim is wired. People are
+//      never auto-created.
+//   4. Otherwise: ErrIdentityNotLinked.
+//
+// Branches 2 and 3 are DELIBERATELY distinct:
+//   * Branch 2 (LinkByEmail) only matches auth_active=true rows,
+//     so a stranger with a victim's email can't displace any
+//     existing identity.
+//   * Branch 3 (PendingInviteClaim) only matches rows that have a
+//     pending account_invites row — meaning the email was
+//     pre-vouched by an admin / invite_manager / lead. The claim
+//     does the auth_active flip + invite-status flip atomically.
+//
+// A1 binding (design §0): do NOT broaden LinkByEmail to also
+// match auth_active=false rows. The semantic gap between "an
+// existing active person whose Google identity hasn't been
+// linked yet" and "a pre-created invitee whose entire account
+// activation hinges on a specific invite row" is large enough
+// that they need separate code paths.
 func (h *Handlers) resolveIdentity(ctx context.Context, claims *TokenClaims) (PersonIdentity, error) {
 	existing, err := h.Identities.LookupBySubject(ctx, "google", claims.Subject)
 	if err == nil {
@@ -265,15 +310,43 @@ func (h *Handlers) resolveIdentity(ctx context.Context, claims *TokenClaims) (Pe
 	}
 
 	personID, err := h.Identities.LinkByEmail(ctx, "google", claims.Email)
-	if err != nil {
-		// No matching unlinked person — deny with the same neutral error.
-		return PersonIdentity{}, ErrIdentityNotLinked
+	if err == nil {
+		identity, err := h.Identities.Create(ctx, "google", claims.Subject, personID, claims.Email, claims.EmailVerified)
+		if err != nil {
+			return PersonIdentity{}, err
+		}
+		return identity, nil
 	}
-	identity, err := h.Identities.Create(ctx, "google", claims.Subject, personID, claims.Email, claims.EmailVerified)
-	if err != nil {
+	if !errors.Is(err, ErrIdentityNotLinked) {
 		return PersonIdentity{}, err
 	}
-	return identity, nil
+
+	// Branch 3 — pending invite claim. Only attempted when the
+	// hook is wired (production path); tests that exercise the
+	// original two-branch behavior leave it nil and fall through
+	// to the neutral deny.
+	if h.PendingInviteClaim != nil {
+		invitePersonID, identityID, claimErr := h.PendingInviteClaim(ctx, "google", claims.Email, claims.Subject)
+		if claimErr == nil {
+			return PersonIdentity{
+				ID:              identityID,
+				Provider:        "google",
+				ProviderSubject: claims.Subject,
+				PersonID:        invitePersonID,
+				Email:           claims.Email,
+				EmailVerified:   claims.EmailVerified,
+			}, nil
+		}
+		// The hook returns ErrIdentityNotLinked when no pending
+		// invite matches. Any other error surfaces as a server
+		// fault (rather than collapsing into the neutral deny)
+		// so a misconfigured deploy doesn't silently accept
+		// every sign-in attempt as "no invite."
+		if !errors.Is(claimErr, ErrIdentityNotLinked) {
+			return PersonIdentity{}, claimErr
+		}
+	}
+	return PersonIdentity{}, ErrIdentityNotLinked
 }
 
 func (h *Handlers) denyCallback(w http.ResponseWriter, r *http.Request, reason string) {

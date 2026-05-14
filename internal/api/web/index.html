@@ -1222,14 +1222,98 @@
 
     <!-- Roster grid -->
     <section class="team-view__roster" id="team-view-roster-section">
-      <h2 class="team-view__section-heading">Roster</h2>
+      <div class="team-view__roster-head">
+        <h2 class="team-view__section-heading">Roster</h2>
+        <!-- M5.1 slice D — lead-only "Invite contractor" button.
+             Visible only when the current actor is the lead of the
+             team being viewed (toggled in app.js after the team
+             load resolves). The button opens the invite modal
+             below; contractors and admin-but-not-lead views never
+             see this. -->
+        <button type="button"
+                class="team-view__invite-btn"
+                id="team-view-invite-btn"
+                hidden>+ Invite contractor</button>
+      </div>
       <ul class="team-view__roster-list" id="team-view-roster-list"></ul>
       <p class="team-view__roster-empty" id="team-view-roster-empty" hidden>
         No contractors are assigned to your team yet. When a
         contractor is assigned via the M1 relationships path,
         they'll appear here.
       </p>
+
+      <!-- Pending invite list (lead-only). Surfaced inline under
+           the roster so the lead can see "invitations awaiting
+           claim" without a separate page. Populated by app.js
+           after a successful GET /api/invites. -->
+      <div class="team-view__pending-invites" id="team-view-pending-invites" hidden>
+        <h3 class="team-view__pending-heading">Pending invites</h3>
+        <ul class="team-view__pending-list" id="team-view-pending-list"></ul>
+      </div>
     </section>
+
+    <!-- M5.1 slice D — invite contractor modal.
+         Role is locked to "contractor"; team lead is locked to the
+         current actor (the team page only loads for the actor's
+         own team in v1). The modal renders inline within the team
+         view; app.js wires open/close + submit. -->
+    <div class="invite-modal" id="invite-modal" hidden>
+      <div class="invite-modal__backdrop" id="invite-modal-backdrop"></div>
+      <div class="invite-modal__card" role="dialog" aria-modal="true"
+           aria-labelledby="invite-modal-title">
+        <h2 class="invite-modal__title" id="invite-modal-title">Invite a contractor</h2>
+        <p class="invite-modal__sub">
+          They'll receive an @offsite.com email with a one-time
+          link. Sign-in goes through Google.
+        </p>
+        <form id="invite-modal-form" novalidate>
+          <label class="invite-modal__label">
+            Email
+            <input type="email"
+                   class="invite-modal__input"
+                   id="invite-modal-email"
+                   placeholder="renata.velez@offsite.com"
+                   required>
+          </label>
+          <label class="invite-modal__label">
+            Display name
+            <input type="text"
+                   class="invite-modal__input"
+                   id="invite-modal-display"
+                   placeholder="Renata Vélez"
+                   maxlength="120"
+                   required>
+          </label>
+          <label class="invite-modal__label">
+            <span>Role</span>
+            <!-- Locked to contractor for the lead-side modal. The
+                 admin-side modal in a follow-up slice can unlock
+                 this select. -->
+            <select class="invite-modal__input"
+                    id="invite-modal-role" disabled>
+              <option value="contractor" selected>Contractor</option>
+            </select>
+          </label>
+          <label class="invite-modal__label">
+            Personal note (optional)
+            <textarea class="invite-modal__input"
+                      id="invite-modal-message"
+                      rows="2"
+                      maxlength="500"
+                      placeholder="Welcome to the team — looking forward to working with you."></textarea>
+          </label>
+          <p class="invite-modal__error" id="invite-modal-error" hidden></p>
+          <div class="invite-modal__actions">
+            <button type="button"
+                    class="invite-modal__cancel"
+                    id="invite-modal-cancel">Cancel</button>
+            <button type="submit"
+                    class="invite-modal__send"
+                    id="invite-modal-send">Send invite</button>
+          </div>
+        </form>
+      </div>
+    </div>
 
     <!-- M4.1 slice E — Team pulse aggregate.
          Three descriptive metric tiles (latest average, response

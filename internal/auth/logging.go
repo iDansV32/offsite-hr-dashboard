@@ -18,9 +18,15 @@ import (
 // Entries are matched as "exact-prefix followed by '/' then a
 // non-empty trailing segment." The matched segment is replaced with
 // [redacted]. Additional prefixes land here as new bearer-token URL
-// surfaces ship; today the only entry is the M3.2a pulse token path.
+// surfaces ship.
+//
+// M3.2a registered /pulse for the contractor responder token path.
+// M5.1 slice D registers /invite for the account-invite landing
+// token path (design §3.5 / §3.6) — the slug is the bearer-grade
+// invite token and must never reach structured logs verbatim.
 var sensitivePathPrefixes = []string{
 	"/pulse",
+	"/invite",
 }
 
 // RedactSensitivePath returns path with any bearer-token trailing

@@ -22,6 +22,7 @@ import (
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	actor, _ := actorFromContext(r.Context())
 	writeJSON(w, http.StatusOK, meResponse{
+		PersonID:    actor.PersonID.String(),
 		DisplayName: actor.DisplayName,
 		Role:        actor.Role,
 		Email:       actor.Email,

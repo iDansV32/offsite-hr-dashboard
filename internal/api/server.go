@@ -43,9 +43,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"offsite.com/hr-dashboard/internal/auth"
+	"offsite.com/hr-dashboard/internal/invites"
 	"offsite.com/hr-dashboard/internal/llm"
 	"offsite.com/hr-dashboard/internal/meetings"
 	"offsite.com/hr-dashboard/internal/pulse"
@@ -115,6 +117,11 @@ type Server struct {
 	// (uniform 404) when firefliesClient is nil, matching the
 	// "Fireflies posture not configured" branch of the gate.
 	firefliesClient meetings.FirefliesClient
+
+	// M5.1 slice D — account invite service. Optional: WithInvites
+	// wires it in production; tests that don't exercise the invite
+	// routes leave it nil. The handlers refuse with 503 when nil.
+	inviteSvc *invites.Service
 
 	// M3.4.1 Stage 4 — LLM client for lead-prep generation.
 	// Optional: WithLLM wires it in production; tests that don't
@@ -201,6 +208,31 @@ func (s *Server) WithPulse(invite *pulse.InviteService, read *pulse.ReadService,
 	s.pulseRead = read
 	s.pulseRespond = respond
 	s.pulseMailer = mailer
+	return s
+}
+
+// WithInvites wires the account-invite service. The auth handlers
+// also get a PendingInviteClaim hook so the OAuth callback's
+// branch-3 claim path activates. Production wiring calls this
+// once after constructing the InviteService. Same explicit-opt-in
+// shape as WithPulse / WithLLM.
+func (s *Server) WithInvites(svc *invites.Service) *Server {
+	s.inviteSvc = svc
+	// Bind the A1 claim hook into the auth handlers. The hook
+	// signature returns (personID, identityID, error) — the
+	// invites package extends that to (personID, identityID,
+	// inviteID, error); the adapter drops the inviteID since
+	// the auth handler doesn't need it.
+	s.auth.PendingInviteClaim = func(ctx context.Context, provider, email, subject string) (uuid.UUID, uuid.UUID, error) {
+		personID, identityID, _, err := invites.ClaimPendingInviteByEmail(ctx, svc.AppPool, provider, email, subject, uuid.New())
+		if err != nil {
+			if errors.Is(err, invites.ErrUniformNotFound) {
+				return uuid.Nil, uuid.Nil, auth.ErrIdentityNotLinked
+			}
+			return uuid.Nil, uuid.Nil, err
+		}
+		return personID, identityID, nil
+	}
 	return s
 }
 
@@ -583,6 +615,15 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("POST   /api/teams/{teamId}/kudos",          s.handleCreateKudos)
 	apiMux.HandleFunc("DELETE /api/teams/{teamId}/kudos/{postId}", s.handleDeleteKudos)
 
+	// M5.1 slice D — account invites. Authenticated, inside the
+	// /api/ chain (CSRF + per-actor rate limit on writes). The
+	// service is wired by WithInvites; until then handlers return
+	// 500 (service-not-configured branch).
+	apiMux.HandleFunc("POST /api/invites",                  s.handleCreateInvite)
+	apiMux.HandleFunc("GET  /api/invites",                  s.handleListInvites)
+	apiMux.HandleFunc("POST /api/invites/{id}/revoke",      s.handleRevokeInvite)
+	apiMux.HandleFunc("POST /api/invites/{id}/email-retry", s.handleEmailRetryInvite)
+
 	// Pulse (M3.2a) — lead-side. Authenticated routes inside the
 	// /api/ chain (RequireSession + CSRF + per-actor rate limit).
 	apiMux.HandleFunc("POST /api/pulse/invitations", s.handleCreatePulse)
@@ -612,6 +653,15 @@ func (s *Server) Handler() http.Handler {
 	pulseChain := s.pulseLimiter.RateLimitByIP(http.HandlerFunc(s.handlePulseTokenRoute))
 	mux.Handle("GET /pulse/{token}", pulseChain)
 	mux.Handle("POST /pulse/{token}", pulseChain)
+
+	// M5.1 slice D — invite landing. Public surface (no session
+	// required). Per-IP rate limited via the same pulseLimiter
+	// bucket since the abuse shape is identical (token-bound
+	// path, no CSRF available). The path is registered in
+	// auth.RedactSensitivePath so structured request logs render
+	// it as /invite/[redacted].
+	inviteChain := s.pulseLimiter.RateLimitByIP(http.HandlerFunc(s.handleInviteLanding))
+	mux.Handle("GET /invite/{token}", inviteChain)
 
 	// Static files (lead UI). Strip the "web/" prefix from the embed
 	// path so /index.html etc. resolve to the right files.

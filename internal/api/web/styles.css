@@ -5992,3 +5992,154 @@ body {
   display: block;
   min-height: 100vh;
 }
+
+/* ============================================================
+ * M5.1 slice D — invite affordance + invite modal + pending-list.
+ * ============================================================ */
+
+.team-view__roster-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+
+.team-view__invite-btn {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-700, #2a2a2a);
+  background: var(--cream-100, #f6f4ee);
+  border: 1px solid var(--cream-300, #d9d4c5);
+  border-radius: 10px;
+  padding: 6px 14px;
+  cursor: pointer;
+}
+.team-view__invite-btn:hover { background: var(--cream-200, #ece8da); }
+
+.team-view__pending-invites {
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px dashed var(--cream-300, #d9d4c5);
+}
+.team-view__pending-heading {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-200, #777);
+  margin: 0 0 10px;
+}
+.team-view__pending-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.team-view__pending-item {
+  display: grid;
+  grid-template-columns: 1fr auto auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--cream-50, #fbfaf3);
+  border: 1px solid var(--cream-300, #d9d4c5);
+  border-radius: 12px;
+  font-size: 13px;
+}
+.team-view__pending-item--failed {
+  border-color: var(--ember-500, #f97316);
+  background: rgba(249, 115, 22, 0.06);
+}
+.team-view__pending-head { display: flex; flex-direction: column; gap: 2px; }
+.team-view__pending-name { font-weight: 600; color: var(--ink-900, #1a1a1a); }
+.team-view__pending-email { font-family: var(--font-mono, monospace); font-size: 12px; color: var(--ink-200, #888); }
+.team-view__pending-status { font-size: 12px; color: var(--ink-200, #888); }
+.team-view__pending-item--failed .team-view__pending-status { color: var(--ember-700, #c2410c); font-weight: 600; }
+
+.team-view__pending-retry, .team-view__pending-revoke {
+  font-size: 12px;
+  border: 1px solid var(--cream-300, #d9d4c5);
+  background: #fff;
+  padding: 4px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.team-view__pending-retry { border-color: var(--ember-500, #f97316); color: var(--ember-700, #c2410c); }
+.team-view__pending-revoke:hover, .team-view__pending-retry:hover {
+  background: var(--cream-100, #f6f4ee);
+}
+
+/* ---------- invite modal ---------- */
+
+.invite-modal {
+  position: fixed; inset: 0; z-index: 1000;
+  display: grid; place-items: center;
+}
+.invite-modal[hidden] { display: none; }
+.invite-modal__backdrop {
+  position: absolute; inset: 0;
+  background: rgba(20, 20, 24, 0.45);
+}
+.invite-modal__card {
+  position: relative;
+  width: min(480px, 90vw);
+  background: #fff;
+  border-radius: 18px;
+  padding: 32px;
+  box-shadow: 0 20px 60px -20px rgba(0,0,0,0.3);
+}
+.invite-modal__title {
+  font-size: 22px;
+  margin: 0 0 6px;
+  color: var(--ink-900, #1a1a1a);
+}
+.invite-modal__sub {
+  font-size: 13px;
+  color: var(--ink-300, #6a6a6a);
+  margin: 0 0 22px;
+}
+.invite-modal__label {
+  display: block;
+  margin-bottom: 14px;
+  font-size: 13px;
+  color: var(--ink-500, #444);
+}
+.invite-modal__input {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 8px 12px;
+  font-size: 14px;
+  border: 1px solid var(--cream-300, #d9d4c5);
+  border-radius: 10px;
+  background: var(--cream-50, #fbfaf3);
+}
+.invite-modal__input:focus { outline: 2px solid var(--ember-500, #f97316); }
+.invite-modal__error {
+  font-size: 13px;
+  color: var(--ember-700, #c2410c);
+  margin: 0 0 12px;
+}
+.invite-modal__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 18px;
+}
+.invite-modal__cancel, .invite-modal__send {
+  font-size: 13px;
+  border-radius: 10px;
+  padding: 8px 16px;
+  cursor: pointer;
+  border: 1px solid var(--cream-300, #d9d4c5);
+  background: var(--cream-100, #f6f4ee);
+}
+.invite-modal__send {
+  background: var(--ember-500, #f97316);
+  color: #fff;
+  border-color: var(--ember-500, #f97316);
+}
+.invite-modal__send:disabled { opacity: 0.6; cursor: wait; }

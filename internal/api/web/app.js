@@ -480,6 +480,7 @@ async function loadActor() {
   try {
     const me = await api('GET', '/api/me');
     state.actor = {
+      personId: me.personId || '',
       displayName: me.displayName,
       role: me.role,
       email: me.email || '',
@@ -4940,6 +4941,210 @@ function renderTeamPage(pod) {
   populateKudosMentionOptions(pod);
   wireKudosComposer(pod.teamId);
   loadAndRenderKudos(pod.teamId);
+
+  // M5.1 slice D — invite affordance. Visible only when the
+  // current actor is the team's lead (pod.teamId === actor id).
+  // We rely on the same heuristic the rest of the team view uses:
+  // the actor's profile.role === 'lead' AND pod.teamId === their
+  // person id. Contractors viewing their own team page get no
+  // invite button; admins viewing a team they don't lead get no
+  // button either (they should use the admin invites page —
+  // reserved for a follow-up slice).
+  wireInviteAffordance(pod);
+}
+
+// ---------- M5.1 invite UI ----------
+
+// wireInviteAffordance shows the "+ Invite contractor" button +
+// pending-invites list ONLY when the viewer is the team's lead.
+// Re-runs on each team-view render; the modal listeners are
+// bound idempotently.
+function wireInviteAffordance(pod) {
+  const btn = document.getElementById('team-view-invite-btn');
+  const pendingWrap = document.getElementById('team-view-pending-invites');
+  if (!btn || !pendingWrap) return;
+
+  const actor = state.actor || {};
+  const isLeadHere =
+    actor.role === 'lead' && pod.teamId && actor.personId === pod.teamId;
+  btn.hidden = !isLeadHere;
+  if (!isLeadHere) {
+    pendingWrap.hidden = true;
+    return;
+  }
+
+  bindInviteModalOnce(pod.teamId);
+  loadPendingInvites();
+  btn.onclick = () => openInviteModal();
+}
+
+function bindInviteModalOnce(leadId) {
+  const modal = document.getElementById('invite-modal');
+  if (!modal || modal.dataset.bound === '1') return;
+  modal.dataset.bound = '1';
+
+  const cancel = document.getElementById('invite-modal-cancel');
+  const backdrop = document.getElementById('invite-modal-backdrop');
+  cancel.onclick = () => closeInviteModal();
+  backdrop.onclick = () => closeInviteModal();
+
+  document.getElementById('invite-modal-form').onsubmit = (e) => {
+    e.preventDefault();
+    submitInviteModal(leadId);
+  };
+}
+
+function openInviteModal() {
+  const modal = document.getElementById('invite-modal');
+  modal.hidden = false;
+  document.getElementById('invite-modal-email').value = '';
+  document.getElementById('invite-modal-display').value = '';
+  document.getElementById('invite-modal-message').value = '';
+  document.getElementById('invite-modal-error').hidden = true;
+  document.getElementById('invite-modal-email').focus();
+}
+
+function closeInviteModal() {
+  document.getElementById('invite-modal').hidden = true;
+}
+
+async function submitInviteModal(leadId) {
+  const email = document.getElementById('invite-modal-email').value.trim();
+  const display = document.getElementById('invite-modal-display').value.trim();
+  const msg = document.getElementById('invite-modal-message').value.trim();
+  const errEl = document.getElementById('invite-modal-error');
+  const sendBtn = document.getElementById('invite-modal-send');
+  errEl.hidden = true;
+  sendBtn.disabled = true;
+  try {
+    const res = await fetch('/api/invites', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': state.csrfToken || '',
+      },
+      body: JSON.stringify({
+        email, displayName: display, role: 'contractor',
+        leadId, inviterMessage: msg,
+      }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      // 409s carry feature-specific machine codes. The 400/404
+      // fall through to a generic message.
+      const msg = body && body.message ? body.message : 'Could not send invite.';
+      errEl.textContent = msg;
+      errEl.hidden = false;
+      return;
+    }
+    closeInviteModal();
+    // Surface the result via the toast/preview slot. PreviewURL
+    // is non-empty only in dev (console mailer + non-prod).
+    if (body.previewUrl) {
+      console.info('account_invite previewUrl', body.previewUrl);
+    }
+    // Optimistic refresh of the pending list.
+    loadPendingInvites();
+  } finally {
+    sendBtn.disabled = false;
+  }
+}
+
+async function loadPendingInvites() {
+  const wrap = document.getElementById('team-view-pending-invites');
+  const list = document.getElementById('team-view-pending-list');
+  if (!wrap || !list) return;
+  list.innerHTML = '';
+  try {
+    const res = await fetch('/api/invites?status=pending', {
+      headers: { 'Accept': 'application/json' },
+    });
+    if (!res.ok) {
+      wrap.hidden = true;
+      return;
+    }
+    const body = await res.json();
+    const rows = body.invites || [];
+    if (rows.length === 0) {
+      wrap.hidden = true;
+      return;
+    }
+    wrap.hidden = false;
+    for (const row of rows) {
+      const li = document.createElement('li');
+      li.className = 'team-view__pending-item';
+
+      const head = document.createElement('div');
+      head.className = 'team-view__pending-head';
+      const name = document.createElement('span');
+      name.className = 'team-view__pending-name';
+      name.textContent = row.inviteeDisplay;
+      const email = document.createElement('span');
+      email.className = 'team-view__pending-email';
+      email.textContent = row.inviteeEmail;
+      head.appendChild(name);
+      head.appendChild(email);
+      li.appendChild(head);
+
+      const status = document.createElement('div');
+      status.className = 'team-view__pending-status';
+      let label = 'Pending';
+      if (row.delivery && row.delivery.status === 'failed') {
+        label = 'Email send failed';
+        li.classList.add('team-view__pending-item--failed');
+      } else if (row.delivery && row.delivery.status === 'sent') {
+        label = 'Email sent';
+      }
+      status.textContent = label;
+      li.appendChild(status);
+
+      // Retry button for failed deliveries.
+      if (row.delivery && row.delivery.status === 'failed') {
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'team-view__pending-retry';
+        retry.textContent = 'Retry email';
+        retry.onclick = async () => {
+          retry.disabled = true;
+          try {
+            await fetch('/api/invites/' + row.id + '/email-retry', {
+              method: 'POST',
+              headers: { 'X-CSRF-Token': window.__csrf || '' },
+            });
+          } finally {
+            loadPendingInvites();
+          }
+        };
+        li.appendChild(retry);
+      }
+
+      // Revoke button.
+      const revoke = document.createElement('button');
+      revoke.type = 'button';
+      revoke.className = 'team-view__pending-revoke';
+      revoke.textContent = 'Revoke';
+      revoke.onclick = async () => {
+        revoke.disabled = true;
+        try {
+          await fetch('/api/invites/' + row.id + '/revoke', {
+            method: 'POST',
+            headers: {
+              'X-CSRF-Token': state.csrfToken || '',
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ reason: 'inviter_revoked' }),
+          });
+        } finally {
+          loadPendingInvites();
+        }
+      };
+      li.appendChild(revoke);
+
+      list.appendChild(li);
+    }
+  } catch (err) {
+    wrap.hidden = true;
+  }
 }
 
 // ----- M4.1 slice E — Team pulse -----
