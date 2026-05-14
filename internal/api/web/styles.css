@@ -1,4 +1,7 @@
-/* HR Coaching Record · v0.5 prototype styling.
+/* The Dolphin Pod · v0.5 prototype styling.
+ * (formerly "HR Coaching Record"; the UX follow-up pass
+ * renamed only user-visible surface text. Backend names +
+ * DOM ids + CSS classes are intentionally unchanged.)
  *
  * M3.4 visual refresh: Stripe-inspired cool surfaces, navy ink,
  * indigo primary actions, and distinct supporting accents. Token
@@ -3517,7 +3520,28 @@ body { font-family: var(--font-sans); color: var(--ink-500); }
   display: flex; align-items: center; gap: 18px;
   padding: 14px 32px;
 }
-.chrome__brand { display: flex; align-items: center; gap: 12px; }
+/* UX follow-up pass: .chrome__brand is now an <a> so the
+ * whole logo + name + ver block is clickable to /dashboard.
+ * The anchor inherits the original flex layout and strips
+ * default link styling so the chrome looks unchanged. The
+ * focus ring + hover state are explicit so keyboard users
+ * still see the affordance. */
+.chrome__brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-decoration: none;
+  color: inherit;
+  cursor: pointer;
+  border-radius: 8px;
+  padding: 2px 4px;
+  margin: -2px -4px;
+}
+.chrome__brand:hover .chrome__name { color: var(--brand-600, var(--ink-900)); }
+.chrome__brand:focus-visible {
+  outline: 2px solid var(--brand-600, #635bff);
+  outline-offset: 2px;
+}
 .chrome__mark {
   width: 26px; height: 26px;
   border-radius: 8px;
@@ -6315,4 +6339,40 @@ body {
   border: 1px dashed var(--clay-line);
   border-radius: 8px;
   text-align: center;
+}
+
+/* UX follow-up pass: Show more / Show less toggle that
+ * expands the first-5 default view of the Messages timeline.
+ * Quiet by default; lifts on hover/focus. The row is hidden
+ * via the [hidden] attribute when there are 5 or fewer notes
+ * — JS controls visibility, this rule only styles the visible
+ * state. */
+.messages__show-more-row {
+  display: flex;
+  justify-content: center;
+  margin: 6px 0 14px;
+}
+.messages__show-more {
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--ink-muted);
+  background: transparent;
+  border: 1px solid var(--clay-line);
+  padding: 6px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease,
+              background 120ms ease;
+}
+.messages__show-more:hover,
+.messages__show-more:focus-visible {
+  color: var(--ink);
+  border-color: var(--ink-100, var(--clay-line));
+  background: var(--cream);
+}
+.messages__show-more:focus-visible {
+  outline: 2px solid var(--brand-600, #635bff);
+  outline-offset: 2px;
 }

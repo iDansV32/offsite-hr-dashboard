@@ -1,4 +1,7 @@
-// HR Coaching Record · v0.5 prototype.
+// The Dolphin Pod · v0.5 prototype.
+// (formerly "HR Coaching Record"; backend pulse_* names + Go
+// package names + DB tables are intentionally unchanged — the
+// UX follow-up pass renamed only user-visible surface text.)
 //
 // Vanilla JS, no build step, no framework. Talks to the Go API on the
 // same origin.
@@ -54,7 +57,19 @@ const state = {
   // classifies empty artifacts as "valid empty" rather than
   // guessing at the thin-transcript path.
   meetingDetailTranscriptCount: null,
+  // UX follow-up pass: the Messages container shows the FIRST
+  // 5 timeline notes by default; clicking Show more expands to
+  // the full list. The flag is per-teammate — selectContractor()
+  // resets it to false so switching teammates doesn't carry an
+  // expanded thread across.
+  messagesExpanded: false,
 };
+
+// UX follow-up pass: how many timeline notes show in the
+// Messages section before the Show more affordance appears.
+// Kept as a module-level constant rather than user-tweakable
+// so the contract is testable and the JS stays self-explanatory.
+const MESSAGES_DEFAULT_VISIBLE = 5;
 
 // --- API helpers -----------------------------------------------------
 
@@ -385,16 +400,65 @@ function renderProfile() {
   }
 }
 
+// UX follow-up pass: renderTimeline now paints into the
+// Messages container and respects state.messagesExpanded.
+//
+//   * 0 notes  → friendly placeholder, Show more hidden.
+//   * 1–5 notes → all notes rendered, Show more hidden.
+//   * >5 notes  → first 5 rendered with a Show more button
+//     (which expands the rest in place); a Show less reverts.
+//
+// We re-wire the Show more click handler each render because
+// renderTimeline() reassigns innerHTML on the timeline section
+// but NOT on the show-more button row (which lives outside
+// #timeline). The button itself is stable, so its handler
+// only needs to be attached once; we guard with a dataset flag.
 function renderTimeline() {
   const tl = $('#timeline');
+  const showMoreRow = $('#messages-show-more-row');
+  const showMoreBtn = $('#messages-show-more');
   tl.innerHTML = '';
+
   if (state.notes.length === 0) {
     tl.appendChild(el('p', { className: 'placeholder', style: 'height:auto;margin:24px 0' },
-      'No notes yet for this contractor.'));
+      'No notes yet for this teammate.'));
+    if (showMoreRow) showMoreRow.hidden = true;
     return;
   }
-  for (const n of state.notes) {
-    tl.appendChild(renderNote(n));
+
+  const total = state.notes.length;
+  const expanded = state.messagesExpanded === true;
+  const visibleCount = expanded
+    ? total
+    : Math.min(total, MESSAGES_DEFAULT_VISIBLE);
+
+  for (let i = 0; i < visibleCount; i++) {
+    tl.appendChild(renderNote(state.notes[i]));
+  }
+
+  if (showMoreRow && showMoreBtn) {
+    if (total > MESSAGES_DEFAULT_VISIBLE) {
+      showMoreRow.hidden = false;
+      if (expanded) {
+        showMoreBtn.textContent = 'Show less';
+        showMoreBtn.setAttribute('aria-expanded', 'true');
+      } else {
+        const hidden = total - MESSAGES_DEFAULT_VISIBLE;
+        showMoreBtn.textContent = 'Show more (' + hidden + ' more)';
+        showMoreBtn.setAttribute('aria-expanded', 'false');
+      }
+      // Wire-once guard. The button lives in the static HTML,
+      // so attaching the listener on first render is enough.
+      if (!showMoreBtn.dataset.wired) {
+        showMoreBtn.dataset.wired = '1';
+        showMoreBtn.addEventListener('click', () => {
+          state.messagesExpanded = !state.messagesExpanded;
+          renderTimeline();
+        });
+      }
+    } else {
+      showMoreRow.hidden = true;
+    }
   }
 }
 
@@ -644,6 +708,11 @@ function showStagedNoteNudge(text) {
 async function selectContractor(id) {
   state.currentContractorId = id;
   state.correctionTargetId = null;
+  // UX follow-up pass: Messages thread collapses back to the
+  // first-5 view each time the user picks a different teammate
+  // so a long expand from a previous teammate doesn't carry
+  // visual context across.
+  state.messagesExpanded = false;
   await refreshTimeline();
   renderSidebar();
 }
@@ -1125,8 +1194,6 @@ function renderReviewSummary() {
   const meetingsEl = $('#review-summary-meetings-value');
   const pulsesEl = $('#review-summary-pulses-value');
   const ratingEl = $('#review-summary-rating-value');
-  const pendingEl = $('#review-summary-pending-value');
-  const tombstonesEl = $('#review-summary-tombstones-value');
   if (!meetingsEl) return; // strip not in DOM yet
 
   // Recent meetings: 14d window over state.meetings (already
@@ -1171,24 +1238,9 @@ function renderReviewSummary() {
     ratingEl.textContent = '—';
   }
 
-  // Pending redaction count + redacted source tombstone count
-  // are both derived from the already-loaded timeline.
-  const notes = Array.isArray(state.notes) ? state.notes : null;
-  if (notes === null) {
-    pendingEl.textContent = '—';
-    tombstonesEl.textContent = '—';
-  } else {
-    let pending = 0;
-    let tombstones = 0;
-    for (const n of notes) {
-      if (n.pendingRedaction) pending++;
-      for (const s of (n.sources || [])) {
-        if (s.redacted) tombstones++;
-      }
-    }
-    pendingEl.textContent = String(pending);
-    tombstonesEl.textContent = String(tombstones);
-  }
+  // The governance counters were intentionally removed from the
+  // lead-facing dashboard. Keep this renderer scoped to the three
+  // friendly summary chips that still exist in the DOM.
 }
 
 // --- Composer contextual reminders (M3.3) --------------------------
@@ -5411,10 +5463,24 @@ function renderTeamPulse(pulse) {
   const filterSel = $('#team-view-pulse-filter');
 
   // Empty / sparse states.
+  //
+  // UX follow-up pass: the copy was friendlier-fied so a lead
+  // reading "no team-wide vibe yet" doesn't have to know what
+  // a cohort floor or an aggregate is. Two distinct shapes:
+  //
+  //   needsTeammate → no teammates assigned at all.
+  //   noData       → teammates exist but the team-wide view
+  //                  doesn't have enough replies yet. We
+  //                  explicitly remind the reader that the
+  //                  individual vibe checks STILL show on each
+  //                  teammate's profile so the empty card
+  //                  doesn't read as "nothing is happening."
   if (pulse.needsTeammate) {
     if (tiles) tiles.hidden = true;
     if (empty) {
-      empty.textContent = 'Team pulse needs at least one teammate to compute.';
+      empty.textContent =
+        "Add a teammate to this team to see the team-wide view. " +
+        "Individual vibe checks still show on each teammate's profile.";
       empty.hidden = false;
     }
     if (filterLabel) filterLabel.hidden = true;
@@ -5423,7 +5489,9 @@ function renderTeamPulse(pulse) {
   if (pulse.noData) {
     if (tiles) tiles.hidden = true;
     if (empty) {
-      empty.textContent = "No team pulse data yet. Once your team's weekly pulses start coming back, this panel will show averages and a response rate.";
+      empty.textContent =
+        "Team vibes need a few more replies before we show a team-wide view. " +
+        "Individual vibe checks still show on each teammate's profile.";
       empty.hidden = false;
     }
     // Filter still hidden — there's nothing to filter to.
@@ -5444,8 +5512,12 @@ function renderTeamPulse(pulse) {
     } else {
       avgEl.textContent = '—';
       if (avgSub) {
+        // UX follow-up pass: replace the "privacy floor"
+        // technical phrasing with a friendlier explanation
+        // that doesn't surface the cohort-floor mechanic by
+        // name. Reader-friendly: "not enough replies yet."
         avgSub.textContent = pulse.latestAverageSuppressed
-          ? 'Below the privacy floor for this week.'
+          ? 'Not enough replies yet for a team-wide view.'
           : '';
       }
     }
@@ -5460,10 +5532,14 @@ function renderTeamPulse(pulse) {
     if (den > 0) {
       const pct = Math.round((num / den) * 100);
       rrEl.textContent = pct + '%';
-      if (rrSub) rrSub.textContent = num + ' of ' + den + ' weekly pulses';
+      // UX follow-up pass: friendlier sub-copy — "vibe checks"
+      // instead of "weekly pulses" so the surface matches the
+      // section's user-facing vocabulary.
+      if (rrSub) rrSub.textContent = num + ' of ' + den + ' vibe checks replied';
     } else {
       rrEl.textContent = '—';
-      if (rrSub) rrSub.textContent = 'No invitations sent in window';
+      // UX follow-up pass: soften the empty-window line.
+      if (rrSub) rrSub.textContent = 'No vibe checks sent in this window yet.';
     }
   }
 
@@ -5483,7 +5559,9 @@ function renderTeamPulse(pulse) {
       } else if (w.suppressed) {
         bar.className = 'team-view__pulse-trend-bar team-view__pulse-trend-bar--suppressed';
         bar.style.height = '40%';
-        bar.title = 'Below the privacy floor for this week — value suppressed.';
+        // UX follow-up pass: friendlier tooltip — no "privacy
+        // floor" / "suppressed value" technical phrasing.
+        bar.title = 'Not enough replies yet for a team-wide view this week.';
       } else {
         bar.className = 'team-view__pulse-trend-bar team-view__pulse-trend-bar--empty';
         bar.title = 'No data for this week';
