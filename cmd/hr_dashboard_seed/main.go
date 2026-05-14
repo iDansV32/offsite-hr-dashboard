@@ -2,9 +2,9 @@
 // lead UI has something realistic to render without manual psql.
 //
 // Safety:
-//   * Refuses to run when HR_ENV is "production" or "prod".
-//   * Requires DATABASE_URL, APP_DATABASE_URL, HR_COACHING_NOTE_KEY.
-//   * Idempotent: detects an existing seeded lead by deterministic UUID
+//   - Refuses to run when HR_ENV is "production" or "prod".
+//   - Requires DATABASE_URL, APP_DATABASE_URL, HR_COACHING_NOTE_KEY.
+//   - Idempotent: detects an existing seeded lead by deterministic UUID
 //     and exits without changes if already applied.
 //
 // Service-layer paths are used wherever they exist (note writes,
@@ -40,11 +40,11 @@ import (
 // in the database — a real UUID is overwhelmingly unlikely to start
 // this way.
 var (
-	leadUUID         = uuid.MustParse("5eed1ead-0000-0000-0000-000000000001")
-	contractorAUUID  = uuid.MustParse("5eedc011-0000-0000-0000-00000000000a")
-	contractorBUUID  = uuid.MustParse("5eedc011-0000-0000-0000-00000000000b")
-	contractorCUUID  = uuid.MustParse("5eedc011-0000-0000-0000-00000000000c") // past stewardship
-	policyOwnerUUID  = uuid.MustParse("5eed0900-0000-0000-0000-000000000001")
+	leadUUID        = uuid.MustParse("5eed1ead-0000-0000-0000-000000000001")
+	contractorAUUID = uuid.MustParse("5eedc011-0000-0000-0000-00000000000a")
+	contractorBUUID = uuid.MustParse("5eedc011-0000-0000-0000-00000000000b")
+	contractorCUUID = uuid.MustParse("5eedc011-0000-0000-0000-00000000000c") // past stewardship
+	policyOwnerUUID = uuid.MustParse("5eed0900-0000-0000-0000-000000000001")
 	// adminUUID is the seeded admin that grants the M5.1 invite_manager
 	// capability to the demo lead. The admin is the GRANTER only — the
 	// demo walk operates as the lead. Email is `@offsite.com` so the
@@ -609,26 +609,26 @@ func resolveRedaction(ctx context.Context, pool *pgxpool.Pool, recordID, request
 //
 // Three blocks, each idempotent via a per-section probe:
 //
-//   1. M4.2 profiles — populate Madison + Aurora + Tomás +
-//      Renata with realistic position / location / hometown /
-//      hire date so the M4.1 roster card and the M4.2 bio page
-//      both show populated content. Madison's row gets
-//      team_name = "Dolphin Pod" so the team header reads
-//      something other than the derived "Madison's Pod"
-//      fallback.
+//  1. M4.2 profiles — populate Madison + Aurora + Tomás +
+//     Renata with realistic position / location / hometown /
+//     hire date so the M4.1 roster card and the M4.2 bio page
+//     both show populated content. Madison's row gets
+//     team_name = "dolphin pod" so the team header reads
+//     something other than the derived "Madison's Pod"
+//     fallback.
 //
-//   2. M4.3 APSM fixture — call clientsledger.SeedAPSMFixture
-//      to create the client org + contact + event + draft
-//      offer the M4.3 design's A12 binding describes. Then
-//      send the offer (draft → sent) and assign Aurora so
-//      the contractor surface has an event to read.
+//  2. M4.3 APSM fixture — call clientsledger.SeedAPSMFixture
+//     to create the client org + contact + event + draft
+//     offer the M4.3 design's A12 binding describes. Then
+//     send the offer (draft → sent) and assign Aurora so
+//     the contractor surface has an event to read.
 //
-//   3. M4.1 kudos — three posts on Madison's team so the
-//      kudos thread isn't empty: Madison welcomes Aurora,
-//      Aurora thanks the team, and one mention chip to
-//      demonstrate the @-mention rendering. Tombstones land
-//      elsewhere via the test suite; we don't seed a
-//      tombstone here so the demo thread looks alive.
+//  3. M4.1 kudos — three posts on Madison's team so the
+//     kudos thread isn't empty: Madison welcomes Aurora,
+//     Aurora thanks the team, and one mention chip to
+//     demonstrate the @-mention rendering. Tombstones land
+//     elsewhere via the test suite; we don't seed a
+//     tombstone here so the demo thread looks alive.
 //
 // None of these are blocking for boot — a missing demo block
 // prints a hint but continues; tests don't depend on the seed
@@ -671,15 +671,15 @@ func seedM4Profiles(ctx context.Context, appPool *pgxpool.Pool) error {
 	}
 
 	type profileRow struct {
-		actor        uuid.UUID
-		position     string
-		hometown     string
-		currentLoc   string
-		timezone     string
-		hireDate     string
-		aboutMe      string
-		teamName     string // only meaningful for leads
-		photoURL     string // optional
+		actor      uuid.UUID
+		position   string
+		hometown   string
+		currentLoc string
+		timezone   string
+		hireDate   string
+		aboutMe    string
+		teamName   string // only meaningful for leads
+		photoURL   string // optional
 	}
 	rows := []profileRow{
 		{
@@ -690,7 +690,7 @@ func seedM4Profiles(ctx context.Context, appPool *pgxpool.Pool) error {
 			timezone:   "Europe/Lisbon",
 			hireDate:   "2020-09-14",
 			aboutMe:    "Long-time facilitator of offsites + small-group programming. Recently relocated to Lisbon; happiest with a whiteboard, a thermos of coffee, and the next agenda draft.",
-			teamName:   "Dolphin Pod",
+			teamName:   "dolphin pod",
 		},
 		{
 			actor:      contractorAUUID,
@@ -714,9 +714,9 @@ func seedM4Profiles(ctx context.Context, appPool *pgxpool.Pool) error {
 
 	for _, r := range rows {
 		var (
-			photoURL    *string
-			hireDate    *string
-			teamName    *string
+			photoURL *string
+			hireDate *string
+			teamName *string
 		)
 		if r.photoURL != "" {
 			photoURL = &r.photoURL
@@ -742,7 +742,7 @@ func seedM4Profiles(ctx context.Context, appPool *pgxpool.Pool) error {
 			return fmt.Errorf("upsert profile %s: %w", r.actor, err)
 		}
 	}
-	fmt.Println("seed: M4.2 profiles populated (Madison/Aurora/Tomás + Madison's team_name='Dolphin Pod')")
+	fmt.Println("seed: M4.2 profiles populated (Madison/Aurora/Tomás + Madison's team_name='dolphin pod')")
 	return nil
 }
 
@@ -856,7 +856,7 @@ func seedM4Kudos(ctx context.Context, appPool, migPool *pgxpool.Pool) error {
 			return fmt.Errorf("post kudos: %w", err)
 		}
 	}
-	fmt.Println("seed: 3 kudos posts landed on the Dolphin Pod thread")
+	fmt.Println("seed: 3 kudos posts landed on the dolphin pod thread")
 	return nil
 }
 
@@ -917,10 +917,12 @@ func printSummary() {
 	fmt.Println("    · M4.2 profiles for Madison / Aurora / Tomás")
 	fmt.Println("      (position, hometown, current location, hire date,")
 	fmt.Println("       about-me; no profile photos — generated avatars")
-	fmt.Println("       render the initials)")
-	fmt.Println("    · M4.1 team_name='Dolphin Pod' on Madison's profile —")
-	fmt.Println("      /dashboard/team header reads 'Dolphin Pod'")
-	fmt.Println("    · M4.1 three kudos posts on the Dolphin Pod thread")
+	fmt.Println("       render the initials.  M5.x: profile images can")
+	fmt.Println("       now be uploaded via the editor; see")
+	fmt.Println("       docs/M5.1-demo-checklist.md §profile-photo-upload.)")
+	fmt.Println("    · M4.1 team_name='dolphin pod' on Madison's profile —")
+	fmt.Println("      /dashboard/team header reads 'dolphin pod'")
+	fmt.Println("    · M4.1 three kudos posts on the dolphin pod thread")
 	fmt.Println("      (one with a mention chip; none tombstoned)")
 	fmt.Println("    · M4.3 APSM fixture — client_orgs + contact + event")
 	fmt.Println("      + sent offer ($1,560); Aurora assigned (Event Lead)")
