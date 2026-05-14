@@ -113,6 +113,16 @@ type CreateInvitationInput struct {
 	// wall.
 	EventLabel string
 	EventDate  time.Time
+
+	// RequestID is an optional override for the audit-layer
+	// request id (M5.1 slice E). When zero, CreateInvitation mints
+	// a fresh uuid (preserves M3.2a behaviour). When set, the
+	// caller supplies it — used by the bulk pulse fan-out so all
+	// N per-recipient sends share a single batchId returned to the
+	// client. The id is bound on each per-recipient tx via
+	// set_config('app.request_id', ...); no DB row joins on it
+	// today (per design §7.3 — batch identity is observational).
+	RequestID uuid.UUID
 }
 
 // Invitation is the lead-visible shape of a pulse_invitations row.

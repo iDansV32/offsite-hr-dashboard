@@ -4951,6 +4951,224 @@ function renderTeamPage(pod) {
   // button either (they should use the admin invites page —
   // reserved for a follow-up slice).
   wireInviteAffordance(pod);
+
+  // M5.1 slice E — bulk pulse send affordance. Same lead-only
+  // gate as the invite affordance.
+  wireBulkPulseSend(pod);
+}
+
+// ---------- M5.1 slice E: bulk pulse send ----------
+
+// wireBulkPulseSend shows the "Send pulse" button + binds the
+// modal ONLY when the viewer is the team's lead. Re-runs on each
+// team-view render; binding is idempotent via a data attribute.
+function wireBulkPulseSend(pod) {
+  const btn = document.getElementById('team-view-pulse-send-btn');
+  if (!btn) return;
+  const actor = state.actor || {};
+  const isLeadHere =
+    actor.role === 'lead' && pod.teamId && actor.personId === pod.teamId;
+  btn.hidden = !isLeadHere;
+  if (!isLeadHere) return;
+
+  bindPulseModalOnce(pod);
+  btn.onclick = () => openPulseModal(pod);
+}
+
+let __pulseTemplatesCache = null;
+
+async function loadPulseTemplatesCached() {
+  if (__pulseTemplatesCache) return __pulseTemplatesCache;
+  try {
+    const res = await fetch('/api/pulse/templates', {
+      headers: { 'Accept': 'application/json' },
+    });
+    if (!res.ok) return [];
+    const body = await res.json();
+    __pulseTemplatesCache = body.templates || [];
+    return __pulseTemplatesCache;
+  } catch (_) {
+    return [];
+  }
+}
+
+function bindPulseModalOnce(pod) {
+  const modal = document.getElementById('pulse-modal');
+  if (!modal || modal.dataset.bound === '1') return;
+  modal.dataset.bound = '1';
+
+  document.getElementById('pulse-modal-cancel').onclick = () => closePulseModal();
+  document.getElementById('pulse-modal-backdrop').onclick = () => closePulseModal();
+  for (const scope of ['one', 'selected', 'all']) {
+    document.getElementById('pulse-scope-' + scope).onchange = () => {
+      renderPulsePicker(pod, scope);
+    };
+  }
+  document.getElementById('pulse-modal-template').onchange = () => {
+    renderPulseEventFields();
+  };
+  document.getElementById('pulse-modal-form').onsubmit = (e) => {
+    e.preventDefault();
+    submitPulseModal(pod);
+  };
+}
+
+async function openPulseModal(pod) {
+  const modal = document.getElementById('pulse-modal');
+  modal.hidden = false;
+  document.getElementById('pulse-modal-error').hidden = true;
+  document.getElementById('pulse-modal-summary').hidden = true;
+
+  // Templates dropdown.
+  const sel = document.getElementById('pulse-modal-template');
+  sel.innerHTML = '';
+  const templates = await loadPulseTemplatesCached();
+  for (const t of templates) {
+    const opt = document.createElement('option');
+    opt.value = t.id;
+    opt.textContent = t.name + ' (' + t.cadence.replace('_', ' ') + ')';
+    opt.dataset.cadence = t.cadence;
+    sel.appendChild(opt);
+  }
+  renderPulseEventFields();
+
+  // Default scope = selected; render the picker.
+  document.getElementById('pulse-scope-selected').checked = true;
+  renderPulsePicker(pod, 'selected');
+}
+
+function closePulseModal() {
+  document.getElementById('pulse-modal').hidden = true;
+}
+
+function renderPulsePicker(pod, scope) {
+  const wrap = document.getElementById('pulse-modal-picker');
+  wrap.innerHTML = '';
+  const contractors = (pod.members || []).filter(m => !m.isLead);
+
+  if (scope === 'one') {
+    const sel = document.createElement('select');
+    sel.id = 'pulse-modal-pick-one';
+    sel.className = 'pulse-modal__input';
+    for (const m of contractors) {
+      const opt = document.createElement('option');
+      opt.value = m.personId;
+      opt.textContent = m.displayName;
+      sel.appendChild(opt);
+    }
+    wrap.appendChild(sel);
+  } else if (scope === 'selected') {
+    const ul = document.createElement('ul');
+    ul.className = 'pulse-modal__checklist';
+    for (const m of contractors) {
+      const li = document.createElement('li');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.value = m.personId;
+      cb.id = 'pulse-pick-' + m.personId;
+      cb.className = 'pulse-modal__pick';
+      const lbl = document.createElement('label');
+      lbl.htmlFor = cb.id;
+      lbl.textContent = m.displayName;
+      li.appendChild(cb);
+      li.appendChild(lbl);
+      ul.appendChild(li);
+    }
+    wrap.appendChild(ul);
+  } else {
+    // scope=all — show a count summary, no picker.
+    const p = document.createElement('p');
+    p.className = 'pulse-modal__all-summary';
+    p.textContent = 'Will send to ' + contractors.length + ' teammate' + (contractors.length === 1 ? '' : 's') + '.';
+    wrap.appendChild(p);
+  }
+}
+
+function renderPulseEventFields() {
+  const sel = document.getElementById('pulse-modal-template');
+  const opt = sel && sel.options[sel.selectedIndex];
+  const cadence = opt ? opt.dataset.cadence : '';
+  const show = cadence === 'event_based';
+  document.getElementById('pulse-modal-event-label-wrap').hidden = !show;
+  document.getElementById('pulse-modal-event-date-wrap').hidden = !show;
+}
+
+async function submitPulseModal(pod) {
+  const errEl = document.getElementById('pulse-modal-error');
+  const sumEl = document.getElementById('pulse-modal-summary');
+  errEl.hidden = true;
+  sumEl.hidden = true;
+
+  const scope = (document.querySelector('input[name="pulse-scope"]:checked') || {}).value || 'selected';
+  const templateId = document.getElementById('pulse-modal-template').value;
+  const eventLabel = document.getElementById('pulse-modal-event-label').value.trim();
+  const eventDate = document.getElementById('pulse-modal-event-date').value;
+
+  let recipientIds = [];
+  if (scope === 'one') {
+    const v = document.getElementById('pulse-modal-pick-one');
+    if (!v || !v.value) {
+      errEl.textContent = 'Pick a teammate.';
+      errEl.hidden = false;
+      return;
+    }
+    recipientIds = [v.value];
+  } else if (scope === 'selected') {
+    recipientIds = Array.from(document.querySelectorAll('.pulse-modal__pick:checked')).map(x => x.value);
+    if (recipientIds.length === 0) {
+      errEl.textContent = 'Select at least one teammate.';
+      errEl.hidden = false;
+      return;
+    }
+  }
+
+  const sendBtn = document.getElementById('pulse-modal-send');
+  sendBtn.disabled = true;
+  try {
+    const res = await fetch('/api/teams/' + pod.teamId + '/pulses', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': state.csrfToken || '',
+      },
+      body: JSON.stringify({
+        scope, recipientIds, templateId,
+        eventLabel: eventLabel || undefined,
+        eventDate:  eventDate || undefined,
+      }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      errEl.textContent = (body && body.message) || 'Could not send pulse.';
+      errEl.hidden = false;
+      return;
+    }
+    const sent = (body.sent || []).length;
+    const failed = (body.failed || []).length;
+    if (failed === 0) {
+      // Close modal + refresh the team pulse aggregate so the
+      // count tiles reflect the new invitations.
+      closePulseModal();
+      refreshTeamPulse(pod.teamId);
+      return;
+    }
+    sumEl.textContent = 'Sent ' + sent + ', failed ' + failed +
+      '. ' + (body.failed || []).map(f => f.message || f.reason).join('; ');
+    sumEl.hidden = false;
+  } finally {
+    sendBtn.disabled = false;
+  }
+}
+
+// refreshTeamPulse re-fetches /api/team and re-renders the pulse
+// panel so the count tiles update after a bulk send.
+async function refreshTeamPulse(teamId) {
+  try {
+    const res = await fetch('/api/team', { headers: { 'Accept': 'application/json' } });
+    if (!res.ok) return;
+    const pod = await res.json();
+    renderTeamPulse(pod.pulse || {});
+  } catch (_) { /* best-effort */ }
 }
 
 // ---------- M5.1 invite UI ----------

@@ -36,14 +36,23 @@ var ErrAnswerMismatch = errors.New("pulse: answer payload does not match templat
 // any field that would reveal internal state.
 type ResolvedInvitation struct {
 	InvitationID uuid.UUID
-	LeadName     string
-	TemplateName string
-	IntroCopy    string
-	Cadence      Cadence
-	EventLabel   string
-	EventDate    time.Time
-	ExpiresAt    time.Time
-	Questions    []Question
+	// SubjectPersonID is the contractor this invitation belongs to.
+	// M5.1 slice E uses it in the authenticated /pulse/{token}
+	// landing to decide whether the signed-in actor IS the
+	// invitee ("Posting as ..." banner), a different person
+	// ("this link is for a different account"), or absent
+	// (existing public form). The contractor-page render itself
+	// does NOT include the contractor's name; this field is
+	// strictly for handler-side identity comparison.
+	SubjectPersonID uuid.UUID
+	LeadName        string
+	TemplateName    string
+	IntroCopy       string
+	Cadence         Cadence
+	EventLabel      string
+	EventDate       time.Time
+	ExpiresAt       time.Time
+	Questions       []Question
 }
 
 // RespondService runs the unauthenticated contractor-facing path.
@@ -94,6 +103,7 @@ func (s *RespondService) ResolveToken(
 		func(tx pgx.Tx) error {
 			var (
 				invID       uuid.UUID
+				personID    uuid.UUID
 				leadID      uuid.UUID
 				templateID  uuid.UUID
 				cadenceStr  string
@@ -109,8 +119,13 @@ func (s *RespondService) ResolveToken(
 			// rationale in migration 020); the service WHERE
 			// clause is what makes the contractor-facing GET path
 			// stop showing the form once the token is consumed.
+			//
+			// M5.1 slice E — also SELECT person_id so the
+			// authenticated landing handler can compare the
+			// signed-in actor against the invitee. The column is
+			// not surfaced on the rendered HTML.
 			err := tx.QueryRow(ctx, `
-				SELECT pi.id, pi.lead_id, pi.template_id, pi.cadence::text,
+				SELECT pi.id, pi.person_id, pi.lead_id, pi.template_id, pi.cadence::text,
 				       COALESCE(pi.event_label, ''),
 				       COALESCE(pi.event_date, '0001-01-01'::date),
 				       pi.expires_at,
@@ -121,7 +136,7 @@ func (s *RespondService) ResolveToken(
 				  AND pi.responded_at IS NULL
 				  AND pi.status = 'sent'`,
 				digest,
-			).Scan(&invID, &leadID, &templateID, &cadenceStr,
+			).Scan(&invID, &personID, &leadID, &templateID, &cadenceStr,
 				&eventLabel, &eventDate, &expiresAt,
 				&templateName, &introCopy)
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -182,14 +197,15 @@ func (s *RespondService) ResolveToken(
 			}
 
 			out = ResolvedInvitation{
-				InvitationID: invID,
-				LeadName:     leadName, // intentionally blank in M3.2a; design §10 copy stays generic
-				TemplateName: templateName,
-				IntroCopy:    introCopy,
-				Cadence:      Cadence(cadenceStr),
-				EventLabel:   eventLabel,
-				ExpiresAt:    expiresAt,
-				Questions:    qs,
+				InvitationID:    invID,
+				SubjectPersonID: personID,
+				LeadName:        leadName, // intentionally blank in M3.2a; design §10 copy stays generic
+				TemplateName:    templateName,
+				IntroCopy:       introCopy,
+				Cadence:         Cadence(cadenceStr),
+				EventLabel:      eventLabel,
+				ExpiresAt:       expiresAt,
+				Questions:       qs,
 			}
 			if !eventDate.IsZero() && eventDate.Year() > 1 {
 				out.EventDate = eventDate

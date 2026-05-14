@@ -114,7 +114,14 @@ func (s *InviteService) CreateInvitation(
 		eventDateDB  any
 	)
 
-	requestID := uuid.New()
+	// M5.1 slice E — accept a caller-supplied request_id so the
+	// bulk pulse fan-out can stamp all N recipients with one batch
+	// id. Falls back to a fresh uuid when zero (existing M3.2a
+	// behaviour).
+	requestID := in.RequestID
+	if requestID == uuid.Nil {
+		requestID = uuid.New()
+	}
 	err = runTx(ctx, s.AppPool, leadID, "pulse_send", requestID, func(tx pgx.Tx) error {
 		// Load the template + contractor + lead in the same tx so
 		// the policy join (relationship to contractor) is evaluated

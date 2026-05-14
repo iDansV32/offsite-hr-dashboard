@@ -631,6 +631,13 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("GET /api/contractors/{id}/pulse/invitations", s.handleListPulseInvitations)
 	apiMux.HandleFunc("GET /api/pulse/responses/{id}", s.handleReadPulseFreeText)
 
+	// M5.1 slice E — bulk pulse send from the team page +
+	// template list for the modal dropdown. The bulk send is
+	// lead-only and authenticated; cross-team / non-lead actors
+	// collapse to uniform 404.
+	apiMux.HandleFunc("POST /api/teams/{teamId}/pulses", s.handleBulkSendPulses)
+	apiMux.HandleFunc("GET  /api/pulse/templates",        s.handleListPulseTemplates)
+
 	apiChain := s.auth.RequireSession(s.devAuthOn)(
 		s.auth.RequireCSRFForWrites(
 			s.writeLimiter.RateLimitByActor(apiMux)))

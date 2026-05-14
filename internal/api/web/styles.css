@@ -6143,3 +6143,119 @@ body {
   border-color: var(--ember-500, #f97316);
 }
 .invite-modal__send:disabled { opacity: 0.6; cursor: wait; }
+
+/* ============================================================
+ * M5.1 slice E — Send pulse modal.
+ * ============================================================ */
+
+.team-view__pulse-send-btn {
+  margin-left: auto;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-700, #2a2a2a);
+  background: var(--cream-100, #f6f4ee);
+  border: 1px solid var(--cream-300, #d9d4c5);
+  border-radius: 10px;
+  padding: 6px 14px;
+  cursor: pointer;
+}
+.team-view__pulse-send-btn:hover { background: var(--cream-200, #ece8da); }
+
+.pulse-modal {
+  position: fixed; inset: 0; z-index: 1000;
+  display: grid; place-items: center;
+}
+.pulse-modal[hidden] { display: none; }
+.pulse-modal__backdrop {
+  position: absolute; inset: 0;
+  background: rgba(20, 20, 24, 0.45);
+}
+.pulse-modal__card {
+  position: relative;
+  width: min(520px, 90vw);
+  background: #fff;
+  border-radius: 18px;
+  padding: 32px;
+  box-shadow: 0 20px 60px -20px rgba(0,0,0,0.3);
+  max-height: 90vh;
+  overflow-y: auto;
+}
+.pulse-modal__title {
+  font-size: 22px; margin: 0 0 6px;
+  color: var(--ink-900, #1a1a1a);
+}
+.pulse-modal__sub {
+  font-size: 13px; color: var(--ink-300, #6a6a6a);
+  margin: 0 0 22px;
+}
+.pulse-modal__scope {
+  border: 1px solid var(--cream-300, #d9d4c5);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin: 0 0 14px;
+}
+.pulse-modal__scope legend {
+  font-size: 11px; font-weight: 700;
+  letter-spacing: 0.14em; text-transform: uppercase;
+  color: var(--ink-200, #777);
+  padding: 0 6px;
+}
+.pulse-modal__scope label {
+  display: block; margin: 4px 0; font-size: 14px;
+}
+.pulse-modal__picker { margin: 0 0 14px; }
+.pulse-modal__checklist {
+  list-style: none; padding: 0; margin: 0;
+  max-height: 200px; overflow-y: auto;
+  border: 1px solid var(--cream-300, #d9d4c5);
+  border-radius: 10px;
+  padding: 8px 12px;
+}
+.pulse-modal__checklist li {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 14px; padding: 4px 0;
+}
+.pulse-modal__all-summary {
+  font-size: 13px;
+  color: var(--ink-300, #6a6a6a);
+  margin: 0;
+}
+.pulse-modal__label {
+  display: block; margin-bottom: 14px;
+  font-size: 13px; color: var(--ink-500, #444);
+}
+.pulse-modal__input {
+  display: block; width: 100%;
+  margin-top: 4px; padding: 8px 12px;
+  font-size: 14px;
+  border: 1px solid var(--cream-300, #d9d4c5);
+  border-radius: 10px;
+  background: var(--cream-50, #fbfaf3);
+}
+.pulse-modal__input:focus { outline: 2px solid var(--ember-500, #f97316); }
+.pulse-modal__error, .pulse-modal__summary {
+  font-size: 13px; margin: 0 0 12px;
+}
+.pulse-modal__error { color: var(--ember-700, #c2410c); }
+.pulse-modal__summary {
+  color: var(--ink-500, #444);
+  background: var(--cream-100, #f6f4ee);
+  padding: 10px 12px;
+  border-radius: 8px;
+}
+.pulse-modal__actions {
+  display: flex; justify-content: flex-end;
+  gap: 10px; margin-top: 18px;
+}
+.pulse-modal__cancel, .pulse-modal__send {
+  font-size: 13px; border-radius: 10px;
+  padding: 8px 16px; cursor: pointer;
+  border: 1px solid var(--cream-300, #d9d4c5);
+  background: var(--cream-100, #f6f4ee);
+}
+.pulse-modal__send {
+  background: var(--ember-500, #f97316);
+  color: #fff;
+  border-color: var(--ember-500, #f97316);
+}
+.pulse-modal__send:disabled { opacity: 0.6; cursor: wait; }

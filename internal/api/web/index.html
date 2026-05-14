@@ -1331,6 +1331,16 @@
             <option value="">All team</option>
           </select>
         </label>
+        <!-- M5.1 slice E — lead-only bulk-pulse send button.
+             Toggled visible only when the viewer is the lead of
+             this team (state.actor.role === 'lead' AND
+             actor.personId === pod.teamId). Contractors never
+             see this affordance. The button opens the
+             send-pulse modal below. -->
+        <button type="button"
+                class="team-view__pulse-send-btn"
+                id="team-view-pulse-send-btn"
+                hidden>Send pulse</button>
       </div>
 
       <p class="team-view__pulse-empty" id="team-view-pulse-empty" hidden></p>
@@ -1359,6 +1369,80 @@
         positive or negative.
       </p>
     </section>
+
+    <!-- M5.1 slice E — Send pulse modal.
+         Renders on the team view; toggled by the
+         "Send pulse" button above. Recipients radio drives the
+         visibility of the teammate picker; template dropdown is
+         populated from /api/pulse/templates; event fields only
+         show when the chosen template's cadence is event_based.
+         Submit posts to /api/teams/{teamId}/pulses. -->
+    <div class="pulse-modal" id="pulse-modal" hidden>
+      <div class="pulse-modal__backdrop" id="pulse-modal-backdrop"></div>
+      <div class="pulse-modal__card" role="dialog" aria-modal="true"
+           aria-labelledby="pulse-modal-title">
+        <h2 class="pulse-modal__title" id="pulse-modal-title">Send pulse</h2>
+        <p class="pulse-modal__sub">
+          The chosen contractor(s) will get an email with a
+          one-time pulse link. Responses are not anonymous.
+        </p>
+        <form id="pulse-modal-form" novalidate>
+          <fieldset class="pulse-modal__scope">
+            <legend>Recipients</legend>
+            <label>
+              <input type="radio" name="pulse-scope" value="one" id="pulse-scope-one">
+              <span>One teammate</span>
+            </label>
+            <label>
+              <input type="radio" name="pulse-scope" value="selected" id="pulse-scope-selected" checked>
+              <span>Selected teammates</span>
+            </label>
+            <label>
+              <input type="radio" name="pulse-scope" value="all" id="pulse-scope-all">
+              <span>All teammates</span>
+            </label>
+          </fieldset>
+
+          <div class="pulse-modal__picker" id="pulse-modal-picker">
+            <!-- Populated by app.js from pod.members. The
+                 lead is filtered out; only active contractors
+                 appear. -->
+          </div>
+
+          <label class="pulse-modal__label">
+            Template
+            <select class="pulse-modal__input"
+                    id="pulse-modal-template" required></select>
+          </label>
+
+          <label class="pulse-modal__label" id="pulse-modal-event-label-wrap" hidden>
+            Event label
+            <input type="text"
+                   class="pulse-modal__input"
+                   id="pulse-modal-event-label"
+                   maxlength="120">
+          </label>
+          <label class="pulse-modal__label" id="pulse-modal-event-date-wrap" hidden>
+            Event date
+            <input type="date"
+                   class="pulse-modal__input"
+                   id="pulse-modal-event-date">
+          </label>
+
+          <p class="pulse-modal__error" id="pulse-modal-error" hidden></p>
+          <p class="pulse-modal__summary" id="pulse-modal-summary" hidden></p>
+
+          <div class="pulse-modal__actions">
+            <button type="button"
+                    class="pulse-modal__cancel"
+                    id="pulse-modal-cancel">Cancel</button>
+            <button type="submit"
+                    class="pulse-modal__send"
+                    id="pulse-modal-send">Send pulse</button>
+          </div>
+        </form>
+      </div>
+    </div>
 
     <!-- M4.1 slice D — Kudos thread (composer + thread + remove).
          A2 binding: NO edit affordance. §0 constraint 6 binding:

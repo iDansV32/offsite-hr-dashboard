@@ -451,7 +451,28 @@ func (s *Server) handlePulseGet(w http.ResponseWriter, r *http.Request, rawToken
 		writePulseInvalidPage(w, http.StatusOK)
 		return
 	}
-	writePulseFormPage(w, rawToken, resolved)
+
+	// M5.1 slice E — authenticated landing polish. The token is
+	// still authoritative for what the responder pool will accept;
+	// the session cookie only affects the rendered HTML. Three
+	// branches, mirroring design §7.5:
+	//
+	//   * Signed in as the invitee: render the form with a small
+	//     actor banner ("Posting as <name>"). Submit path is
+	//     unchanged.
+	//   * Signed in as a different person: render a neutral
+	//     "this link is for a different account" page WITHOUT
+	//     leaking the invitee's name. Provide sign-out + dashboard
+	//     options.
+	//   * Not signed in: existing public form. (No change.)
+	switch viewer := s.pulseLandingViewer(r, resolved); viewer.kind {
+	case pulseLandingInvitee:
+		writePulseFormPageWithActor(w, rawToken, resolved, viewer.displayName)
+	case pulseLandingWrongAccount:
+		writePulseWrongAccountPage(w, viewer.displayName)
+	default:
+		writePulseFormPage(w, rawToken, resolved)
+	}
 }
 
 func (s *Server) handlePulsePost(w http.ResponseWriter, r *http.Request, rawToken string) {
