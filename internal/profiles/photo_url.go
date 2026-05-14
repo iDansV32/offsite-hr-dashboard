@@ -3,8 +3,38 @@ package profiles
 import (
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 )
+
+// managedPhotoPath matches the first-party upload path shape:
+//
+//	/api/profile-photos/{personId-uuid}/{hash}.jpg
+//
+// Both segments are restricted: the person-id segment is a
+// 36-char canonical UUID; the filename is a 32–64 hex chars +
+// .jpg extension.  Anchored with ^...$ so trailing query
+// strings or extra path segments are rejected.  The full
+// shape is enforced ONLY here at the service layer — the DB
+// CHECK in migration 038 is the prefix-only floor.
+//
+// Why so strict: this string is later rendered as a <img src=>
+// + a Location-style absolute path that the server resolves
+// onto disk, so any "../" or alternative-encoding shenanigan
+// here would be a directory-traversal vector.  Restricting to
+// a literal UUID + hex.jpg means the path can be trusted by
+// the GET handler.
+var managedPhotoPath = regexp.MustCompile(
+	`^/api/profile-photos/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{32,64}\.jpg$`,
+)
+
+// IsManagedProfilePhotoPath reports whether s is the canonical
+// managed-upload path shape.  Exported so handlers and the
+// authenticated GET serving route can answer "is this a
+// managed upload?" without re-implementing the regex.
+func IsManagedProfilePhotoPath(s string) bool {
+	return managedPhotoPath.MatchString(s)
+}
 
 // photoURLAllowedHosts is the M4.2 slice C v1 allowlist for
 // profile_photo_url. Empty / NULL is the default; non-empty
@@ -50,12 +80,25 @@ func validateProfilePhotoURL(raw string) (string, error) {
 		// it as DB NULL via NULLIF.
 		return "", nil
 	}
+	// M5.x slice 1: managed-upload path is a first-party
+	// authenticated route, not an external URL.  Accept it
+	// here so the user-set value the POST upload handler
+	// writes ("/api/profile-photos/{personId}/{hash}.jpg")
+	// round-trips through the validator unchanged.  The
+	// strict regex shape is the same one the GET serving
+	// handler will trust.
+	if strings.HasPrefix(trimmed, "/api/profile-photos/") {
+		if !managedPhotoPath.MatchString(trimmed) {
+			return "", fmt.Errorf("%w: profile_photo_url managed path does not match the expected shape", ErrInvalidInput)
+		}
+		return trimmed, nil
+	}
 	u, err := url.Parse(trimmed)
 	if err != nil {
 		return "", fmt.Errorf("%w: profile_photo_url is not a valid URL", ErrInvalidInput)
 	}
 	if !strings.EqualFold(u.Scheme, "https") {
-		return "", fmt.Errorf("%w: profile_photo_url must use https:// (A3 binding)", ErrInvalidInput)
+		return "", fmt.Errorf("%w: profile_photo_url must use https:// or be a managed /api/profile-photos/ path", ErrInvalidInput)
 	}
 	host := strings.ToLower(u.Host)
 	if host == "" {

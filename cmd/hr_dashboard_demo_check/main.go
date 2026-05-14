@@ -4,23 +4,23 @@
 // surface a missing env var mid-walk.
 //
 // What it prints:
-//   * Server public URL (HR_DASHBOARD_PUBLIC_URL, or the fallback)
-//   * Listen address (HR_DASHBOARD_ADDR)
-//   * HR_ENV value
-//   * DEV_AUTH_ENABLED yes/no
-//   * Google OAuth configured yes/no
-//   * Google OAuth hosted-domain value (NOT a secret; it's the
+//   - Server public URL (HR_DASHBOARD_PUBLIC_URL, or the fallback)
+//   - Listen address (HR_DASHBOARD_ADDR)
+//   - HR_ENV value
+//   - DEV_AUTH_ENABLED yes/no
+//   - Google OAuth configured yes/no
+//   - Google OAuth hosted-domain value (NOT a secret; it's the
 //     domain restriction, not the client secret)
-//   * SMTP configured yes/no
-//   * Expected mailer mode (console vs smtp)
-//   * Madison seed row exists yes/no + her UUID
-//   * Madison has invite_manager yes/no
-//   * Schema migration max version (should be 037 for M5.1)
+//   - SMTP configured yes/no
+//   - Expected mailer mode (console vs smtp)
+//   - Madison seed row exists yes/no + her UUID
+//   - Madison has invite_manager yes/no
+//   - Schema migration max version (should be 037 for M5.1)
 //
 // What it deliberately does NOT print:
-//   * Any *_SECRET / *_PASSWORD / *_API_KEY value.
-//   * The DB password (taken from DATABASE_URL).
-//   * The session encryption key.
+//   - Any *_SECRET / *_PASSWORD / *_API_KEY value.
+//   - The DB password (taken from DATABASE_URL).
+//   - The session encryption key.
 //
 // Exit status: 0 in all readiness states — the goal is to inform
 // the operator, not block them. A "missing" line is a hint, not a
@@ -44,7 +44,7 @@ import (
 // (binary); duplicating the value is the smaller evil.
 var madisonUUID = uuid.MustParse("5eed1ead-0000-0000-0000-000000000001")
 
-const expectedMigrationMax = "037_account_invites_claim_select"
+const expectedMigrationMax = "038_person_profiles_managed_photo_paths"
 
 func main() {
 	fmt.Println()
@@ -283,13 +283,13 @@ func printReadinessHints() {
 		fmt.Println("    See docs/M5.1-demo-checklist.md Console/dev section.")
 	case !dev && oauth && smtp:
 		fmt.Println("    Real-email mode — invites leave the building via SMTP.")
-		fmt.Println("    Madison signs in as madison.crane@offsite.com via Google.")
+		fmt.Println("    Madison signs in with the seed email shown above via Google.")
 		fmt.Println("    See docs/M5.1-demo-checklist.md Real-email section.")
 	case !dev && !oauth:
 		fmt.Println("    INCOMPLETE — DEV_AUTH_ENABLED=false but Google OAuth not configured.")
 		fmt.Println("    Either set DEV_AUTH_ENABLED=true (Console/dev) or fill in Google OAuth + ngrok.")
 	case !dev && oauth && !smtp:
-		fmt.Println("    Real-OAuth + Console-mailer hybrid: invites still write to stdout but Madison signs in via Google.")
+		fmt.Println("    Real-OAuth + Console-mailer hybrid: invites still write to stdout; Madison signs in with the seed email shown above.")
 		fmt.Println("    Useful for first-pass OAuth verification before standing up SMTP.")
 	default:
 		fmt.Println("    Mixed-mode configuration — review the sections above.")
