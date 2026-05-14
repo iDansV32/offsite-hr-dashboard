@@ -243,8 +243,10 @@ func (s *InviteService) CreateInvitation(
 		}
 		mailerMsg = Message{
 			InvitationID:    inv.ID,
+			ContractorID:    in.ContractorID,
 			ContractorName:  contractor,
 			ContractorEmail: contractorE,
+			LeadID:          leadID,
 			LeadName:        leadName,
 			TemplateName:    tmpl.Name,
 			IntroCopy:       tmpl.IntroCopy,

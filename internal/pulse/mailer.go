@@ -44,10 +44,19 @@ type Mailer interface {
 // Message is the data passed to a Mailer. RawToken and ResponseURL
 // are both carried so the Mailer can render whichever it prefers;
 // the ConsoleMailer renders the URL.
+//
+// M5.1 slice C — ContractorID + LeadID added as strictly additive
+// fields so the EmailMailerAdapter can populate
+// email_deliveries.to_person_id + sent_by without changing the
+// Mailer interface. Existing callers of pulse.Mailer.Send populate
+// them from CreateInvitation's leadID + in.ContractorID; the
+// pulse.ConsoleMailer ignores them (its rendering doesn't use ids).
 type Message struct {
 	InvitationID    uuid.UUID
+	ContractorID    uuid.UUID // M5.1 slice C — for email_deliveries.to_person_id
 	ContractorName  string
 	ContractorEmail string
+	LeadID          uuid.UUID // M5.1 slice C — for email_deliveries.sent_by
 	LeadName        string
 	TemplateName    string
 	IntroCopy       string

@@ -10,6 +10,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"offsite.com/hr-dashboard/internal/api"
+	"offsite.com/hr-dashboard/internal/email"
 	"offsite.com/hr-dashboard/internal/llm"
 	"offsite.com/hr-dashboard/internal/meetings"
 	"offsite.com/hr-dashboard/internal/pulse"
@@ -30,6 +32,13 @@ func main() {
 		slog.Error("server exited", "err", err)
 		os.Exit(1)
 	}
+}
+
+// isProductionEnv mirrors the api.Server / email.ProductionEnvs
+// taxonomy without forcing an import cycle. Kept inline so this
+// command's boot path doesn't need to grow a wrapper package.
+func isProductionEnv(env string) bool {
+	return env == "production" || env == "prod"
 }
 
 // configureLogging swaps slog.Default for a JSON handler in
@@ -78,28 +87,63 @@ func run() error {
 		}
 		defer responderPool.Close()
 
-		// ConsoleMailer is the M3.2a dev / preview channel. M3.2b
-		// (real SMTP / provider) will switch this for the gated
-		// implementation behind the email posture file.
-		mailer := pulse.NewConsoleMailer()
+		// M5.1 slice C — choose the mailer transport. Posture:
+		//   * Production-tagged HR_ENV + SMTP env present:
+		//     SMTPMailer wrapped in pulse.EmailMailerAdapter.
+		//   * Non-production + SMTP env present: SMTPMailer
+		//     wrapped in pulse.EmailMailerAdapter (lets staging
+		//     deploys rehearse real send).
+		//   * Otherwise: pulse.ConsoleMailer (the existing
+		//     M3.2a dev surface — A3 binding keeps this stable).
+		//
+		// email.StartupCheck refuses to allow a ConsoleMailer-
+		// backed adapter in HR_ENV=production; the previous
+		// fallback would happily run pulse.ConsoleMailer in
+		// production, so the new gate is a net upgrade.
+		var (
+			pulseMailer    pulse.Mailer
+			mailerLabel    string
+		)
+		if email.SMTPEnvConfigured() {
+			smtpCfg, smtpErr := email.SMTPConfigFromEnv()
+			if smtpErr != nil {
+				return fmt.Errorf("email: SMTP env: %w", smtpErr)
+			}
+			smtpMailer, smtpErr := email.NewSMTPMailer(pool, smtpCfg)
+			if smtpErr != nil {
+				return fmt.Errorf("email: NewSMTPMailer: %w", smtpErr)
+			}
+			pulseMailer = pulse.NewEmailMailerAdapter(smtpMailer)
+			mailerLabel = "SMTPMailer(via adapter)"
+		} else {
+			pulseMailer = pulse.NewConsoleMailer()
+			mailerLabel = "pulse.ConsoleMailer"
+		}
+
+		// Production gate. The email.StartupCheck path takes an
+		// email.Mailer, so we feed it a probe: if the chosen
+		// adapter is backed by SMTP it always passes; if it is
+		// the legacy pulse.ConsoleMailer in production, refuse.
+		//
+		// The check is deliberately wired against the env, not
+		// against api.Server.env, so a misconfigured deploy
+		// fails before the API server even constructs its router.
+		if isProductionEnv(cfg.Env) && mailerLabel == "pulse.ConsoleMailer" {
+			return fmt.Errorf("email: refusing to start with pulse.ConsoleMailer while HR_ENV=%q (M5.1 slice C: production requires SMTP env)", cfg.Env)
+		}
 
 		// AllowPreviewURL is a placeholder; the Server toggles it
 		// per-request from pulsePreviewURLAllowed() before each
 		// CreateInvitation call.
-		//
-		// Public base URL: same fallback the Server applies for
-		// local dev (when HR_DASHBOARD_PUBLIC_URL is empty we
-		// build URLs against the listen address). Prod runs are
-		// blocked at NewServer if PublicBaseURL is unset.
 		baseURL := cfg.PublicBaseURL
 		if baseURL == "" {
 			baseURL = "http://" + cfg.Addr
 		}
-		inviteSvc := pulse.NewInviteService(pool, mailer, baseURL, false)
+		inviteSvc := pulse.NewInviteService(pool, pulseMailer, baseURL, false)
 		readSvc := pulse.NewReadService(pool, cfg.EncryptionKey)
 		respondSvc := pulse.NewRespondService(responderPool, cfg.EncryptionKey)
-		server = server.WithPulse(inviteSvc, readSvc, respondSvc, mailer)
-		slog.Info("pulse: wired", "mailer", "ConsoleMailer", "public_base_url", cfg.PublicBaseURL)
+		server = server.WithPulse(inviteSvc, readSvc, respondSvc, pulseMailer)
+		slog.Info("pulse: wired", "mailer", mailerLabel, "public_base_url", cfg.PublicBaseURL)
 	} else {
 		slog.Info("pulse: NOT wired (PULSE_RESPONDER_DATABASE_URL is empty)")
 	}
