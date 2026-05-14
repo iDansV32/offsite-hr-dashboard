@@ -78,6 +78,25 @@ This matrix is the canonical test input for RLS policies, the `read_record` serv
 | P  | policy_owner  | yes | n/a | redaction and SAR fulfillment authority; in interim same person as E |
 | SVC | service      | yes | n/a | Fireflies sync principal (M3.1a). Single seeded UUID; no human session. Writes meeting_records under `fireflies_ingest`; cannot read or write anything else. |
 
+### M5.1 actor additions
+
+The M5.1 account-invite + bulk pulse surface reuses the existing
+`lead` / `contractor` / `admin` / `policy_owner` roles. It adds
+one new authorization shape — `invite_manager`, a row in the
+new `person_capabilities` table — granted to a `lead` to let
+them invite users into any team / any role (within
+`@offsite.com`) without promoting them to `admin`. The Madison
+shape from the design doc §4 is the canonical case.
+
+| ID  | Role    | M5.1 usage                                                                                                            |
+| --- | ------- | --------------------------------------------------------------------------------------------------------------------- |
+| L1  | lead    | Sends account invites to contractors under L1's team only. Sends bulk pulses to L1's roster (one/selected/all scope). |
+| L1cap | lead  | L1 with `invite_manager` capability granted by an admin. Same surface as the admin invite path: invites any role + any team boundary. NEVER `admin` itself. |
+| L2  | lead    | Sibling lead; demonstrates the cross-team deny (cannot invite contractors under L1; cannot bulk-pulse L1's team).     |
+| E   | admin   | Sends invites for any role + any team. Reads the email-deliveries log under `email_deliveries_view`. NOT given a bulk-pulse affordance (§7.6 binding — bulk send is lead-only).  |
+| P   | policy_owner | Reads the email-deliveries log under `email_deliveries_view`. No invite, no bulk pulse — read-only audit surface.  |
+| A   | contractor | NEVER sends an invite. NEVER sends a bulk pulse. Reads OWN claimed invite under the SAR-style branch of `account_invites_select`. |
+
 ### M4.3 actor additions
 
 The clients/events/ledger surface adds no new role values — it
@@ -143,6 +162,33 @@ mechanics (consent, SAR) don't apply.
 | EA-APSM-A     | event_assignment | child of EV-APSM2025 | contractor_id=A, assigned_by=L1, ended_at=NULL. Visibility of the event to A is gated by this row + the offer.status check inside `m4_event_visible_to_contractor`. |
 | EL-APSM-hc30  | event_ledger  | child of EV-APSM2025 | field='estimated_headcount', old_value='26', new_value='30', reason='Final attendee count increased after client update', author_id=L1. The F binding fixture — drives current_projected=$1,800 and signed_delta=+$240 via `computeInvoiceHelper`. |
 | OF-DraftOnly  | offer (draft) | L1 | An event with no sent/accepted offer demonstrates the A3 deny: contractors see no event at all (the helper requires status IN sent/accepted). |
+
+### M5.1 record fixtures
+
+The M5.1 surface adds two new record kinds — `account_invite`
+and `email_delivery` — and a side-row `record_type` value
+`admin_invite` for the §12.7 "admin invites admin" tripwire
+audit row. No new pulse storage: bulk pulse fans out over the
+existing `pulse_invitations` table; the response's `batchId`
+is the audit-layer `request_id` (no `pulse_send_batches`
+table — design §7.3).
+
+| ID                  | Kind            | Notes                                                                                                                                                            |
+| ------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| AI-pending-NewLead  | account_invite  | Admin invited a new `lead` (e.g. `incoming.lead@offsite.com`). `invitee_role='lead'`, `relationship_id=NULL`, `status='pending'`, `expires_at = NOW() + 14d`.    |
+| AI-pending-NewC-L1  | account_invite  | L1 invited a new contractor under L1's team. `invitee_role='contractor'`, `relationship_id` points to the freshly-created `relationships` row, `status='pending'`. |
+| AI-pending-NewC-Cap | account_invite  | L1cap (invite_manager) invited a new contractor under L2's team — demonstrates the capability branch.                                                            |
+| AI-revoked          | account_invite  | Inviter revoked before claim. `status='revoked'`, `revoked_at/by/reason` populated. Landing page collapses to neutral.                                           |
+| AI-claimed          | account_invite  | Invitee completed Google SSO. `status='claimed'`, `claimed_at` + `claimed_identity` populated. The corresponding `people` row has `auth_active=true`.            |
+| AI-expired          | account_invite  | `expires_at < NOW()` AND `status='pending'`; the landing handler renders the neutral page. (No background job moves status='expired' in v1 — it's a derived state.) |
+| AI-superseded       | account_invite  | The PRIOR row of an email-retry. `status='revoked'`, `revoked_reason='superseded_by_resend'`. Paired with a fresh `pending` row carrying a new token.            |
+| ED-sent-AI-NewC-L1  | email_delivery  | The successful send of AI-pending-NewC-L1. `kind='account_invite'`, `status='sent'`, `token_digest=sha256(raw)`, `redacted_url='/invite/[redacted]'`. Sender=L1. |
+| ED-failed-AI-NewLead| email_delivery  | The send that failed for AI-pending-NewLead (e.g. SMTP relay refused). `status='failed'`, `provider_response` carries a short error. Triggers the UI retry CTA.   |
+| ED-pulse-team       | email_delivery  | A bulk-pulse fan-out row. `kind='pulse_invite'`, `record_type='pulse_invitations'`, `record_id` points at the freshly-minted pulse_invitations.id, sender=L1.     |
+| PI-bulk-A           | pulse_invitation | One of N rows from a single bulk send. Inherits the M3.2a row shape; `sent_at`, `expires_at`, `status='sent'` until consumed. The batch's audit `request_id` is shared across the N rows via `app.request_id` binding (no DB column joins on it). |
+| PI-bulk-B           | pulse_invitation | Another recipient from the same batch.                                                                                                                            |
+| PI-bulk-D-stranger  | (n/a)           | A nonmember probe (e.g. L2's contractor) appearing in L1's `scope=selected` request — the membership check refuses the whole call with 400 invalid_input (per §7.2). No row ever lands. |
+| PC-L1cap-invite     | person_capability | The invite_manager grant on L1cap. `capability='invite_manager'`, `granted_by=E (admin)`, `granted_reason` mandatory + free-text (length 1..500). No revoke. |
 
 ### M4.1 record fixtures
 
@@ -220,7 +266,26 @@ disclosure to the lead (A4 binding).
 
 **M4.1 (live):** `team_view` (lead OR active contractor reads the team page — roster, kudos thread, pulse aggregate — under one auth + delivery audit pair per fetch; `record_type='team'`, `record_id=teamId`. The same purpose gates the standalone kudos thread fetch and the pulse aggregate endpoint, so a team-page session that pages through kudos AND switches pulse filters emits one pair per network round-trip rather than per surface — A3 binding). `team_kudos_write` (kudos create OR tombstone: one `audit.write_attempts` row per call, `record_type='team_kudos_post'`, outcome=`created` on POST or `redacted` on DELETE. The team-page surface introduces no new pulse audit purpose; pulse aggregate reads ride on `team_view` and free-text bodies remain behind M3.2a's `pulse_view_content` — the team page never decrypts a free-text response).
 
+**M5.1 (live):** `account_invite_create` (admin / `invite_manager` lead / lead-on-own-team creates an account_invites row + pre-creates `people` (auth_active=false) + optional `relationships`; one `audit.write_attempts` row per call, `record_type='account_invite'`, outcome=`created`). `account_invite_claim` (the to-be-claimed person flips `auth_active=true` on their own row + moves `account_invites.status='claimed'` + INSERTs a `person_identities` row, inside one tx; bound by the auth handler's A1 third branch — never broadens the normal `LinkByEmail` to inactive rows). `account_invite_revoke` (inviter / admin / invite_manager moves a pending invite to `status='revoked'`; one `audit.write_attempts` row, outcome=`created`, detail carries the revoke reason). `email_deliveries_view` (admin / policy_owner reads the email send log under a single audit pair; per-row reads inside that fetch are NOT separately audited — see edge case below).
+
 **Later:** `packet_view`, `packet_compile`, `draft_promote`.
+
+## Capability Registry
+
+M5.1 introduces `person_capabilities` — a tightly-scoped table of
+additive permissions beyond `person_role`. The registry is small
+and audited; v1 ships exactly one capability. Adding a new
+capability requires a written amendment AND a one-line update to
+the `pc_known_capability` CHECK in the migration.
+
+| Capability     | Description                                                                                                                                                                                          | Granters | Self-grant?                                                                                                                                                                                              |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| invite_manager | Lets a `lead` invite users into ANY team / ANY role (within `@offsite.com`) without being an `admin`. Resolves the Madison shape from design doc §4 — broker-role permissions without admin privileges. | admin    | No. The `pc_grantor_distinct` CHECK on `person_capabilities` refuses any row where `granted_by = person_id` AND `capability='invite_manager'`. Defense-in-depth atop the handler-side admin role check. |
+
+The registry is closed: any other capability name is rejected by
+the `pc_known_capability` CHECK constraint at the DB layer. A
+capability-management UI is **out of scope** for M5.1; admins
+grant via direct migration-role INSERT in v1.
 
 ## External Response Codes (canonical)
 
@@ -658,6 +723,123 @@ write endpoint — only the lead can rename their own team.
 | P | note_redact | redact non-existent source id | uniform_not_found | deny_no_grant | M2 | `TestSourceRedact_NonexistentSourceIs404` |
 | P | note_redact | redact S-link-A — parent note unaffected | (parent timeline_entry.redacted_at remains NULL) | n/a | M2 | `TestRedactSource_IndependentOfParentNote` |
 
+### Account Invites + Email Deliveries (M5.1) — Read Visibility
+
+Account-invite reads come in three audit shapes:
+
+1. **Authenticated invite list / detail** — `account_invite_create`
+   purpose (we reuse the create purpose for read-side audit binding
+   in v1; a dedicated `account_invite_view` purpose is reserved for
+   a future slice if we need separate read attribution).
+2. **Public `/invite/{token}` landing** — unauthenticated; the
+   handler uses `invites_lookup_by_token_digest` (SECURITY DEFINER)
+   to read the row's lifecycle state ONLY, without exposing the
+   email, the inviter, or any other PII. Every non-Pending state
+   collapses to a byte-identical neutral page.
+3. **Email-deliveries log** — `email_deliveries_view` purpose
+   (admin / policy_owner) OR sender self-view (sent_by matches
+   actor).
+
+| Viewer | Purpose | Record | External | Audit | Scope | Test Coverage |
+|---|---|---|---|---|---|---|
+| E | account_invite_create | GET /api/invites (full list) | read (every visible invite) | (no per-row audit; list shape mirrors M3.2a invitation list — see edge case) | M5.1 | `TestInviteAPI_LeadInvitesContractor_201` (covers list shape after a create); structural for the broader-than-own-team admin case |
+| L1cap | account_invite_create | GET /api/invites | read | (no per-row audit) | M5.1 | structural — `m5_actor_has_active_capability` short-circuits the RLS USING |
+| L1 | account_invite_create | GET /api/invites (own pending) | read (only invites where inviter_id=L1.id) | (no per-row audit) | M5.1 | structural — RLS USING `inviter_id::text = actor_id` branch |
+| A | account_invite_create | GET /api/invites | empty list — RLS filters out every row (contractor is not admin / not invite_manager / not inviter) | (no audit) | M5.1 | structural |
+| Invitee | (n/a) | GET /api/invites/{ownInviteID} after claim | read (own row only; AI-claimed-style) | (no audit) | M5.1 | structural — RLS USING `invitee_person_id::text = actor_id AND status='claimed'` branch |
+| (unauth) | (n/a) | GET /invite/{token} for AI-pending-NewC-L1 | 302 → /auth/login?return_to=/dashboard/profile | (no audit; structured log line w/ `/invite/[redacted]`) | M5.1 | `TestInviteAPI_PublicLanding_PendingRedirects` |
+| (unauth) | (n/a) | GET /invite/{token} for AI-revoked / AI-claimed / AI-expired / malformed | 200 HTML neutral "no longer available" page — byte-identical across all four cases | (no audit) | M5.1 | `TestInviteAPI_PublicLanding_MalformedToken_NeutralBody` + service-level `TestInvites_Landing_Revoked_Neutral` + `TestInvites_Landing_Malformed_Neutral` |
+| (unauth) | (n/a) | GET /invite/{token} sets `seen_at` on first view of a Pending invite | seen_at populated once; subsequent views idempotent (the SECURITY DEFINER helper's UPDATE is gated on `seen_at IS NULL AND status='pending'`) | (no audit) | M5.1 | `TestInvites_Landing_PendingMarksSeen` |
+| E | email_deliveries_view | GET /api/email-deliveries?inviteId=AI-pending-NewC-L1 | read (every delivery on that invite) | (no per-row audit; one audit pair per fetch is the design §8.2 contract — see edge case) | M5.1 | (slice F reserved; the API surface is the inviter-self-view today, listed below) |
+| P | email_deliveries_view | GET /api/email-deliveries?inviteId=… | read (same as admin, scoped to the purpose) | (no per-row audit) | M5.1 | (slice F reserved; SAR-side packet is **Later**) |
+| L1 | (sender self-view) | reads ED-sent-AI-NewC-L1 / ED-failed-AI-NewLead via the invite-detail surface's `delivery` block | read | (no per-row audit; the delivery row is co-returned with the invite list) | M5.1 | `TestInvites_*` family of service tests asserts `LatestDelivery` populates on the lead's own invites |
+| A | email_deliveries_view | GET /api/email-deliveries | uniform_not_found (no admin / policy_owner role; no sent_by match) | (no audit) | M5.1 | structural — RLS USING branches both fail |
+
+### Bulk Pulse Send (M5.1) — Read Visibility
+
+The bulk pulse path adds one read surface — `GET /api/pulse/templates`
+— for the modal dropdown. The bulk-send response carries
+`batchId` (= the audit `request_id`) but no DB row joins on it
+yet (design §7.3). The authenticated `/pulse/{token}` landing
+adds two render variants over the existing M3.2a public form.
+
+| Viewer | Purpose | Record | External | Audit | Scope | Test Coverage |
+|---|---|---|---|---|---|---|
+| L1 | (n/a) | GET /api/pulse/templates | 200 with active templates (Weekly + Event reflection seeded by migration 020) | (no audit; metadata-only read of the seeded template registry) | M5.1 | `TestBulkPulse_PulseTemplatesList` |
+| (unauth) | pulse_submit | GET /pulse/{validToken} — anonymous landing | renders the M3.2a public responder form (unchanged) | (no audit) | M5.1 | `TestPulseLanding_UnauthenticatedRendersForm` |
+| Invitee | pulse_submit | GET /pulse/{validToken} signed in as the invited contractor | renders the form PLUS a "Posting as <name>" banner; submit URL unchanged | (no audit) | M5.1 | `TestPulseLanding_AuthenticatedAsInviteeShowsBanner` |
+| Non-invitee | (n/a) | GET /pulse/{validToken} signed in as a different person | 200 HTML neutral "this link is for a different account" page — INVITEE NAME NOT LEAKED; offers Sign-out + Continue-as-<actor> links | (no audit) | M5.1 | `TestPulseLanding_AuthenticatedAsDifferentActorShowsNeutral` |
+| Non-invitee | (n/a) | POST /pulse/{anyToken} signed in as a different person | token still authoritative; the responder pool does NOT consult the session cookie. POST collapses to the same uniform invalid-link page when the token doesn't resolve. | n/a | M5.1 | `TestPulseLanding_WrongActorPOSTRejectsOnInvalidToken` |
+
+### Account Invites + Email Deliveries (M5.1) — Write Authorization
+
+Three write surfaces: `POST /api/invites` (create), `POST
+/api/invites/{id}/revoke`, and `POST /api/invites/{id}/email-retry`.
+The retry path is **mandatory in v1** per design §0 A2; it
+replaces the prior invite (revoke + new row in one tx) so a fresh
+token can be mailed without ever persisting raw tokens.
+
+| Viewer | Purpose | Operation | External | Audit | Scope | Test Coverage |
+|---|---|---|---|---|---|---|
+| E   | account_invite_create | POST /api/invites with `role=lead`, no leadId | 201 with AI-pending-NewLead; delivery=sent (or failed; the row persists either way per A2) | allow + outcome=`created` on `audit.write_attempts`, `record_type='account_invite'`, `record_id=invite.id` | M5.1 | `TestInvites_AdminInvitesLead_Succeeds` |
+| E   | account_invite_create | POST /api/invites with `role=contractor`, leadId=L1.id | 201 with a new contractor under L1's team | allow + created | M5.1 | structural — admin branch covered by `TestInvites_AdminInvitesLead_Succeeds` |
+| L1cap | account_invite_create | POST /api/invites with `role=lead` | 201 — invite_manager branch | allow + created | M5.1 | `TestInvites_InviteManagerLead_InvitesLead_Succeeds` |
+| L1  | account_invite_create | POST /api/invites with `role=contractor`, leadId=L1.id | 201 with AI-pending-NewC-L1 | allow + created | M5.1 | `TestInvites_LeadInvitesOwnContractor_Succeeds` + `TestInviteAPI_LeadInvitesContractor_201` |
+| L1  | account_invite_create | POST /api/invites with `role=contractor`, leadId=L2.id (cross-team) | uniform_not_found | RLS denial maps to `ErrUniformNotFound` (the `account_invites_insert` policy's lead branch requires `relationship.lead_id=actor`) | M5.1 | `TestInvites_LeadCannotInviteUnderOtherLead` + `TestInviteAPI_LeadInvitesInOtherTeam_404` |
+| L1  | account_invite_create | POST /api/invites with `role=lead` (no capability) | uniform_not_found | RLS denial — `account_invites_insert` admin/cap branch fails AND the lead branch requires `role=contractor` | M5.1 | `TestInvites_LeadWithoutCapabilityCannotInviteLead` |
+| A   | account_invite_create | POST /api/invites (any role) | uniform_not_found | RLS — no contractor branch on `account_invites_insert` | M5.1 | structural — RLS WITH CHECK fails for any contractor inviter_id |
+| any | account_invite_create | POST /api/invites with `email=stranger@gmail.com` | 400 invalid_input — service-level shape check before the DB CHECK (`ai_email_at_offsite`) | (no audit; rejected at the service boundary) | M5.1 | `TestInvites_NonOffsiteEmailRejected` + `TestInviteAPI_NonOffsiteEmail_400` |
+| L1  | account_invite_create | POST /api/invites for an email that ALREADY has a pending invite | 409 `{"code":"invite_pending"}` | (no audit) | M5.1 | `TestInvites_DuplicatePending_Conflict` |
+| L1  | account_invite_create | POST /api/invites for an email of an ALREADY active person | 409 `{"code":"already_exists"}` | (no audit) | M5.1 | `TestInvites_ActivePersonConflict` |
+| L1  | account_invite_create | POST /api/invites when Mailer.Send fails AFTER the tx commits (A2) | 201 — invite row PERSISTS; response carries `delivery.status='failed'` + `provider_response` | allow + created (the invite-create audit row is independent of the mail outcome) | M5.1 | `TestInvites_MailerFailure_KeepsInvitePersistent` |
+| L1  | account_invite_create | POST /api/invites/{AI-pending-NewC-L1}/email-retry | 201 with a NEW invite id; prior moves to `status='revoked'` with `revoked_reason='superseded_by_resend'`. New token; new email send. | one `audit.write_attempts` row, purpose=`account_invite_create`, detail=`email_retry: replaces <prior_id>` | M5.1 | `TestInvites_EmailRetry_ReplacesPriorAndRevokes` + `TestInviteAPI_RevokeAndRetry` |
+| L1  | account_invite_revoke | POST /api/invites/{id}/revoke (own pending invite) | 204 No Content | allow + outcome=`created` on `audit.write_attempts`, purpose=`account_invite_revoke`, detail=reason | M5.1 | `TestInvites_Revoke_MovesToRevoked` + `TestInviteAPI_RevokeAndRetry` |
+| L2  | account_invite_revoke | POST /api/invites/{L1's invite}/revoke | uniform_not_found — RLS USING refuses (the actor is not admin/cap, not inviter, not invitee) | (no audit) | M5.1 | structural — `account_invites_update` policy USING branches |
+| A   | account_invite_revoke | POST /api/invites/{any id}/revoke | uniform_not_found | (no audit) | M5.1 | structural |
+
+### OAuth Callback Pending-Invite Claim (M5.1 A1) — Write Authorization
+
+The claim branch is the third resolution branch in `auth.resolveIdentity`,
+attempted ONLY when `LookupBySubject` AND `LinkByEmail` both miss.
+Triggered by `api.Server.WithInvites` wiring; tests that don't
+wire the hook fall through to the original neutral
+`ErrIdentityNotLinked` deny.
+
+| Viewer | Purpose | Operation | External | Audit | Scope | Test Coverage |
+|---|---|---|---|---|---|---|
+| (Google SSO callback) | account_invite_claim | claims.Email matches AI-pending-NewC-L1.invite_email; status='pending' AND not expired | session created; `auth_active` flipped true; `account_invites.status='claimed'`; one new `person_identities` row | allow + outcome=`created` on `audit.write_attempts`, purpose=`account_invite_claim`, `record_id=invite.id`, `subject_person_id=invitee.id` | M5.1 | `TestInvites_ClaimPending_MatchSucceeds` |
+| (Google SSO callback) | account_invite_claim | claims.Email does NOT match any pending invite | ErrIdentityNotLinked (neutral deny — same shape as M1's unrecognized-email rejection) | (no audit; the lookup probe doesn't write) | M5.1 | `TestInvites_ClaimPending_NoMatch_Refused` |
+| (Google SSO callback) | account_invite_claim | claims.Email matches AI-revoked | ErrIdentityNotLinked — the lookup probe filters to `status='pending'` only | (no audit) | M5.1 | `TestInvites_ClaimPending_Revoked_Refused` |
+| (Google SSO callback) | (normal LinkByEmail) | claims.Email matches an existing `auth_active=true` people row without a Google identity | session created via the existing branch (UNCHANGED from M1) — does NOT touch the invite branch | (no audit) | M5.1 | `TestResolveIdentity_LinkByEmail_FiresWhenSubjectMisses` |
+| (Google SSO callback) | (no branch matches) | claims.Email matches an `auth_active=false` row that has NO pending invite | ErrIdentityNotLinked — the original LinkByEmail branch refuses (`auth_active=true` required); the claim branch refuses (no pending row) | (no audit) | M5.1 | structural — `TestInvites_ClaimPending_NoMatch_Refused` covers the no-invite case |
+
+### Team Bulk Pulse Send (M5.1) — Write Authorization
+
+Lead-only bulk pulse fan-out. Recipients are resolved by scope
+(`one` / `selected` / `all`); each per-recipient call runs as
+its own pulse-tx (preserving M3.2a's abort-on-mailer-failure-
+inside-tx contract per §7.4); per-recipient failures aggregate
+into the response's `failed[]` array without aborting the rest
+of the loop. The handler binds the outer batchId as
+`app.request_id` on every per-recipient tx so the audit chain
+can join the N invitations later (no DB row joins on it yet —
+batch identity is observational, design §7.3).
+
+| Viewer | Purpose | Operation | External | Audit | Scope | Test Coverage |
+|---|---|---|---|---|---|---|
+| L1  | pulse_send | POST /api/teams/{L1.id}/pulses with `scope=one, recipientIds=[A]` | 200 with `sent[1]`, `failed[]=[]`, `batchId` | one `pulse_invitations` row inserted by the inner `CreateInvitation`; no `audit.write_attempts` (pulse_invitations is the audit unit, mirroring M3.2a) | M5.1 | `TestBulkPulse_LeadSendsOneRecipient` |
+| L1  | pulse_send | POST with `scope=selected, recipientIds=[A,B,A]` (duplicates) | 200 with `sent[2]` (deduped); `failed[]=[]` | two pulse_invitations rows | M5.1 | `TestBulkPulse_LeadSendsSelectedRecipients` |
+| L1  | pulse_send | POST with `scope=all` | 200 with `sent[N]` where N is the count of active contractors under L1 | N pulse_invitations rows | M5.1 | `TestBulkPulse_LeadSendsToAllScope` |
+| L1  | pulse_send | POST with `scope=selected, recipientIds=[]` | 400 invalid_input — scope=selected requires at least one id | (none) | M5.1 | `TestBulkPulse_SelectedEmpty_400` |
+| L1  | pulse_send | POST with `scope=selected, recipientIds=[A, C-stranger]` | 400 invalid_input — the lead already knows the team boundary so we DO leak "this id is not in your team" (design §7.2) | (none) | M5.1 | `TestBulkPulse_SelectedNonMember_400` |
+| L1  | pulse_send | POST with `scope=one, recipientIds=[C-stranger]` | uniform_not_found — scope=one with a non-member is the cross-team probe class | (none) | M5.1 | `TestBulkPulse_OneNonMember_404` |
+| L1  | pulse_send | POST with `scope=one, recipientIds=[A, B]` (too many ids for scope=one) | 400 invalid_input | (none) | M5.1 | `TestBulkPulse_OneMultipleIds_400` |
+| L2  | pulse_send | POST /api/teams/{L1.id}/pulses (cross-team) | uniform_not_found — handler refuses BEFORE recipient resolution (`actor.PersonID != teamID`) | (none) | M5.1 | `TestBulkPulse_NonLeadActor_404` |
+| A   | pulse_send | POST /api/teams/{anyTeam}/pulses | uniform_not_found — contractor cannot be the lead of any team | (none) | M5.1 | `TestBulkPulse_ContractorActor_404` |
+| E   | pulse_send | POST /api/teams/{anyTeam}/pulses | uniform_not_found — §7.6 binding: bulk send is lead-only; admins do NOT get a team-page affordance | (none) | M5.1 | structural — admin's actor.PersonID is never any team's lead identity |
+| L1  | pulse_send | POST with `scope=one` + an event_based template + MISSING event fields | 200 with `sent[]=[]`, `failed[]=[{reason:invalid_input}]` — per-recipient validation surfaces through the failed array, NOT a top-level 400 (the bulk shape aggregates per-recipient outcomes per §7.4) | (no audit; the inner CreateInvitation rejects before any DB write) | M5.1 | `TestBulkPulse_EventTemplateWithoutEventFields_HasFailedEntry` |
+| L1  | pulse_send | POST with `scope=selected` containing a contractor whose relationship.ended_at IS NOT NULL | 400 invalid_input — the membership probe respects ended_at; ended relationships are treated as non-members | (none) | M5.1 | `TestBulkPulse_PerRecipientFailureDoesNotAbortOthers` |
+
 ## Edge Cases Called Out
 
 - **Historical grants persist (L1 ↔ N-historical-D):** visibility_grants record the assignment at the time the record was created; reassignment doesn't retroactively revoke prior leads' read access to their own coaching history. Test: L1 still reads D's notes after D departs.
@@ -732,6 +914,17 @@ write endpoint — only the lead can rename their own team.
 - **(M4.1 §4.2) Self-scoped `/api/team` NEVER 404s — even for contractor without a lead.** Returns 200 with `noActiveTeam=true`, single-panel UI, members = [self only]. The audit `record_id` falls back to `actor.id` as a sentinel (the column is NOT NULL; there's no real teamId to record). Explicit-team `/api/teams/{teamId}` for the same actor DOES return uniform 404 — the contractor has no team, so any teamId they probe is a cross-team probe. Test: `TestTeam_ContractorNoActiveLead` + `TestTeam_PastContractorDenied`.
 - **(M4.1) Lead-with-no-contractors team renders the lead alone in the roster.** Not the same as the contractor's `noActiveTeam` shape — the lead surface always shows their own card; "needs at least one teammate to compute" appears only on the pulse panel (`needsTeammate=true`). Test: `TestPulse_NeedsTeammate` (covers the pulse-side shape; the roster-side is structurally the lead-alone case in `TestTeam_LeadReadsOwnTeam_HappyPath` after every contractor relationship is ended).
 - **(M4.1) Team rename is a M4.2 write, not a M4.1 write.** The lead-editable `team_name` column lives on `person_profiles` (added by migration 031). The only writer is the lead's own `PATCH /api/me/profile` — there is NO M4.1 route that mutates `team_name`. The team-page UI surfaces an "Edit team name" link that routes to `/dashboard/profile`; the lead edits their own profile, and the team-page header re-fetches `/api/team` to pick up the new name. This keeps the M4.1 service write-free except for kudos, and the audit shape stays clean (the team rename is a `bio_write`, not a new purpose).
+- **(M5.1 A1) Pending-invite claim is a SEPARATE branch from `LinkByEmail`.** The auth handler's `resolveIdentity` first tries `LookupBySubject`, then `LinkByEmail` (unchanged — still requires `auth_active=true`), then the new third branch `PendingInviteClaim`. Only the third branch can link a Google identity to an `auth_active=false` invitee row, and the activation flip lives inside the same claim tx (purpose `account_invite_claim`) before session creation. A hook-not-wired deploy falls through to the original neutral deny — the dev-auth path keeps working. Test: `TestResolveIdentity_PendingInviteClaim_FiresAsBranchThree` + `TestResolveIdentity_LinkByEmail_FiresWhenSubjectMisses` (no broadening regression).
+- **(M5.1 A2) Account invite creation commits BEFORE the email send.** The service runs the `people` + `relationships` + `account_invites` INSERTs in ONE tx; `Mailer.Send` fires AFTER `tx.Commit`. A send failure surfaces as `delivery.status='failed'` on the 201 response and leaves the invite persistent. The inviter retries via `POST /api/invites/{id}/email-retry`, which mints a fresh token, INSERTs a replacement invite, and revokes the prior in ONE tx with `revoked_reason='superseded_by_resend'`. Raw tokens are never persisted (only the sha256 hash) — retry-as-replace is the only correct shape. Test: `TestInvites_MailerFailure_KeepsInvitePersistent` + `TestInvites_EmailRetry_ReplacesPriorAndRevokes`.
+- **(M5.1 A3) `pulse.Mailer` / `pulse.Message` / `pulse.ConsoleMailer` are NOT aliased to `email.*`.** A `pulse.EmailMailerAdapter` wraps an `email.Mailer` and converts at `Send` time. Test: `TestNoMailerAliasInPulse_StaticTripwire` greps `internal/pulse/*.go` for the forbidden `type Mailer = email.Mailer` form (and three variants — `type Mailer  = email.Mailer`, `type Message = email.Message`, `type ConsoleMailer = email.ConsoleMailer`) and fails the build if any appear.
+- **(M5.1) `/invite/{token}` is redacted in structured logs.** `internal/auth/logging.go::RedactSensitivePath` was extended with `/invite` alongside the M3.2a `/pulse` entry. The request log middleware applies it before emitting `path=`; the raw token never reaches `slog`. Test: `TestRedactSensitivePath_InviteToken` + `TestInviteAPI_RawTokenRedacted_InRequestLog` (the API-level test seeds an invite, hits the public landing, and inspects the captured slog buffer for the raw token).
+- **(M5.1) The neutral invite landing is BYTE-IDENTICAL across non-Pending states.** Every state outside `LandingPending` (revoked / claimed / expired / unknown / malformed) returns the SAME `inviteLandingNeutralHTML()` body with HTTP 200 (deliberately not 4xx — even the status code is uniform). The invitee's email / inviter's name are never on this page. Test: `TestInviteAPI_PublicLanding_MalformedToken_NeutralBody` + `TestInvites_Landing_Revoked_Neutral` + `TestInvites_Landing_Malformed_Neutral`.
+- **(M5.1) `/api/email-deliveries` per-row reads are NOT separately audited; one audit pair per fetch.** The `email_deliveries_view` purpose lands one audit pair per top-level fetch (whether scoped by inviteId or not). Per-row reads inside that fetch are not separately audited — the deliveries log is observational metadata, not HR-content. The sender self-view branch (`sent_by = actor_id`) likewise carries no per-row audit; the row is co-returned alongside the invite list. Test: structural — the `account_invites` list endpoint's `LatestDelivery` field demonstrates the co-return shape.
+- **(M5.1) `pulse_send_batches` is NOT a table.** The bulk-send response's `batchId` is the audit `request_id` (design §7.3) — a uuid bound on each per-recipient tx as `app.request_id`. The N per-recipient `pulse_invitations` rows share this id at the audit layer but no DB column joins on it today; a future M5.2 slice MAY promote the binding to a `pulse_send_batches` row without changing the API shape. Test: tripwires assert no `pulse_send_batches` / `survey_runs` literal in served HTML (`TestBulkPulse_StaticHTMLHooks` forbidden-tokens arm).
+- **(M5.1) Per-recipient bulk-pulse failures do NOT abort the batch.** The fan-out loop runs each `CreateInvitation` in its own tx (preserving M3.2a's abort-on-mailer-failure-inside-tx contract). A failure for recipient #3 lands in `failed[]`; recipients #1, #2, #4 still produce `pulse_invitations` rows + sent emails. The HTTP response aggregates both arrays. Compare with the SINGLE-invite POST `/api/pulse/invitations`, which still rolls back its tx on mailer failure (M3.2a contract unchanged). Test: `TestBulkPulse_EventTemplateWithoutEventFields_HasFailedEntry` (per-recipient invalid_input lands in failed[]) + `TestBulkPulse_PerRecipientFailureDoesNotAbortOthers` (membership-deny case).
+- **(M5.1) Wrong-account `/pulse/{token}` POST is gated by the token, NOT the session.** A user signed in as a different person hitting `POST /pulse/{token}` cannot submit on behalf of the invitee — the `RespondService` runs on the dedicated `pulse_responder` Postgres pool, which NEVER reads the session cookie. The wrong-account GET renders a neutral "this link is for a different account" page WITHOUT the invitee's name; the POST is structurally rejected by the same token validation as anonymous POSTs. Test: `TestPulseLanding_AuthenticatedAsDifferentActorShowsNeutral` + `TestPulseLanding_WrongActorPOSTRejectsOnInvalidToken`.
+- **(M5.1) Production refuses `email.ConsoleMailer`.** `email.StartupCheck` is called by `cmd/hr_dashboard_server` for BOTH the pulse mailer and the invite mailer. When `HR_ENV=production` AND the chosen mailer is `ConsoleMailer` (or any mailer reporting `AllowsPreviewURL()=true`), the boot path returns a refusal error before the API server constructs its router. Tests: `TestStartupCheck_RefusesConsoleInProduction` + `TestStartupCheck_AcceptsConsoleInNonProd` + `TestStartupCheck_AcceptsSMTPInProduction`.
+- **(M5.1) `email.SMTPMailer` REQUIRES STARTTLS.** `SMTPConfig.validate` refuses to construct an SMTPMailer when `SMTP_REQUIRE_TLS=false`. The underlying transport additionally refuses to send when `tls.Config` is nil; double-layer defense. The dialer rejects any peer that doesn't advertise STARTTLS during EHLO. Test: `TestSMTPConfig_RefusesPlaintext`.
 
 ## Test Contract
 

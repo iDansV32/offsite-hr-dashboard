@@ -1551,3 +1551,233 @@ future consent purpose); free-text pulse on the team page
 (stays behind `pulse_view_content`); ranking / leaderboard /
 sentiment / risk / performance / "score-as-composite" copy
 anywhere on the team surface (tripwire-pinned).
+
+## Acceptance check, 2026-05-14 (M5.1 slices A–F)
+
+The M5.1 milestone — "the people who get invited become real
+users, the emails we send actually leave the building, and a lead
+can drive a pulse send from the team page they already have" — is
+**accepted**. All six slices landed; the acceptance commit (this
+status flip) closes the milestone.
+
+### Landed surfaces
+
+- **Account invite create / list / revoke / email-retry** via
+  the new `internal/invites` service. `POST /api/invites`,
+  `GET /api/invites`, `POST /api/invites/{id}/revoke`,
+  `POST /api/invites/{id}/email-retry`. The lead-side
+  "+ Invite contractor" affordance on the M4.1 team page is
+  live (lead-only — actor.PersonID === pod.teamId gate).
+- **Public invite landing** at `GET /invite/{token}` —
+  unauthenticated; pending invites 302 to
+  `/auth/login?return_to=/dashboard/profile`; every other
+  state (revoked / claimed / expired / unknown / malformed)
+  returns a byte-identical neutral page.
+- **OAuth callback A1 branch** — the third resolution branch
+  in `auth.resolveIdentity` (`PendingInviteClaim`). Links a
+  Google identity to a pre-created `auth_active=false`
+  invitee row, flips `auth_active` true, marks the invite
+  claimed, inserts the identity row — all inside one tx under
+  purpose `account_invite_claim`. The existing two-branch
+  flow is preserved verbatim: `LookupBySubject` then
+  `LinkByEmail` (still `auth_active=true` only). When the
+  hook is unwired (dev-auth deploys, tests), the third
+  branch falls through to the original neutral deny.
+- **`internal/email` package** — generic outbound transport
+  with `Mailer` interface, `Message` envelope, `Kind` enum
+  (`pulse_invite` / `account_invite`), the queued→sent→failed
+  deliveries writer, `ConsoleMailer` for dev, and
+  `SMTPMailer` for production (STARTTLS-required, pluggable
+  `SMTPTransport` for test injection). `email.StartupCheck`
+  refuses ConsoleMailer in `HR_ENV=production`.
+- **`pulse.EmailMailerAdapter`** — the A3 bridge. Wraps an
+  `email.Mailer` and exposes it as a `pulse.Mailer` so the
+  existing M3.2a `pulse.InviteService` works unchanged.
+  `pulse.Mailer` / `pulse.Message` / `pulse.ConsoleMailer`
+  are NOT aliased; a static tripwire pins the rule.
+- **Team-page bulk pulse send** via `POST /api/teams/{teamId}/pulses`.
+  Recipients resolved by scope (one / selected / all); fan-out
+  loops the existing `pulse.InviteService.CreateInvitation`
+  one tx per recipient (M3.2a contract preserved per §7.4);
+  per-recipient failures aggregate in `failed[]` without
+  aborting successes. Response carries `batchId` (= the audit
+  request_id) + `sent[]` + `failed[]`.
+- **Templates dropdown** via `GET /api/pulse/templates`. Two
+  seeded templates (Weekly check-in + Event reflection)
+  surface for the modal.
+- **Authenticated `/pulse/{token}` landing polish** — invitee
+  sees the responder form with a "Posting as <name>" banner;
+  a different signed-in actor sees a neutral
+  "this link is for a different account" page (NO invitee
+  name leaked) with sign-out + dashboard options; anonymous
+  visitors get the existing M3.2a form unchanged. POST is
+  still token-authoritative — the responder Postgres pool
+  never reads the session cookie.
+
+### Migration inventory
+
+| #   | File                                          | Slice | What it lands                                                |
+| --- | --------------------------------------------- | ----- | ------------------------------------------------------------ |
+| 034 | `account_invites_and_capabilities.sql`        | B     | `person_capabilities` (CHECK-bounded to `invite_manager`),   |
+|     |                                               |       | `account_invite_status` enum, `account_invites` table with   |
+|     |                                               |       | full CHECK suite (email @offsite.com, token-hash size,       |
+|     |                                               |       | claim/revoke consistency, expires_after_create, role↔        |
+|     |                                               |       | relationship pairing), one-pending-per-invitee unique        |
+|     |                                               |       | partial index, RLS policies per §8.3, 3 new `record_type`    |
+|     |                                               |       | enum values (account_invite / email_delivery /               |
+|     |                                               |       | admin_invite), 4 new purposes (account_invite_create /       |
+|     |                                               |       | _claim / _revoke / email_deliveries_view), 2 SECURITY        |
+|     |                                               |       | DEFINER helpers (m5_actor_is_active_admin /                  |
+|     |                                               |       | m5_actor_has_active_capability), migration-role policies     |
+|     |                                               |       | for test fixtures. REVOKE DELETE on both tables.             |
+| 035 | `email_deliveries.sql`                        | B     | `email_delivery_status` + `email_delivery_kind` enums,       |
+|     |                                               |       | `email_deliveries` append-with-status-flip log (no queue),   |
+|     |                                               |       | token_digest (sha256, 32-byte pinned), redacted_url, status  |
+|     |                                               |       | consistency CHECK across 4 states, RLS for admin /           |
+|     |                                               |       | policy_owner under email_deliveries_view + sender            |
+|     |                                               |       | self-view, REVOKE DELETE.                                    |
+| 036 | `invite_writes.sql`                           | D     | GRANT INSERT/UPDATE on `people` + INSERT on `relationships`  |
+|     |                                               |       | to `hr_dashboard_app`, tightly RLS-gated on                  |
+|     |                                               |       | purpose=`account_invite_create` /                            |
+|     |                                               |       | purpose=`account_invite_claim`; 3 SECURITY DEFINER helpers   |
+|     |                                               |       | (invites_lookup_by_token_digest, invites_mark_seen,          |
+|     |                                               |       | invites_lookup_pending_by_email) for the public landing      |
+|     |                                               |       | and the OAuth claim probe.                                   |
+| 037 | `account_invites_claim_select.sql`            | D     | Extends the SELECT policy with an extra invitee-self-read    |
+|     |                                               |       | branch bounded by purpose='account_invite_claim'. Without    |
+|     |                                               |       | this, the claim tx's UPDATE materializes 0 rows because PG   |
+|     |                                               |       | runs SELECT before UPDATE.                                   |
+
+### A1 / A2 / A3 compliance (re-pinned)
+
+- **A1** — Pending-invite claim is its own auth branch,
+  distinct from `LinkByEmail`. The normal `LinkByEmail`
+  still requires `auth_active=true`; the claim branch is
+  the only path that can link an `auth_active=false` row,
+  and it does so atomically alongside the invite-status flip.
+  Test pins: `internal/invites/service_test.go::
+  TestInvites_ClaimPending_*` + `internal/auth/
+  claim_hook_test.go`.
+- **A2** — Invite create commits before mail; mail failure
+  surfaces via `delivery.status='failed'` on the API
+  response; the retry endpoint is mandatory in v1 (not
+  optional). Retry mints a fresh token and revokes the prior
+  in one tx with `revoked_reason='superseded_by_resend'`.
+  Test pins: `TestInvites_MailerFailure_KeepsInvitePersistent`
+  + `TestInvites_EmailRetry_ReplacesPriorAndRevokes`.
+- **A3** — `pulse.Mailer` / `pulse.Message` /
+  `pulse.ConsoleMailer` interfaces are untouched. The
+  `pulse.EmailMailerAdapter` (commit e4beeed) wraps an
+  `email.Mailer` and converts on `Send`. Static tripwire
+  `TestNoMailerAliasInPulse_StaticTripwire` greps the
+  pulse package for the forbidden alias form and refuses
+  it.
+
+### Email + provider posture
+
+- **Production deploys** must set the SMTP env block
+  (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`,
+  `SMTP_PASSWORD`, `SMTP_FROM_ADDR`); `SMTP_REQUIRE_TLS`
+  defaults to `true` and the `SMTPMailer` constructor
+  refuses any other value. `email.StartupCheck` refuses
+  the boot if `HR_ENV=production` and the chosen mailer
+  is ConsoleMailer.
+- **Dev / staging** without SMTP env falls back to
+  `email.ConsoleMailer` (writes a readable block to stdout
+  + writes the `email_deliveries` row + emits a redacted
+  structured log line). The dev preview URL surfaces on
+  the API response ONLY when both the env check and the
+  mailer's `AllowsPreviewURL()=true` pass.
+- **No body persisted** — `email_deliveries` carries the
+  subject snapshot + the post-redaction URL only. The raw
+  token lives in the rendered email body (handed to the
+  mailer's transport) and the row's `token_digest` =
+  sha256(raw). Tests pin the no-leak invariant
+  (`TestConsoleMailer_NoRawTokenInRow`).
+- **Posture file** (`docs/m5-email-posture.md`) for full
+  production sign-off is a follow-up; v1 ships the inline
+  ConsoleMailer-in-prod refusal as the operational gate.
+
+### Audit + privacy grid
+
+| Surface                                      | Purpose                          | Audit shape                                                                                                                                                                                                                                                          |
+| -------------------------------------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Account invite CREATE                        | `account_invite_create`          | One `audit.write_attempts` row per call, `record_type='account_invite'`, outcome=`created`, `record_id`=invite.id, `subject_person_id`=invitee.id.                                                                                                                  |
+| Account invite EMAIL RETRY                   | `account_invite_create`          | One row per call; `detail = 'email_retry: replaces <prior_id>'`; the prior's status flips to `revoked` with `revoked_reason='superseded_by_resend'` in the same tx.                                                                                                  |
+| Account invite REVOKE                        | `account_invite_revoke`          | One row per call; `detail`=reason; record_id=invite.id.                                                                                                                                                                                                              |
+| Account invite CLAIM (OAuth callback)        | `account_invite_claim`           | One row per claim; actor=just-resolved person (the invitee); inserts `person_identities` + flips `auth_active=true` + moves `account_invites.status='claimed'` — all in one tx.                                                                                       |
+| Email deliveries fetch                       | `email_deliveries_view`          | One audit pair per top-level fetch (admin / policy_owner branch). Per-row reads inside the fetch are NOT separately audited (observational log shape). Sender self-view (`sent_by`=actor) requires no purpose gate.                                                  |
+| Public `/invite/{token}` landing             | (n/a — unauthenticated)          | No DB audit row. Structured log line per request with `/invite/[redacted]` path.                                                                                                                                                                                     |
+| Bulk pulse send `/api/teams/{id}/pulses`     | `pulse_send`                     | One `pulse_invitations` row per successful recipient (M3.2a unchanged); per-recipient txes bind the SAME `app.request_id` so the audit trail can join the N invitations later. No `audit.write_attempts` row per send (pulse_invitations IS the audit unit).         |
+| Authenticated `/pulse/{token}` landing       | (n/a — UI render only)           | No new audit shape; the GET renders three variants based on session-cookie match, but the responder pool path is unchanged (token-authoritative).                                                                                                                    |
+
+### Open follow-ups (specific to M5.1; queued, not blocking)
+
+1. **Bounce-webhook handler.** `email_deliveries.status='bounced'`
+   is reserved in the enum but no handler exists. A future slice
+   would land an unauthenticated webhook endpoint (provider-signed)
+   + a status-flip path on `email_deliveries`. Until then the
+   inviter sees `sent` rows that may have asynchronously bounced.
+2. **Capability-management UI.** v1 grants `invite_manager` via
+   direct migration-role INSERT. A future slice would land an
+   admin-only `/api/capabilities` surface + an audit purpose
+   (`capability_grant` / `capability_revoke`) + a
+   reason-mandatory grant form. The `pc_known_capability` CHECK
+   keeps the v1 set closed in the meantime.
+3. **CSV bulk invite.** Admin-side CSV ingestion to onboard many
+   contractors at once. Out of scope for v1; would inherit the
+   single-invite RLS + audit shape with batch-id binding.
+4. **Provider mailer alternative.** Slice C ships an SMTP
+   transport. A future `email.ProviderMailer` (Postmark / SES /
+   Resend) would be a drop-in `email.Mailer` impl with its own
+   bounce / open / click hooks; the `EmailMailerAdapter` continues
+   to bridge pulse without changes.
+5. **Admin invite-list polish.** `/dashboard/admin/invites` is
+   not yet a dedicated page — the lead-side "Pending invites"
+   list is the only surface. Admin sees own invites via the same
+   surface today. A dedicated admin page would group invites by
+   inviter + status + provide the email-deliveries deep-link.
+6. **Explicit pulse-batch table.** §7.3 reserved
+   `pulse_send_batches` as a future promotion if the surface
+   needs durable batch identity (e.g. for SOC-2 evidence). v1
+   keeps batchId observational.
+7. **`docs/m5-email-posture.md` sign-off.** The full production
+   posture file (mirroring the M3 posture templates) is a
+   follow-up. Slice C ships the inline ConsoleMailer-in-prod
+   refusal as the operational gate; the posture-file load + the
+   "verified: true" startup check land in M5.2.
+8. **Account-invite per-fetch audit.** Today the lead-side
+   `GET /api/invites` reads via the RLS-only path with no
+   audit row. A future slice would land `account_invite_view`
+   as a separate purpose with the standard per-fetch audit
+   pair (mirroring `team_view`). Same shape as M4.1's slice E
+   call-out about pulse aggregate audit.
+
+M5.1 (all six slices A–F) is accepted.
+
+With this slice the dashboard turns three already-shipped
+surfaces (Google SSO link-by-email, the M3.2a pulse invite +
+Mailer abstraction, the M4.1 team page) into a coherent
+end-to-end flow. An admin (or a `invite_manager`-bearing lead)
+sends an account invite via the admin / team page; the invitee
+gets a real email; they sign in via Google; the OAuth callback's
+A1 third branch links the identity + flips `auth_active` true;
+they land on `/dashboard/profile`. A lead opens the team page,
+clicks Send pulse, picks one or selected or all teammates, and
+fans out N invitations behind one batchId. The neutral landing
+shape, the per-recipient failure-aggregation contract, the
+no-raw-token-in-logs invariant, and the A3 adapter-not-alias
+constraint are all tripwire-pinned. The Madison shape is
+resolved without a `role` change: a lead + the `invite_manager`
+capability stays a lead.
+
+Out of scope (forward by design, not by accident): no password
+auth (Google SSO only); no OAuth auto-create (Principle 5
+unchanged — the claim branch only LINKS, never CREATES); no
+generic magic-link login; no contractor-side invite UI; no
+survey builder; no new survey / pulse storage tables (batch
+identity is the audit request_id); no anonymous pulse responses
+(the responder pool stays token-bound but the invite carries a
+person_id); no bounce-webhook handler (deferred); no CSV bulk
+invite (deferred); no capability-management UI (admins grant
+via migration-role INSERT in v1).

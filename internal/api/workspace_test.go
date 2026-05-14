@@ -561,13 +561,37 @@ func TestMeetingDetailPage_UnavailableBanner(t *testing.T) {
 	// mentions --rose / --warn / "red" by name to document what
 	// NOT to use — is removed cleanly. Slicing first would leave
 	// a half-comment that the regex couldn't match.
+	//
+	// M5.1 slice F fix-up: the original scan ran from the M3.6
+	// banner selector to end-of-file. That worked when M3.6
+	// shipped in isolation, but the M4 design refresh
+	// (commit 2dbbb0b) introduced rose-* palette tokens later in
+	// the same stylesheet for legitimate use (kudos redacted
+	// state, invite "send failed" indicator). Those uses are
+	// out of scope for the M3.6 §7c rule — the rule binds the
+	// M3.6 selectors specifically. We bound the scan to the
+	// M3.6 block (from the banner selector to the start of the
+	// next "/* ---- " section header).
 	commentRe := regexp.MustCompile(`(?s)/\*.*?\*/`)
 	cssStripped := commentRe.ReplaceAllString(css, "")
 	m36Start := strings.Index(cssStripped, ".meeting-detail__unavailable-banner")
 	if m36Start < 0 {
 		t.Fatal("M3.6 CSS section not found in styles.css (after comment strip)")
 	}
-	m36Stripped := cssStripped[m36Start:]
+	m36Slice := cssStripped[m36Start:]
+	// Bound the scan to the M3.6 block. The next non-M3.6
+	// selector in the live stylesheet is the M3.4.1 Stage 3
+	// transcript-panel block (`.meeting-detail__transcript`).
+	// Slicing up to that anchor keeps the scan over JUST the
+	// M3.6 unavailable-state rules — without this, an M4-era
+	// rose-palette token later in the file would false-positive
+	// the §7c assertion.
+	if next := strings.Index(m36Slice, ".meeting-detail__transcript"); next > 0 {
+		m36Slice = m36Slice[:next]
+	} else {
+		t.Fatal("M5.1 slice F: rose-tripwire bound anchor `.meeting-detail__transcript` missing; the M3.6 scan would run to EOF")
+	}
+	m36Stripped := m36Slice
 	bannedTokens := []string{
 		"--rose",
 		"--warn",
