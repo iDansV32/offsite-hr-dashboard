@@ -1,4 +1,4 @@
-/* The Dolphin Pod · v0.5 prototype styling.
+/* dolphin pod styling.
  * (formerly "HR Coaching Record"; the UX follow-up pass
  * renamed only user-visible surface text. Backend names +
  * DOM ids + CSS classes are intentionally unchanged.)
@@ -10,36 +10,44 @@
  * sans for operational chrome, mono for timestamps and IDs.
  */
 
+/* Legacy M3 token block. Retuned to the Dolphin Pod ocean
+ * palette so older surfaces (sidebar, queue, profile, source
+ * chips) that reference --cream / --ink / --coral / --clay
+ * directly also pick up the new colors. Primary accent
+ * (--coral) is now deep ocean teal; --clay carries the warm
+ * orange Dolphin accent. Variable NAMES preserved so all
+ * downstream component CSS keeps working verbatim. */
 :root {
-  --cream: #f6f9fc;
-  --cream-soft: #ffffff;
-  --ink: #0a2540;
-  --ink-soft: #425466;
-  --ink-muted: #697386;
-  --clay: #635bff;
-  --clay-soft: #e7e5ff;
-  --clay-line: #d9e2ec;
-  --coral: #635bff;
-  --coral-hover: #5147e5;
-  --coral-press: #4338ca;
-  --coral-soft: #ecebff;
-  --warn-bg: #fff7e6;
-  --warn-line: #f5b544;
-  --success: #24b47e;
-  --success-soft: #e3f8ef;
-  --info: #00a3ff;
-  --info-soft: #e5f6ff;
-  --amber: #f5b544;
-  --amber-soft: #fff4d6;
-  --rose: #e5484d;
-  --rose-soft: #ffe8ea;
-  --shadow: 0 10px 30px rgba(50, 50, 93, 0.08), 0 2px 8px rgba(10, 37, 64, 0.06);
-  --shadow-sm: 0 2px 8px rgba(50, 50, 93, 0.08);
-  --primary-glow: 0 8px 18px rgba(99, 91, 255, 0.22);
-  --ribbon: linear-gradient(135deg, #00d4ff 0%, #635bff 42%, #ff80bf 72%, #f5b544 100%);
-  --serif: "Iowan Old Style", "Constantia", "Georgia", serif;
-  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --cream: #F4FAFB;
+  --cream-soft: #FFFFFF;
+  --ink: #08283A;
+  --ink-soft: #455B6A;
+  --ink-muted: #607886;
+  --clay: #F37726;
+  --clay-soft: #FFE3D0;
+  --clay-line: #DCE7EB;
+  --coral: #0E96AE;
+  --coral-hover: #0B7E94;
+  --coral-press: #08687A;
+  --coral-soft: #ECF8FA;
+  --warn-bg: #FEF3C7;
+  --warn-line: #D97706;
+  --success: #10B981;
+  --success-soft: #DCFCE7;
+  --info: #0EA5E9;
+  --info-soft: #E0F2FE;
+  --amber: #D97706;
+  --amber-soft: #FEF3C7;
+  --rose: #E11D48;
+  --rose-soft: #FFE4E6;
+  --shadow: 0 14px 28px -8px rgba(8, 40, 58, 0.16), 0 6px 10px -4px rgba(8, 40, 58, 0.06);
+  --shadow-sm: 0 1px 2px rgba(8, 40, 58, 0.06), 0 1px 1px rgba(8, 40, 58, 0.04);
+  --primary-glow: 0 8px 18px rgba(14, 150, 174, 0.22);
+  --ribbon:
+    linear-gradient(135deg, #0E96AE 0%, #29B5C6 35%, #6FCDD3 65%, #F37726 100%);
+  --serif: 'Instrument Serif', 'Iowan Old Style', 'Constantia', Georgia, serif;
+  --sans:  'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --mono:  'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 }
 
 * { box-sizing: border-box; }
@@ -2808,6 +2816,133 @@ input:disabled, textarea:disabled, select:disabled, button:disabled {
   font-size: 12px;
   color: var(--ink-muted);
 }
+
+/* ============================================================
+ * M5.x profile photos — editor controls.
+ *
+ * Layout: 96px preview tile on the left, action stack on the
+ * right.  The file input is visually hidden so the styled
+ * "Choose file…" pill is the affordance; the native input
+ * still receives keyboard focus so accessibility is intact.
+ * ============================================================ */
+.profile-editor__photo {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.profile-editor__photo-row {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+.profile-editor__photo-preview {
+  flex: 0 0 auto;
+  width: 96px;
+  height: 96px;
+  border-radius: 16px;
+  background: var(--cream-200, #eef2f7);
+  border: 1px solid var(--clay-line, #e6e3df);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+.profile-editor__photo-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+}
+.profile-editor__photo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.profile-editor__photo-file {
+  /* Visually hidden, keyboard-focusable native input.  Sits
+   * inside the styled label below; the label's first child
+   * is the on-screen pill. */
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  border: 0;
+}
+.profile-editor__photo-file-label {
+  display: inline-flex;
+  cursor: pointer;
+}
+.profile-editor__photo-file-button {
+  font: inherit;
+  font-size: 13px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--clay-line, #e6e3df);
+  background: var(--cream-200, #eef2f7);
+  color: var(--ink-soft);
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.profile-editor__photo-file-label:hover .profile-editor__photo-file-button,
+.profile-editor__photo-file:focus-visible + .profile-editor__photo-file-button {
+  background: var(--cream-soft, #fff);
+  border-color: var(--coral, #0E96AE);
+}
+.profile-editor__photo-upload-btn,
+.profile-editor__photo-remove-btn {
+  font: inherit;
+  font-size: 13px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--clay-line, #e6e3df);
+  cursor: pointer;
+  background: #fff;
+  color: var(--ink-soft);
+  transition: background 120ms ease, color 120ms ease,
+              border-color 120ms ease;
+}
+.profile-editor__photo-upload-btn {
+  background: var(--coral, #0E96AE);
+  color: #fff;
+  border-color: var(--coral, #0E96AE);
+}
+.profile-editor__photo-upload-btn:hover:not(:disabled) {
+  background: var(--coral-hover, #0B7E94);
+  border-color: var(--coral-hover, #0B7E94);
+}
+.profile-editor__photo-upload-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.profile-editor__photo-remove-btn:hover {
+  background: var(--cream-200, #eef2f7);
+  border-color: var(--coral, #0E96AE);
+  color: var(--coral, #0E96AE);
+}
+.profile-editor__photo-status {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+.profile-editor__photo-status--ok    { color: var(--moss-700, #047857); }
+.profile-editor__photo-status--error { color: var(--rose-500, #E11D48); }
+/* The URL-paste fallback is intentionally de-emphasised so it
+ * reads as advanced/legacy.  Slightly muted label colour and
+ * a top border so it visually detaches from the upload group. */
+.profile-editor__photo-url-field {
+  padding-top: 14px;
+  border-top: 1px dashed var(--clay-line, #e6e3df);
+}
+.profile-editor__photo-url-field .profile-editor__label {
+  color: var(--ink-muted);
+}
+
 .profile-editor__actions {
   display: flex;
   align-items: center;
@@ -3443,60 +3578,166 @@ input:disabled, textarea:disabled, select:disabled, button:disabled {
  * ============================================================
  * ============================================================ */
 
+/* Dolphin Pod recolor (sourced from the M5.x design package).
+ * Token NAMES preserved (ember/cream/ink/moss/sky/sun/rose/clay)
+ * so component CSS keeps working; VALUES retuned to the
+ * ocean-teal + warm-orange Dolphin Pod palette. */
 :root {
-  /* Cream surface palette (page bg → cards → hover) */
-  --cream-50:  #F6F9FC;
+  /* "ember" → Dolphin Pod deep ocean teal (primary) */
+  --ember-50:  #ECF8FA;
+  --ember-100: #D5F0F3;
+  --ember-200: #A8E0E6;
+  --ember-300: #6FCDD3;
+  --ember-400: #29B5C6;
+  --ember-500: #0E96AE;
+  --ember-600: #0B7E94;
+  --ember-700: #08687A;
+  --ember-800: #07566A;
+  --ember-900: #064555;
+
+  /* "cream" → cool sea-foam off-white surface system */
+  --cream-50:  #F4FAFB;
   --cream-100: #FFFFFF;
-  --cream-200: #F1F4F8;
-  --cream-300: #E6ECF2;
-  --cream-400: #D9E0E7;
+  --cream-200: #ECF3F5;
+  --cream-300: #DCE7EB;
+  --cream-400: #C9D7DD;
 
-  /* Ember (primary action / brand wash) */
-  --ember-50:  #EEEDFF;
-  --ember-100: #DEDDFF;
-  --ember-200: #C7C4FF;
-  --ember-300: #A6A1FF;
-  --ember-500: #635BFF;
-  --ember-600: #5147E5;
-  --ember-700: #4338CA;
+  /* "ink" → deep teal-navy + slate text */
+  --ink-50:  #7E96A1;
+  --ink-100: #607886;
+  --ink-200: #455B6A;
+  --ink-300: #2F4250;
+  --ink-400: #1A2C39;
+  --ink-500: #08283A;
+  --ink-900: #051E2D;
 
-  /* Ink (text from softest to strongest) */
-  --ink-50:  #C7CFD8;
-  --ink-100: #98A4B0;
-  --ink-200: #6A7783;
-  --ink-300: #4C5965;
-  --ink-400: #2F3B47;
-  --ink-500: #1B2733;
-  --ink-900: #0A1620;
+  /* "clay" → Dolphin Pod warm orange accent (the dolphin) */
+  --clay-100: #FFE3D0;
+  --clay-300: #FDB075;
+  --clay-500: #F37726;
+  --clay-700: #C24D14;
 
-  /* Accents */
-  --sky-100:  #DEEFFF;
-  --sky-300:  #A1CFFA;
-  --sky-500:  #0EA5E9;
-  --sky-700:  #0369A1;
-  --rose-100: #FFE0EE;
-  --rose-300: #F9A8C9;
-  --rose-500: #EC4899;
-  --moss-100: #E0F5E0;
-  --moss-300: #A6D9A6;
-  --moss-500: #22C55E;
-  --moss-700: #15803D;
+  /* "moss" → emerald success */
+  --moss-100: #DCFCE7;
+  --moss-300: #86EFAC;
+  --moss-500: #10B981;
+  --moss-700: #047857;
 
-  /* Type */
-  --font-sans:    'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-display: 'Fraunces', 'Iowan Old Style', Georgia, serif;
-  --font-mono:    ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  /* "sky" → cyan/azure info */
+  --sky-100: #E0F2FE;
+  --sky-300: #7DD3FC;
+  --sky-500: #0EA5E9;
+  --sky-700: #075985;
 
-  /* Shadows */
-  --sh-xs: 0 1px 0 rgba(10, 37, 64, 0.04);
-  --sh-sm: 0 1px 0 rgba(10, 37, 64, 0.04), 0 4px 14px -6px rgba(10, 37, 64, 0.08);
-  --sh-md: 0 1px 0 rgba(10, 37, 64, 0.04), 0 12px 28px -12px rgba(10, 37, 64, 0.18);
+  /* "sun" → amber warning */
+  --sun-100: #FEF3C7;
+  --sun-300: #FCD34D;
+  --sun-500: #D97706;
 
-  /* Brand gradient (mark, lead-chip, accents) */
-  --gradient-brand: linear-gradient(135deg, #635BFF 0%, #EC4899 60%, #FB923C 100%);
+  /* "rose" → vivid pink for wellness/pulse */
+  --rose-100: #FFE4E6;
+  --rose-300: #FDA4AF;
+  --rose-500: #E11D48;
+
+  /* Semantic tokens */
+  --bg:            var(--cream-50);
+  --bg-raised:     var(--cream-100);
+  --bg-sunk:       var(--cream-200);
+  --bg-inverse:    var(--ink-500);
+  --fg:            var(--ink-500);
+  --fg-muted:      var(--ink-200);
+  --fg-subtle:     var(--ink-100);
+  --fg-faint:      var(--ink-50);
+  --fg-inverse:    var(--cream-100);
+  --fg-on-ember:   #FFFFFF;
+  --border:        var(--cream-300);
+  --border-strong: var(--ink-50);
+  --border-ink:    var(--ink-500);
+  --accent:        var(--ember-500);
+  --accent-hover:  var(--ember-600);
+  --accent-press:  var(--ember-700);
+  --accent-tint:   var(--ember-50);
+  --success:       var(--moss-500);
+  --info:          var(--sky-500);
+  --warn:          var(--sun-500);
+  --danger:        var(--rose-500);
+
+  /* Brand gradient — ocean-to-sun ribbon, mirrors the logo's progression */
+  --gradient-brand:
+    linear-gradient(135deg, #0E96AE 0%, #29B5C6 35%, #6FCDD3 65%, #F37726 100%);
+  --gradient-soft:
+    linear-gradient(135deg, #ECF8FA 0%, #D5F0F3 50%, #FFE3D0 100%);
+
+  /* Type families */
+  --font-display: 'Instrument Serif', 'Cormorant Garamond', Georgia, serif;
+  --font-sans:    'Geist', ui-sans-serif, system-ui, -apple-system, 'Helvetica Neue', sans-serif;
+  --font-mono:    'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+
+  /* Type scale */
+  --text-xs:   12px;
+  --text-sm:   14px;
+  --text-base: 16px;
+  --text-md:   18px;
+  --text-lg:   20px;
+  --text-xl:   24px;
+  --text-2xl:  30px;
+  --text-3xl:  40px;
+  --text-4xl:  56px;
+  --text-5xl:  80px;
+
+  --w-light:   300;
+  --w-regular: 400;
+  --w-medium:  500;
+  --w-semi:    600;
+  --w-bold:    700;
+
+  --lh-display: 0.95;
+  --lh-heading: 1.1;
+  --lh-body:    1.55;
+  --lh-ui:      1.4;
+
+  --tr-display: -0.02em;
+  --tr-heading: -0.015em;
+  --tr-body:    -0.005em;
+  --tr-ui:      0;
+  --tr-kicker:  0.14em;
+
+  /* Spacing scale */
+  --sp-0:  0;
+  --sp-1:  4px;
+  --sp-2:  8px;
+  --sp-3:  12px;
+  --sp-4:  16px;
+  --sp-5:  24px;
+  --sp-6:  32px;
+  --sp-7:  48px;
+  --sp-8:  64px;
+  --sp-9:  96px;
+
+  /* Radii */
+  --r-xs:   4px;
+  --r-sm:   8px;
+  --r-md:   12px;
+  --r-lg:   20px;
+  --r-xl:   28px;
+  --r-2xl:  40px;
+  --r-full: 999px;
+
+  /* Shadows — cool ocean-tinted */
+  --sh-xs: 0 1px 0 rgba(8, 40, 58, 0.04);
+  --sh-sm: 0 1px 2px rgba(8, 40, 58, 0.06), 0 1px 1px rgba(8, 40, 58, 0.04);
+  --sh-md: 0 4px 10px -2px rgba(8, 40, 58, 0.09), 0 2px 4px -1px rgba(8, 40, 58, 0.05);
+  --sh-lg: 0 14px 28px -8px rgba(8, 40, 58, 0.16), 0 6px 10px -4px rgba(8, 40, 58, 0.06);
+  --sh-xl: 0 30px 60px -20px rgba(8, 40, 58, 0.22), 0 10px 20px -8px rgba(8, 40, 58, 0.08);
+  --sh-inset: inset 0 1px 2px rgba(8, 40, 58, 0.08);
 
   /* Motion */
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-quick: 120ms;
+  --dur-base:  200ms;
+  --dur-slow:  380ms;
+  --ease-out:      cubic-bezier(.2,.7,.2,1);
+  --ease-spring:   cubic-bezier(.34,1.56,.64,1);
+  --ease-standard: cubic-bezier(.4,.1,.2,1);
 }
 
 /* Reset body bg + font onto the new system. The old global
@@ -3521,7 +3762,7 @@ body { font-family: var(--font-sans); color: var(--ink-500); }
   padding: 14px 32px;
 }
 /* UX follow-up pass: .chrome__brand is now an <a> so the
- * whole logo + name + ver block is clickable to /dashboard.
+ * whole logo block is clickable to /dashboard.
  * The anchor inherits the original flex layout and strips
  * default link styling so the chrome looks unchanged. The
  * focus ring + hover state are explicit so keyboard users
@@ -3537,10 +3778,20 @@ body { font-family: var(--font-sans); color: var(--ink-500); }
   padding: 2px 4px;
   margin: -2px -4px;
 }
-.chrome__brand:hover .chrome__name { color: var(--brand-600, var(--ink-900)); }
+.chrome__brand:hover .chrome__logo {
+  filter: saturate(1.08) contrast(1.02);
+}
 .chrome__brand:focus-visible {
   outline: 2px solid var(--brand-600, #635bff);
   outline-offset: 2px;
+}
+.chrome__logo {
+  display: block;
+  width: auto;
+  height: 31px;
+  max-width: 188px;
+  object-fit: contain;
+  flex-shrink: 0;
 }
 .chrome__mark {
   width: 26px; height: 26px;
@@ -3556,32 +3807,11 @@ body { font-family: var(--font-sans); color: var(--ink-500); }
   color: var(--ink-900);
   letter-spacing: -0.005em;
 }
-.chrome__ver {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  color: var(--ink-100);
-  margin-left: 4px;
-}
+/* The persistent chrome is just the dolphin pod brand plus the
+ * signed-in actor. Environment details belong in settings and docs,
+ * not the global UI band. */
+
 .chrome__spacer { flex: 1; }
-.chrome__audit {
-  display: inline-flex; align-items: center; gap: 6px;
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--ember-700);
-  background: var(--ember-50);
-  border: 1px solid var(--ember-200);
-  padding: 5px 11px;
-  border-radius: 999px;
-}
-.chrome__audit::before {
-  content: "";
-  width: 6px; height: 6px;
-  border-radius: 999px;
-  background: var(--ember-500);
-  box-shadow: 0 0 0 3px rgba(99, 91, 255, 0.18);
-}
 .chrome__user {
   display: flex; align-items: center; gap: 8px;
   font-size: 12.5px;
@@ -3590,6 +3820,34 @@ body { font-family: var(--font-sans); color: var(--ink-500); }
 .chrome__user b {
   color: var(--ink-500);
   font-weight: 500;
+}
+/* UX follow-up pass: signed-in actor name renders as a soft
+ * sky pill — picks up the visual footprint the retired
+ * old status-pill footprint used to occupy, but in a quieter
+ * identity-flavoured palette so the chrome reads as "who you
+ * are" rather than "what the system is doing." Display name
+ * only; the email no longer rides along. */
+.chrome__user .actor-selector__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--sky-700);
+  background: var(--sky-100);
+  border: 1px solid var(--sky-300);
+  padding: 5px 12px;
+  border-radius: 999px;
+}
+.chrome__user .actor-selector__label::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--sky-500);
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.18);
 }
 .chrome__user .dot { color: var(--ink-50); }
 .chrome__signout {
@@ -3745,7 +4003,7 @@ body { font-family: var(--font-sans); color: var(--ink-500); }
   margin-left: auto;
 }
 
-/* ---------- Buttons (prototype-local; coexist with .btn) ---------- */
+/* ---------- Buttons (app-local; coexist with .btn) ---------- */
 .pbtn {
   display: inline-flex; align-items: center; justify-content: center;
   gap: 6px;

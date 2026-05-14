@@ -1,4 +1,4 @@
-// The Dolphin Pod · v0.5 prototype.
+// dolphin pod.
 // (formerly "HR Coaching Record"; backend pulse_* names + Go
 // package names + DB tables are intentionally unchanged — the
 // UX follow-up pass renamed only user-visible surface text.)
@@ -296,11 +296,14 @@ function renderActor() {
     return;
   }
   selector.hidden = false;
-  // Role + name so a reviewer who's eyes-on a dev session can tell at
-  // a glance who they're acting as.
-  label.textContent = state.actor.email
-    ? `${state.actor.displayName} · ${state.actor.email}`
-    : state.actor.displayName;
+  // UX follow-up pass: chrome shows the display name only — the
+  // email address used to ride along here for dev-session
+  // disambiguation, but the chrome pill now reads as identity,
+  // not as an audit-style mailto. The DEV AUTH chip next to the
+  // name still signals when the X-Dev-Actor-Id header is in use,
+  // which is the dev-disambiguation case the email previously
+  // covered.
+  label.textContent = state.actor.displayName;
   // The DEV AUTH pill + "Switch actor" button only make sense when
   // the X-Dev-Actor-Id header is actually being honoured.
   devPill.hidden = !state.actor.devAuth;
@@ -4594,6 +4597,13 @@ async function renderProfileEditorView() {
   $('#profile-editor-name').textContent = profile.displayName || '—';
   $('#profile-editor-role').textContent = profile.role || '';
   paintAvatar($('#profile-editor-avatar'), profile.displayName, profile.profilePhotoUrl);
+  // M5.x — paint the dedicated preview tile in the upload UI
+  // too.  Both the header avatar and the upload preview track
+  // the same source profilePhotoUrl until the user picks a new
+  // local file (which swaps the preview only).
+  paintAvatar($('#profile-editor-photo-preview'),
+    profile.displayName, profile.profilePhotoUrl);
+  wireProfileEditorPhotoControls();
 
   // Populate form fields from the server response.
   const setVal = (sel, v) => {
@@ -4678,6 +4688,173 @@ function wireProfileEditorSave() {
       status.classList.add('profile-editor__status--error');
     } finally {
       btn.disabled = false;
+    }
+  });
+}
+
+// M5.x profile photos — editor controls.
+//
+// Three affordances:
+//   * Choose file  → opens the native picker; on select the
+//     preview tile updates immediately via URL.createObjectURL
+//     so the user sees the new image before commit.
+//   * Upload       → POSTs FormData to /api/me/profile/photo;
+//     on success swaps the preview, header avatar, and the
+//     advanced URL field to the canonical managed path.
+//   * Remove photo → PATCHes profilePhotoUrl: '' to clear the
+//     column.  Falls back to the generated avatar.
+//
+// All three are idempotent re-bindings — wireProfileEditorSave()
+// runs every time the editor loads, but a dataset flag prevents
+// duplicate listeners.
+function wireProfileEditorPhotoControls() {
+  const fileInput = $('#profile-editor-photo-file');
+  const fileBtnSpan = $('#profile-editor-photo-file-button');
+  const uploadBtn = $('#profile-editor-photo-upload-btn');
+  const removeBtn = $('#profile-editor-photo-remove-btn');
+  const status = $('#profile-editor-photo-status');
+  const preview = $('#profile-editor-photo-preview');
+  const header = $('#profile-editor-avatar');
+  const urlField = $('#profile-editor-photo-url');
+  if (!fileInput || !uploadBtn || !removeBtn) return;
+
+  // Idempotent guard — only wire once per page lifetime.
+  if (uploadBtn._photoControlsWired) return;
+  uploadBtn._photoControlsWired = true;
+
+  // Per-editor-render local-preview URL, revoked on each new
+  // selection so the page doesn't leak object URLs.
+  let pendingBlobURL = null;
+  let pendingFile = null;
+
+  function setStatus(msg, kind) {
+    if (!status) return;
+    status.textContent = msg || '';
+    status.hidden = !msg;
+    status.classList.remove('profile-editor__photo-status--ok');
+    status.classList.remove('profile-editor__photo-status--error');
+    if (kind === 'ok') status.classList.add('profile-editor__photo-status--ok');
+    if (kind === 'error') status.classList.add('profile-editor__photo-status--error');
+  }
+
+  function clearPending() {
+    if (pendingBlobURL) {
+      try { URL.revokeObjectURL(pendingBlobURL); } catch (_) {}
+      pendingBlobURL = null;
+    }
+    pendingFile = null;
+    uploadBtn.disabled = true;
+  }
+
+  fileInput.addEventListener('change', () => {
+    clearPending();
+    const f = fileInput.files && fileInput.files[0];
+    if (!f) {
+      if (fileBtnSpan) fileBtnSpan.textContent = 'Choose file…';
+      return;
+    }
+    // Soft client-side checks — server enforces the same.
+    if (!/^image\/(jpeg|png)$/i.test(f.type)) {
+      setStatus('Please choose a JPEG or PNG image.', 'error');
+      fileInput.value = '';
+      return;
+    }
+    if (f.size > 5 * 1024 * 1024) {
+      setStatus('Photo exceeds the 5 MB upload limit.', 'error');
+      fileInput.value = '';
+      return;
+    }
+    pendingFile = f;
+    pendingBlobURL = URL.createObjectURL(f);
+    if (fileBtnSpan) fileBtnSpan.textContent = f.name;
+    // Optimistic local preview — replace the preview tile's
+    // contents with an <img> sourced from the blob URL.  The
+    // header avatar stays on the server-confirmed URL until
+    // upload commits, so the user can still see "what's saved"
+    // vs "what's pending."
+    if (preview) {
+      preview.innerHTML = '';
+      preview.style.background = '';
+      const img = document.createElement('img');
+      img.src = pendingBlobURL;
+      img.alt = 'Selected file preview';
+      preview.appendChild(img);
+    }
+    uploadBtn.disabled = false;
+    setStatus('Selected. Click Upload photo to save.', null);
+  });
+
+  uploadBtn.addEventListener('click', async () => {
+    if (!pendingFile) return;
+    uploadBtn.disabled = true;
+    setStatus('Uploading…', null);
+    try {
+      const fd = new FormData();
+      fd.append('photo', pendingFile);
+      const headers = {};
+      // CSRF: the same X-CSRF-Token the JSON paths use.
+      if (state.csrfToken) headers['X-CSRF-Token'] = state.csrfToken;
+      // Dev-auth header passthrough for local sessions.
+      if (authInfo.devAuthEnabled) {
+        const actorId = getActorId();
+        if (actorId) headers['X-Dev-Actor-Id'] = actorId;
+      }
+      const res = await fetch('/api/me/profile/photo', {
+        method: 'POST',
+        body: fd,
+        headers,
+      });
+      let payload = null;
+      try { payload = await res.json(); } catch (_) {}
+      if (!res.ok) {
+        const msg = (payload && payload.message) || ('Upload failed (' + res.status + ').');
+        setStatus(msg, 'error');
+        uploadBtn.disabled = false;
+        return;
+      }
+      const url = payload && payload.profilePhotoUrl;
+      if (!url) {
+        setStatus('Upload succeeded but no URL was returned.', 'error');
+        return;
+      }
+      // Commit: replace the preview's blob URL with the canonical
+      // server URL, repaint the header avatar, and reflect the
+      // value into the advanced URL field so the PATCH below
+      // doesn't accidentally clear the column.
+      clearPending();
+      if (fileInput) fileInput.value = '';
+      if (fileBtnSpan) fileBtnSpan.textContent = 'Choose file…';
+      paintAvatar(preview, $('#profile-editor-name').textContent, url);
+      paintAvatar(header,  $('#profile-editor-name').textContent, url);
+      if (urlField) urlField.value = url;
+      setStatus('Photo uploaded.', 'ok');
+    } catch (e) {
+      console.error('photo upload failed:', e);
+      setStatus('Could not upload. Please try again.', 'error');
+      uploadBtn.disabled = false;
+    }
+  });
+
+  removeBtn.addEventListener('click', async () => {
+    if (!window.confirm('Remove your profile photo? The generated avatar will show instead.')) {
+      return;
+    }
+    removeBtn.disabled = true;
+    setStatus('Removing…', null);
+    try {
+      const refreshed = await api('PATCH', '/api/me/profile', { profilePhotoUrl: '' });
+      clearPending();
+      if (fileInput) fileInput.value = '';
+      if (fileBtnSpan) fileBtnSpan.textContent = 'Choose file…';
+      if (urlField) urlField.value = '';
+      paintAvatar(preview, refreshed.displayName, refreshed.profilePhotoUrl);
+      paintAvatar(header,  refreshed.displayName, refreshed.profilePhotoUrl);
+      setStatus('Photo removed.', 'ok');
+    } catch (e) {
+      console.error('photo remove failed:', e);
+      setStatus('Could not remove. Please try again.', 'error');
+    } finally {
+      removeBtn.disabled = false;
     }
   });
 }
@@ -5466,7 +5643,7 @@ function renderTeamPulse(pulse) {
   //
   // UX follow-up pass: the copy was friendlier-fied so a lead
   // reading "no team-wide vibe yet" doesn't have to know what
-  // a cohort floor or an aggregate is. Two distinct shapes:
+  // a privacy-threshold floor mechanic is. Two distinct shapes:
   //
   //   needsTeammate → no teammates assigned at all.
   //   noData       → teammates exist but the team-wide view
@@ -5533,7 +5710,7 @@ function renderTeamPulse(pulse) {
       const pct = Math.round((num / den) * 100);
       rrEl.textContent = pct + '%';
       // UX follow-up pass: friendlier sub-copy — "vibe checks"
-      // instead of "weekly pulses" so the surface matches the
+      // instead of the older per-week phrasing so the surface matches the
       // section's user-facing vocabulary.
       if (rrSub) rrSub.textContent = num + ' of ' + den + ' vibe checks replied';
     } else {
@@ -5817,7 +5994,7 @@ function renderKudosPost(p) {
       // Confirm before tombstoning. window.confirm is a deliberate
       // micro-friction; the tombstone is irreversible at the
       // product layer.
-      if (!window.confirm('Remove this kudos? It will be marked as removed for everyone on the team.')) {
+      if (!window.confirm('Remove this whistle? It will be marked as removed for everyone on the team.')) {
         return;
       }
       btn.disabled = true;

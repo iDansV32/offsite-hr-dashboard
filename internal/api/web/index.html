@@ -3,10 +3,24 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>The Dolphin Pod · v0.5</title>
+  <title>dolphin pod</title>
+  <!-- Dolphin Pod favicon — orange leaping dolphin silhouette,
+       transparent background.  Multiple sizes so browser tabs,
+       Apple touch, and Android PWA icons each pick the right one. -->
+  <link rel="icon" type="image/png" sizes="16x16"  href="/assets/favicon-16.png">
+  <link rel="icon" type="image/png" sizes="32x32"  href="/assets/favicon-32.png">
+  <link rel="icon" type="image/png" sizes="48x48"  href="/assets/favicon-48.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="/assets/favicon-192.png">
+  <link rel="apple-touch-icon"      sizes="180x180" href="/assets/favicon-180.png">
+  <link rel="shortcut icon" href="/assets/favicon.ico">
+
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700&family=Inter:wght@400;500;600&family=Fraunces:wght@500;600;700&display=swap">
+  <!-- Dolphin Pod recolor: Geist (sans) + Instrument Serif (display)
+       + Geist Mono. Replaces the M4 Plus Jakarta / Fraunces / Inter
+       trio. Token --font-sans / --font-display / --font-mono in
+       styles.css points at these. -->
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@300;400;500;600;700&family=Geist+Mono:wght@400;500&display=swap">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -17,7 +31,7 @@
   <div id="live-status" role="status" aria-live="polite" class="visually-hidden"></div>
 
   <!-- M4 design pass: sticky translucent chrome with gradient
-       brand mark, audit pill, identity slice, and Sign out. The
+       brand mark, identity slice, and Sign out. The
        actor-selector ids (#actor-selector*, #logout-btn) survive
        so app.js's existing wiring keeps working; only the visual
        framing changed. -->
@@ -27,17 +41,17 @@
            clickable anchor that routes to /dashboard, so a
            teammate who's deep in a sub-view (e.g. meeting
            detail) can always click "home" the way they would
-           on any other web app. We keep the inner mark / name /
-           ver divs intact so the existing chrome layout +
-           styles stay verbatim. -->
+           on any other web app. The visible mark is the dolphin
+           pod wordmark asset; the text node stays screen-reader
+           accessible and keeps the static branding tripwire
+           anchored to real copy. -->
       <a class="chrome__brand" id="chrome-brand-link" href="/dashboard"
-         aria-label="The Dolphin Pod home">
-        <div class="chrome__mark"></div>
-        <div class="chrome__name">The Dolphin Pod</div>
-        <div class="chrome__ver">v0.5 · prototype</div>
+         aria-label="dolphin pod home">
+        <img class="chrome__logo" src="/assets/dolphin-pod-logo.png"
+             alt="dolphin pod" width="1649" height="445">
+        <div class="chrome__name visually-hidden">dolphin pod</div>
       </a>
       <div class="chrome__spacer"></div>
-      <span class="chrome__audit">Audited session</span>
       <div class="chrome__user actor-selector" id="actor-selector" hidden>
         <b class="actor-selector__label" id="actor-selector-label">No actor</b>
         <span class="actor-selector__dev-pill" id="actor-selector-dev-pill" hidden title="This session is using the X-Dev-Actor-Id header. Local development only.">DEV AUTH</span>
@@ -58,7 +72,7 @@
        DEV_AUTH_ENABLED=true. -->
   <section class="signin" id="signin-view" hidden>
     <div class="signin__card">
-      <h1 class="signin__title">The Dolphin Pod</h1>
+      <h1 class="signin__title">dolphin pod</h1>
       <p class="signin__copy">Sign in with your Workspace account to view your coaching dashboard.</p>
       <div class="signin__actions">
         <a class="signin__google" id="signin-google" href="/auth/login?return_to=/" hidden>
@@ -69,7 +83,7 @@
         </p>
       </div>
       <div class="signin__dev" id="signin-dev" hidden>
-        <p class="signin__dev-label"><span class="signin__dev-pill">PROTOTYPE ONLY</span> Local development</p>
+        <p class="signin__dev-label"><span class="signin__dev-pill">DEV MODE</span> Local development</p>
         <p class="signin__dev-copy">
           DEV_AUTH_ENABLED is on. You can sign in with a seeded actor UUID. This
           path is unreachable in production-tagged environments.
@@ -1075,13 +1089,64 @@
 
     <form class="profile-editor__form" id="profile-editor-form" data-profile-editor-form="1">
       <div class="profile-editor__grid">
-        <label class="profile-editor__field">
-          <span class="profile-editor__label">Photo URL (HTTPS, optional)</span>
+        <!-- M5.x profile photos — primary upload surface.
+             Replaces the old URL-only field as the main path.
+             File input is the canonical control; the URL field
+             below is kept as an advanced fallback for any image
+             already hosted on an allowlisted host (gravatar,
+             googleusercontent, offsite).  Local preview uses
+             URL.createObjectURL the moment a file is selected;
+             the actual upload is committed by the Upload button.
+             Remove photo PATCHes the URL field to empty. -->
+        <div class="profile-editor__field profile-editor__field--wide profile-editor__photo">
+          <span class="profile-editor__label">Profile photo</span>
+          <div class="profile-editor__photo-row">
+            <div class="profile-editor__photo-preview"
+                 id="profile-editor-photo-preview"
+                 aria-label="Profile photo preview"></div>
+            <div class="profile-editor__photo-actions">
+              <label class="profile-editor__photo-file-label">
+                <input type="file"
+                       id="profile-editor-photo-file"
+                       accept="image/jpeg,image/png"
+                       class="profile-editor__photo-file">
+                <span class="profile-editor__photo-file-button" id="profile-editor-photo-file-button">
+                  Choose file…
+                </span>
+              </label>
+              <button type="button"
+                      class="profile-editor__photo-upload-btn"
+                      id="profile-editor-photo-upload-btn"
+                      disabled>
+                Upload photo
+              </button>
+              <button type="button"
+                      class="profile-editor__photo-remove-btn"
+                      id="profile-editor-photo-remove-btn">
+                Remove photo
+              </button>
+            </div>
+          </div>
+          <p class="profile-editor__photo-status" id="profile-editor-photo-status" hidden></p>
+          <span class="profile-editor__help">
+            JPEG or PNG, up to 5 MB.  Re-encoded and resized to 512&times;512
+            square; metadata is stripped.  Leave empty for a generated
+            avatar.
+          </span>
+        </div>
+
+        <!-- Advanced fallback: paste an https URL hosted on an
+             allowlisted external host.  Most users will upload a
+             file instead. -->
+        <label class="profile-editor__field profile-editor__field--wide profile-editor__photo-url-field">
+          <span class="profile-editor__label">Photo URL (advanced — external HTTPS, optional)</span>
           <input type="url" id="profile-editor-photo-url" autocomplete="off"
                  placeholder="https://gravatar.com/avatar/...">
           <span class="profile-editor__help">
-            Allowed hosts: gravatar.com, googleusercontent.com, offsite.com.
-            Leave empty for a generated avatar.
+            Use this only if your photo is already hosted on
+            gravatar.com, googleusercontent.com, or offsite.com.
+            For other photos, upload a file above.  Leave empty for
+            a generated avatar.
           </span>
         </label>
 
@@ -1143,7 +1208,7 @@
             Team name <span class="profile-editor__optional">(your team's display name on the Team page)</span>
           </span>
           <input type="text" id="profile-editor-team-name" maxlength="60"
-                 placeholder="e.g. Dolphin Pod">
+                 placeholder="e.g. dolphin pod">
           <span class="profile-editor__help">
             Leave empty to use the default "{your first name}'s Pod".
             Up to 60 characters.
@@ -1493,7 +1558,12 @@
          contractors but the v1 design keeps it open. -->
     <section class="team-view__kudos" id="team-view-kudos"
              aria-labelledby="team-view-kudos-heading">
-      <h2 class="team-view__section-heading" id="team-view-kudos-heading">Kudos</h2>
+      <!-- UX follow-up pass: visible section text is "Whistles" to
+           fit the Dolphin Pod theme.  DOM id, CSS class, route
+           path /api/teams/{teamId}/kudos, DB table team_kudos_posts,
+           and audit purpose team_kudos_write are intentionally
+           unchanged — the rename is presentation-only. -->
+      <h2 class="team-view__section-heading" id="team-view-kudos-heading">Whistles</h2>
 
       <div class="team-view__kudos-composer" id="team-view-kudos-composer">
         <label class="team-view__kudos-body-label">
@@ -1524,7 +1594,7 @@
       <ul class="team-view__kudos-thread" id="team-view-kudos-thread"></ul>
 
       <p class="team-view__kudos-empty" id="team-view-kudos-empty" hidden>
-        No kudos yet. Use the box above to share a thank-you, a quick
+        No whistles yet. Use the box above to share a thank-you, a quick
         win, or a note for your team.
       </p>
 
@@ -1651,7 +1721,7 @@
     <div class="modal__panel" role="dialog" aria-labelledby="actor-modal-title">
       <h2 id="actor-modal-title" class="modal__title">Set dev actor</h2>
       <p class="modal__copy">
-        <span class="signin__dev-pill">PROTOTYPE ONLY</span>
+        <span class="signin__dev-pill">DEV MODE</span>
         Paste a seeded lead's UUID. The X-Dev-Actor-Id header is honoured
         only when DEV_AUTH_ENABLED=true.
       </p>

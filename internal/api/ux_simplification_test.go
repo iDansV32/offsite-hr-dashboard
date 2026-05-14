@@ -21,7 +21,7 @@ import (
 //     "Pending redactions" / "Source tombstones" chips).
 //   * Friendly labels are PRESENT (Vibes, Meeting notes,
 //     Messages, Previous teammates).
-//   * UX follow-up pass: the app brand is "The Dolphin Pod"
+//   * UX follow-up pass: the app brand is "dolphin pod"
 //     and the top-left brand block is a clickable anchor that
 //     routes to /dashboard. "HR Coaching Record" is absent
 //     from served HTML surface text.
@@ -189,20 +189,21 @@ func TestUXFollowup_ShowMoreAffordancePresent(t *testing.T) {
 }
 
 // TestUXFollowup_DolphinPodBranding (UX follow-up pass): the
-// app brand is now "The Dolphin Pod" on every visible surface
+// app brand is now "dolphin pod" on every visible surface
 // (title tag, chrome brand block, signin card). The top-left
 // brand block is a clickable anchor that routes to /dashboard.
-// Old "HR Coaching Record" surface text is absent from the
-// served HTML (HTML comments stripped before scan; backend +
-// JS/CSS comments may still mention the rename).
+// Old "HR Coaching Record" surface text and preview-era chrome copy
+// are absent from the served HTML.
 func TestUXFollowup_DolphinPodBranding(t *testing.T) {
 	html := fetchEmbed(t, "/")
 
 	// Friendly new brand strings must be present.
 	for _, want := range []string{
-		`<title>The Dolphin Pod`,
-		`>The Dolphin Pod</div>`, // chrome__name div
-		`>The Dolphin Pod</h1>`,  // signin__title
+		`<title>dolphin pod`,
+		`src="/assets/dolphin-pod-logo.png"`,
+		`alt="dolphin pod"`,
+		`>dolphin pod</div>`, // chrome__name div
+		`>dolphin pod</h1>`,  // signin__title
 		`class="chrome__brand"`,
 		`href="/dashboard"`,
 	} {
@@ -226,9 +227,39 @@ func TestUXFollowup_DolphinPodBranding(t *testing.T) {
 	for _, bad := range []string{
 		"HR Coaching Record",
 		"HR Coaching Dashboard",
+		"The Dolphin Pod",
+		"v0.5",
+		"PROTOTYPE ONLY",
+		"Audited session",
+		"AUDITED SESSION",
+		"chrome__audit",
+		"chrome__ver",
 	} {
 		if strings.Contains(stripped, bad) {
 			t.Errorf("UX follow-up pass: served HTML still contains legacy brand text %q (HTML comments stripped before scan)", bad)
+		}
+	}
+}
+
+func TestUXFollowup_NoPreviewEraChromeCopyInServedAssets(t *testing.T) {
+	assets := map[string]string{
+		"/":           fetchEmbed(t, "/"),
+		"/app.js":     fetchEmbed(t, "/app.js"),
+		"/styles.css": fetchEmbed(t, "/styles.css"),
+	}
+	for path, body := range assets {
+		for _, bad := range []string{
+			"v0.5",
+			"prototype",
+			"PROTOTYPE ONLY",
+			"Audited session",
+			"AUDITED SESSION",
+			"chrome__audit",
+			"chrome__ver",
+		} {
+			if strings.Contains(body, bad) {
+				t.Errorf("UX follow-up pass: served asset %s still contains preview-era copy %q", path, bad)
+			}
 		}
 	}
 }
