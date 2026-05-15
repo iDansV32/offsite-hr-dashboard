@@ -123,16 +123,84 @@ func TestDecodeJSON_EmptyStringBody(t *testing.T) {
 // TestDecodeJSON_TrailingTokens rejects content after the JSON
 // value. Catches a "smuggling" shape where a client appends
 // extra junk after a valid object.
+//
+// Post-PR-C-revision: the trailing-input check is a second
+// Decode requiring io.EOF (Decoder.More() is not a general
+// trailing-token check — it returns true only for continuation
+// inside an array/object scope, so stray `]` or `}` slip past
+// it). Cases below cover each shape the reviewer named:
+//   - stray closing tokens (], })
+//   - arbitrary junk
+//   - a second JSON value
+//   - huge trailing whitespace (trips MaxBytesReader cap)
+//   - valid single value still passes
 func TestDecodeJSON_TrailingTokens(t *testing.T) {
-	r, w := makeRequest(`{"name": "ada"} extra garbage`)
-	var dst decodeTestPayload
-	err := decodeJSON(w, r, &dst)
-	if err == nil {
-		t.Fatal("expected error on trailing tokens, got nil")
+	rejectCases := []struct {
+		name string
+		body string
+		// wantErr names the sentinel we expect. Most trailing
+		// shapes are ErrMalformedJSON; the huge-whitespace case
+		// trips MaxBytesReader and surfaces as ErrBodyTooLarge.
+		wantErr error
+	}{
+		{
+			name:    "trailing garbage text",
+			body:    `{"name": "ada"} extra garbage`,
+			wantErr: ErrMalformedJSON,
+		},
+		{
+			name:    "trailing close-bracket",
+			body:    `{"name": "ada"}]`,
+			wantErr: ErrMalformedJSON,
+		},
+		{
+			name:    "trailing close-brace",
+			body:    `{"name": "ada"}}`,
+			wantErr: ErrMalformedJSON,
+		},
+		{
+			name:    "second JSON object",
+			body:    `{"name": "ada"}{"name": "lovelace"}`,
+			wantErr: ErrMalformedJSON,
+		},
+		{
+			name:    "second JSON scalar",
+			body:    `{"name": "ada"} 42`,
+			wantErr: ErrMalformedJSON,
+		},
+		{
+			name:    "trailing huge whitespace trips cap",
+			body:    `{"name": "ada"}` + strings.Repeat(" ", 70*1024),
+			wantErr: ErrBodyTooLarge,
+		},
 	}
-	if !errors.Is(err, ErrMalformedJSON) {
-		t.Errorf("err = %v, want ErrMalformedJSON", err)
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, w := makeRequest(tc.body)
+			var dst decodeTestPayload
+			err := decodeJSON(w, r, &dst)
+			if err == nil {
+				t.Fatalf("expected error, got nil")
+			}
+			if !errors.Is(err, tc.wantErr) {
+				t.Errorf("err = %v, want errors.Is(err, %v)", err, tc.wantErr)
+			}
+		})
 	}
+
+	// Control case: a single well-formed value with only
+	// insignificant trailing whitespace must still decode
+	// cleanly. The second Decode pass should see io.EOF.
+	t.Run("single value with trailing newline passes", func(t *testing.T) {
+		r, w := makeRequest(`{"name": "ada", "count": 1}` + "\n  \t\n")
+		var dst decodeTestPayload
+		if err := decodeJSON(w, r, &dst); err != nil {
+			t.Errorf("single value + whitespace should decode: %v", err)
+		}
+		if dst.Name != "ada" || dst.Count != 1 {
+			t.Errorf("dst = %+v, want {ada 1}", dst)
+		}
+	})
 }
 
 // TestDecodeJSON_BodyTooLarge: a body exceeding the 64 KiB
@@ -268,4 +336,3 @@ func TestWriteJSON_NosniffOnEveryStatusCode(t *testing.T) {
 		})
 	}
 }
-

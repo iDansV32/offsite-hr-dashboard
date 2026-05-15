@@ -80,15 +80,15 @@ var (
 // Error mapping (use errors.Is to discriminate):
 //
 //   - ErrNoBody         — no body present. Strict handlers
-//                         should respond with invalid_input;
-//                         optional-body handlers can ignore
-//                         and continue with dst's zero value.
+//     should respond with invalid_input;
+//     optional-body handlers can ignore
+//     and continue with dst's zero value.
 //   - ErrBodyTooLarge   — body exceeded the cap. HTTP 413
-//                         is appropriate.
+//     is appropriate.
 //   - ErrMalformedJSON  — body parsed as JSON but failed
-//                         (unknown field, type mismatch,
-//                         trailing tokens, plain malformed).
-//                         HTTP 400.
+//     (unknown field, type mismatch,
+//     trailing tokens, plain malformed).
+//     HTTP 400.
 //
 // dst MUST be a non-nil pointer to a struct value.
 //
@@ -128,12 +128,40 @@ func decodeJSONWithLimit(w http.ResponseWriter, r *http.Request, dst any, maxByt
 		}
 		return fmt.Errorf("%w: %v", ErrMalformedJSON, err)
 	}
-	// Reject trailing tokens after the JSON value (e.g. a
-	// second object, or non-whitespace after a valid object).
-	// This catches a JSON Smuggling shape where a client
-	// concatenates {"normal": "..."} with extra junk.
-	if dec.More() {
-		return fmt.Errorf("%w: trailing content after JSON value", ErrMalformedJSON)
+	// Reject ANY trailing content after the JSON value. This
+	// catches:
+	//   * a second JSON value:    {"a":1}{"b":2}
+	//   * stray closing tokens:    {"a":1}]   /  {"a":1}}
+	//   * arbitrary junk:          {"a":1}garbage
+	//   * huge trailing whitespace (trips MaxBytesReader cap)
+	//
+	// Decoder.More() was originally used here but is NOT a
+	// general trailing-input check — it reports whether more
+	// elements exist in the CURRENT array / object scope being
+	// streamed. At top level after a single decode it is false
+	// for any input that isn't an explicit array/object
+	// continuation, so things like `]` or `}` slip through.
+	//
+	// The correct shape is a second Decode pass: any successful
+	// decode means there's a second JSON value, any decoder
+	// error other than io.EOF means there's trailing junk or
+	// the MaxBytesReader cap tripped on whitespace bytes. Only
+	// io.EOF — clean end of input after the first value —
+	// passes.
+	var trailing json.RawMessage
+	tailErr := dec.Decode(&trailing)
+	switch {
+	case tailErr == nil:
+		return fmt.Errorf("%w: trailing JSON value after primary body", ErrMalformedJSON)
+	case errors.Is(tailErr, io.EOF):
+		// Clean end of input — the only passing shape.
+	default:
+		// MaxBytesReader cap tripped on trailing whitespace.
+		var mbe *http.MaxBytesError
+		if errors.As(tailErr, &mbe) {
+			return fmt.Errorf("%w: %d bytes (cap %d) including trailing content", ErrBodyTooLarge, mbe.Limit, maxBytes)
+		}
+		return fmt.Errorf("%w: trailing content after JSON value (%v)", ErrMalformedJSON, tailErr)
 	}
 	return nil
 }

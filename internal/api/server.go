@@ -113,11 +113,11 @@ type Server struct {
 	// Pulse (M3.2a). Optional — wired by WithPulse. When nil, the
 	// /api/pulse/... + /pulse/{token} routes return 503 so a
 	// misconfigured deploy fails closed.
-	pulseInvite      *pulse.InviteService
-	pulseRead        *pulse.ReadService
-	pulseRespond     *pulse.RespondService
-	pulseMailer      pulse.Mailer
-	pulsePublicURL   string // base URL used to construct /pulse/{token} links
+	pulseInvite    *pulse.InviteService
+	pulseRead      *pulse.ReadService
+	pulseRespond   *pulse.RespondService
+	pulseMailer    pulse.Mailer
+	pulsePublicURL string // base URL used to construct /pulse/{token} links
 
 	// M3.4.1 Stage 3 — Fireflies live client for transcript
 	// fetches. Optional: WithFirefliesClient wires it in
@@ -146,9 +146,9 @@ type Server struct {
 	// values MUST match the posture file's model_id (M3.4.1 §3).
 	// In production they come from KIMI_MODEL and the hardcoded
 	// "moonshot" provider; tests inject directly via WithLLM.
-	llmClient    llm.Client
-	llmProvider  string
-	llmModelID   string
+	llmClient   llm.Client
+	llmProvider string
+	llmModelID  string
 
 	// M5.x profile photos — managed-upload store.  Built in
 	// NewServer from cfg.UploadDir; the POST /api/me/profile/photo
@@ -578,13 +578,13 @@ func (s *Server) Handler() http.Handler {
 	// the feature flag is unset. Routes register unconditionally
 	// so the flag toggle takes effect on the NEXT request
 	// without a process restart (per A1 binding).
-	apiMux.HandleFunc("GET  /api/clients",                  s.handleListClients)
-	apiMux.HandleFunc("POST /api/clients",                  s.handleCreateClient)
-	apiMux.HandleFunc("GET  /api/clients/{id}",             s.handleReadClient)
-	apiMux.HandleFunc("POST /api/clients/{id}/contacts",    s.handleAddContact)
-	apiMux.HandleFunc("POST /api/clients/{id}/events",      s.handleCreateEvent)
-	apiMux.HandleFunc("GET  /api/events/{id}",              s.handleReadEvent)
-	apiMux.HandleFunc("POST /api/events/{id}/offers",       s.handleCreateDraftOffer)
+	apiMux.HandleFunc("GET  /api/clients", s.handleListClients)
+	apiMux.HandleFunc("POST /api/clients", s.handleCreateClient)
+	apiMux.HandleFunc("GET  /api/clients/{id}", s.handleReadClient)
+	apiMux.HandleFunc("POST /api/clients/{id}/contacts", s.handleAddContact)
+	apiMux.HandleFunc("POST /api/clients/{id}/events", s.handleCreateEvent)
+	apiMux.HandleFunc("GET  /api/events/{id}", s.handleReadEvent)
+	apiMux.HandleFunc("POST /api/events/{id}/offers", s.handleCreateDraftOffer)
 
 	// M4.3 commit D — offer state transitions. Flips draft to sent
 	// and freezes the snapshot (A4). Same flag gate as commit C.
@@ -594,13 +594,13 @@ func (s *Server) Handler() http.Handler {
 	// Lead assigns a contractor to an event; contractor reads
 	// their own assigned events (audited per A8). Same flag gate.
 	apiMux.HandleFunc("POST /api/events/{eventId}/assignments", s.handleAssignContractor)
-	apiMux.HandleFunc("GET  /api/me/client-events",             s.handleListContractorEvents)
-	apiMux.HandleFunc("GET  /api/me/client-events/{eventId}",   s.handleReadContractorEvent)
+	apiMux.HandleFunc("GET  /api/me/client-events", s.handleListContractorEvents)
+	apiMux.HandleFunc("GET  /api/me/client-events/{eventId}", s.handleReadContractorEvent)
 
 	// M4.3 commit F — ledger append (lead-only) + projected
 	// total / signed delta surfaced inline on both event-detail
 	// responses. Same flag gate as the rest of M4.3.
-	apiMux.HandleFunc("POST /api/events/{eventId}/ledger",      s.handleAppendLedgerEntry)
+	apiMux.HandleFunc("POST /api/events/{eventId}/ledger", s.handleAppendLedgerEntry)
 
 	// M4.2 slice C — subject-authored profile surface.
 	// GET /api/me/profile        — actor reads own
@@ -609,8 +609,8 @@ func (s *Server) Handler() http.Handler {
 	//                                 (self OR lead-of); lead
 	//                                 reads are audited under
 	//                                 record_type='person_profile'.
-	apiMux.HandleFunc("GET   /api/me/profile",                s.handleGetMyProfile)
-	apiMux.HandleFunc("PATCH /api/me/profile",                s.handlePatchMyProfile)
+	apiMux.HandleFunc("GET   /api/me/profile", s.handleGetMyProfile)
+	apiMux.HandleFunc("PATCH /api/me/profile", s.handlePatchMyProfile)
 	apiMux.HandleFunc("GET   /api/people/{personId}/profile", s.handleGetPersonProfile)
 
 	// M5.x profile photos — managed upload + authenticated
@@ -618,7 +618,7 @@ func (s *Server) Handler() http.Handler {
 	// and updates the actor's profile_photo_url; GET serves
 	// the bytes after running the same authorization gate the
 	// profile-read endpoint uses.
-	apiMux.HandleFunc("POST /api/me/profile/photo",                    s.handleUploadMyProfilePhoto)
+	apiMux.HandleFunc("POST /api/me/profile/photo", s.handleUploadMyProfilePhoto)
 	apiMux.HandleFunc("GET  /api/profile-photos/{personId}/{filename}", s.handleServeProfilePhoto)
 
 	// M4.1 slice C — Team roster read-only surface.
@@ -630,8 +630,8 @@ func (s *Server) Handler() http.Handler {
 	// successful fetch (A3). Pulse + kudos are honest stubs
 	// in slice C; slices D + E fill them in without changing
 	// the JSON keys.
-	apiMux.HandleFunc("GET /api/team",                 s.handleGetMyTeam)
-	apiMux.HandleFunc("GET /api/teams/{teamId}",       s.handleGetExplicitTeam)
+	apiMux.HandleFunc("GET /api/team", s.handleGetMyTeam)
+	apiMux.HandleFunc("GET /api/teams/{teamId}", s.handleGetExplicitTeam)
 
 	// M4.1 slice E — team pulse aggregate (descriptive metrics
 	// only; no free-text bodies). Default = All Team; lead may
@@ -651,17 +651,17 @@ func (s *Server) Handler() http.Handler {
 	// (outcome=created / redacted). Cross-team attempts are
 	// uniform 404; same-team-but-non-moderator on DELETE is
 	// 403 forbidden.
-	apiMux.HandleFunc("GET    /api/teams/{teamId}/kudos",          s.handleGetKudos)
-	apiMux.HandleFunc("POST   /api/teams/{teamId}/kudos",          s.handleCreateKudos)
+	apiMux.HandleFunc("GET    /api/teams/{teamId}/kudos", s.handleGetKudos)
+	apiMux.HandleFunc("POST   /api/teams/{teamId}/kudos", s.handleCreateKudos)
 	apiMux.HandleFunc("DELETE /api/teams/{teamId}/kudos/{postId}", s.handleDeleteKudos)
 
 	// M5.1 slice D — account invites. Authenticated, inside the
 	// /api/ chain (CSRF + per-actor rate limit on writes). The
 	// service is wired by WithInvites; until then handlers return
 	// 500 (service-not-configured branch).
-	apiMux.HandleFunc("POST /api/invites",                  s.handleCreateInvite)
-	apiMux.HandleFunc("GET  /api/invites",                  s.handleListInvites)
-	apiMux.HandleFunc("POST /api/invites/{id}/revoke",      s.handleRevokeInvite)
+	apiMux.HandleFunc("POST /api/invites", s.handleCreateInvite)
+	apiMux.HandleFunc("GET  /api/invites", s.handleListInvites)
+	apiMux.HandleFunc("POST /api/invites/{id}/revoke", s.handleRevokeInvite)
 	apiMux.HandleFunc("POST /api/invites/{id}/email-retry", s.handleEmailRetryInvite)
 
 	// Pulse (M3.2a) — lead-side. Authenticated routes inside the
@@ -676,11 +676,19 @@ func (s *Server) Handler() http.Handler {
 	// lead-only and authenticated; cross-team / non-lead actors
 	// collapse to uniform 404.
 	apiMux.HandleFunc("POST /api/teams/{teamId}/pulses", s.handleBulkSendPulses)
-	apiMux.HandleFunc("GET  /api/pulse/templates",        s.handleListPulseTemplates)
+	apiMux.HandleFunc("GET  /api/pulse/templates", s.handleListPulseTemplates)
 
-	apiChain := s.auth.RequireSession(s.devAuthOn)(
-		s.auth.RequireCSRFForWrites(
-			s.writeLimiter.RateLimitByActor(apiMux)))
+	// PR C: apiNosniffMiddleware wraps the WHOLE /api chain so
+	// every response — including middleware-produced 401/403/
+	// 429/500 from RequireSession / RequireCSRFForWrites /
+	// RateLimitByActor / recoveryMiddleware — carries the
+	// X-Content-Type-Options: nosniff header. writeJSON
+	// covers handler-produced responses; this covers the
+	// middleware short-circuit gap.
+	apiChain := apiNosniffMiddleware(
+		s.auth.RequireSession(s.devAuthOn)(
+			s.auth.RequireCSRFForWrites(
+				s.writeLimiter.RateLimitByActor(apiMux))))
 	mux.Handle("/api/", apiChain)
 
 	// Pulse (M3.2a) — UNAUTHENTICATED contractor surface. Outside
