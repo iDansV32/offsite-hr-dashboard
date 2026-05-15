@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"offsite.com/hr-dashboard/internal/api"
+	"offsite.com/hr-dashboard/internal/audit"
 	"offsite.com/hr-dashboard/internal/email"
 	"offsite.com/hr-dashboard/internal/invites"
 	"offsite.com/hr-dashboard/internal/llm"
@@ -72,6 +73,16 @@ func run() error {
 	}
 	defer pool.Close()
 
+	// PR B: refuse to boot in production with Postgres verbose
+	// query logging enabled. Non-prod runs the same probe and
+	// emits an advisory line. Doc 2 v1.3 / Doc 1 hardening
+	// guarantees pin the rationale: a regression that re-binds
+	// HR_COACHING_NOTE_KEY as a SQL parameter must not combine
+	// with a deploy that logs statement parameters.
+	if err := audit.StartupLoggingCheck(ctx, pool, isProductionEnv(cfg.Env), slog.Default()); err != nil {
+		return fmt.Errorf("startup logging check: %w", err)
+	}
+
 	server, err := api.NewServer(pool, cfg)
 	if err != nil {
 		return err
@@ -88,6 +99,19 @@ func run() error {
 		}
 		defer responderPool.Close()
 
+		// PR B review revision: the responder pool ALSO binds
+		// HR_COACHING_NOTE_KEY (via pulse.RespondService.Submit,
+		// when a contractor's free-text answer is encrypted). If
+		// PULSE_RESPONDER_DATABASE_URL points at a different
+		// Postgres instance, or the same instance with different
+		// logging settings configured at the role level
+		// (ALTER ROLE ... SET log_statement = 'all'), the key
+		// could still leak via the responder side even though
+		// the app pool's check passed. Run the same probe here.
+		if err := audit.StartupLoggingCheck(ctx, responderPool, isProductionEnv(cfg.Env), slog.Default()); err != nil {
+			return fmt.Errorf("startup logging check (responder pool): %w", err)
+		}
+
 		// M5.1 slice C — choose the mailer transport. Posture:
 		//   * Production-tagged HR_ENV + SMTP env present:
 		//     SMTPMailer wrapped in pulse.EmailMailerAdapter.
@@ -102,8 +126,8 @@ func run() error {
 		// fallback would happily run pulse.ConsoleMailer in
 		// production, so the new gate is a net upgrade.
 		var (
-			pulseMailer    pulse.Mailer
-			mailerLabel    string
+			pulseMailer pulse.Mailer
+			mailerLabel string
 		)
 		if email.SMTPEnvConfigured() {
 			smtpCfg, smtpErr := email.SMTPConfigFromEnv()

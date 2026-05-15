@@ -45,3 +45,13 @@ These principles are binding. Implementation deviates only via written amendment
 - Break-glass reviewer: interim policy owner unless delegated in writing.
 
 **Companion documents required before any migration or application code:** Doc 2 (threat model), Doc 3 (access-control fixture matrix).
+
+---
+
+**Locked hardening guarantees (M5.x PR B amendment, 2026-05-15):**
+
+These do not introduce new product principles; they make existing guarantees (principles 6 + 10) enforceable as durable invariants rather than reviewer vigilance.
+
+- Every `SECURITY DEFINER` function in user schemas MUST pin `search_path` AND that `search_path` MUST list `pg_temp` EXACTLY ONCE, as the FINAL token (canonical shape: `pg_catalog, public, pg_temp`). Three shapes are unsafe and rejected by the invariant: (1) no `search_path=` entry at all (implicit `pg_temp` is searched first); (2) `search_path=` set but `pg_temp` not listed (same implicit-first behavior); (3) `pg_temp` listed but not exclusively final — either at a non-final position, or as a duplicate with a trailing decoy. Postgres binds the FIRST occurrence of any schema in `search_path`, so a duplicate `pg_temp` at an earlier position preempts trusted schemas even when the trailing token is also `pg_temp`. Enforced by a runtime invariant test against `pg_proc` + `unnest(proconfig)` that surfaces each failure mode separately. Origin convention: `policy_helpers.is_authored_by_current_actor` (migration 007) — itself pinned only to `pg_catalog, public` and corrected by migration 040. Threat-model entry: search_path + temp-schema shadowing as an RLS-bypass surface against SECURITY DEFINER helpers invoked from RLS policies.
+- The coaching-note encryption key (`HR_COACHING_NOTE_KEY`) MUST be bound to the executing transaction via `set_config('app.coaching_key', $1, true)` and referenced as `current_setting('app.coaching_key')` in SQL. The literal key value MUST NOT appear in any SQL statement string the database log layer can capture. Threat-model entry: parameter exposure via verbose query logging / `auto_explain.log_parameters`.
+- Production boots refuse verbose Postgres query logging (`log_statement IN ('all','mod')`, `log_min_duration_statement = 0`, or `auto_explain.log_parameters = on` — probed directly via `SHOW`, so the check catches `shared_preload_libraries` / `session_preload_libraries` loads in addition to `CREATE EXTENSION`). The probe runs on every connection pool that binds `app.coaching_key`: the app pool AND the pulse-responder pool. Non-production environments emit a non-fatal advisory only.

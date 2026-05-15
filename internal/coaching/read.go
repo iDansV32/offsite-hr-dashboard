@@ -65,17 +65,17 @@ type ReadResult struct {
 // model (authorization + delivery) lands automatically.
 //
 // Decider logic for the timeline_view purpose:
-//   1. Actor.auth_active = true                  else DenyInactiveAuth
-//   2. Visibility grant exists for (actor, record) else DenyNoGrant
-//      (enforced implicitly: the timeline_entries SELECT under RLS
-//      returns zero rows when no grant exists)
-//   3. Subject still has active manual_coaching_note consent
-//                                                 else DenyConsentMissing
-//      (the consent gate is on the *creation* purpose, not the read
-//      purpose: revoking consent over collected data invalidates future
-//      reads of that data per Doc 3 N-shared-B fixture row)
-//   4. Record is redacted                         → AllowRedacted
-//   5. otherwise                                  → Allow
+//  1. Actor.auth_active = true                  else DenyInactiveAuth
+//  2. Visibility grant exists for (actor, record) else DenyNoGrant
+//     (enforced implicitly: the timeline_entries SELECT under RLS
+//     returns zero rows when no grant exists)
+//  3. Subject still has active manual_coaching_note consent
+//     else DenyConsentMissing
+//     (the consent gate is on the *creation* purpose, not the read
+//     purpose: revoking consent over collected data invalidates future
+//     reads of that data per Doc 3 N-shared-B fixture row)
+//  4. Record is redacted                         → AllowRedacted
+//  5. otherwise                                  → Allow
 //
 // Decider runs inside a tx with tx-scoped actor context; same for the
 // fetcher. The fetcher's decryption call binds the encryption key as a
@@ -95,18 +95,18 @@ func ReadCoachingNote(
 	//     these into ReadResult so the handler doesn't have to issue
 	//     a second metadata query.
 	var (
-		subjectID         uuid.UUID
-		redacted          bool
-		found             bool
-		kind              string
-		authorID          uuid.UUID
-		authorName        string
-		createdAt         time.Time
-		correctsID        uuid.UUID
-		redactedAt        time.Time
-		redactedBy        uuid.UUID
-		redactedByName    string
-		redactedCategory  string
+		subjectID        uuid.UUID
+		redacted         bool
+		found            bool
+		kind             string
+		authorID         uuid.UUID
+		authorName       string
+		createdAt        time.Time
+		correctsID       uuid.UUID
+		redactedAt       time.Time
+		redactedBy       uuid.UUID
+		redactedByName   string
+		redactedCategory string
 	)
 
 	auditReq := audit.ReadRequest{
@@ -148,10 +148,10 @@ func ReadCoachingNote(
 			// handler's per-note envelope-metadata query. Folded together
 			// in step 7.5 cleanup.
 			var (
-				redactedAtN          *time.Time
-				redactedByN          *uuid.UUID
-				correctsIDN          *uuid.UUID
-				redactedCategoryN    *string
+				redactedAtN       *time.Time
+				redactedByN       *uuid.UUID
+				correctsIDN       *uuid.UUID
+				redactedCategoryN *string
 			)
 			err = tx.QueryRow(ctx, `
 				SELECT te.subject_person_id, cn.kind::text, te.author_id,
@@ -251,11 +251,14 @@ func ReadCoachingNote(
 
 		var body string
 		err := runTx(ctx, pool, req.ActorID, "timeline_view", req.RequestID, func(tx pgx.Tx) error {
+			if err := audit.BindCoachingKey(ctx, tx, req.EncryptionKey); err != nil {
+				return err
+			}
 			return tx.QueryRow(ctx, `
-				SELECT pgp_sym_decrypt(body, $2)
+				SELECT pgp_sym_decrypt(body, current_setting('app.coaching_key'))
 				FROM coaching_notes
 				WHERE timeline_entry_id = $1`,
-				req.RecordID, req.EncryptionKey,
+				req.RecordID,
 			).Scan(&body)
 		})
 		if errors.Is(err, pgx.ErrNoRows) {

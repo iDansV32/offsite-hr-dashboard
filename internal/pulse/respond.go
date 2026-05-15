@@ -10,6 +10,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"offsite.com/hr-dashboard/internal/audit"
 )
 
 // ErrInvalidToken is the uniform sentinel for the contractor-facing
@@ -102,17 +104,17 @@ func (s *RespondService) ResolveToken(
 	err = runTx(ctx, s.ResponderPool, PulseTokenVerifierPersonID, "pulse_submit", requestID,
 		func(tx pgx.Tx) error {
 			var (
-				invID       uuid.UUID
-				personID    uuid.UUID
-				leadID      uuid.UUID
-				templateID  uuid.UUID
-				cadenceStr  string
-				eventLabel  string
-				eventDate   time.Time
-				expiresAt   time.Time
-				introCopy   string
+				invID        uuid.UUID
+				personID     uuid.UUID
+				leadID       uuid.UUID
+				templateID   uuid.UUID
+				cadenceStr   string
+				eventLabel   string
+				eventDate    time.Time
+				expiresAt    time.Time
+				introCopy    string
 				templateName string
-				leadName    string
+				leadName     string
 			)
 			// Resolve only pre-submit invitations. The RLS USING
 			// accepts both pre- and post-submit shapes (see policy
@@ -251,6 +253,13 @@ func (s *RespondService) Submit(
 	requestID := uuid.New()
 	err = runTx(ctx, s.ResponderPool, PulseTokenVerifierPersonID, "pulse_submit", requestID,
 		func(tx pgx.Tx) error {
+			// PR B: bind the encryption key via app.coaching_key so
+			// the free-text pgp_sym_encrypt call below references it
+			// via current_setting() instead of taking it as a SQL
+			// bind parameter.
+			if err := audit.BindCoachingKey(ctx, tx, s.EncryptionKey); err != nil {
+				return err
+			}
 			// Lock + verify the invitation in the same tx that does
 			// the UPDATE + INSERTs. SELECT FOR UPDATE NOWAIT
 			// prevents a concurrent submit racing in: the first
@@ -292,7 +301,7 @@ func (s *RespondService) Submit(
 				return fmt.Errorf("load questions: %w", err)
 			}
 			var (
-				qByID    = make(map[uuid.UUID]struct {
+				qByID = make(map[uuid.UUID]struct {
 					Kind     QuestionKind
 					Required bool
 				})
@@ -386,8 +395,8 @@ func (s *RespondService) Submit(
 					if _, err := tx.Exec(ctx, `
 						INSERT INTO pulse_responses
 							(invitation_id, question_id, value_encrypted, submitted_at)
-						VALUES ($1, $2, pgp_sym_encrypt($3, $4), $5)`,
-						invID, a.QuestionID, *a.FreeText, s.EncryptionKey, now,
+						VALUES ($1, $2, pgp_sym_encrypt($3, current_setting('app.coaching_key')), $4)`,
+						invID, a.QuestionID, *a.FreeText, now,
 					); err != nil {
 						return fmt.Errorf("insert free_text response: %w", err)
 					}

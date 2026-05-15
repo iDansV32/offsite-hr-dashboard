@@ -340,18 +340,21 @@ func ReadForRedactionReview(
 			justification string
 		)
 		err := runTx(ctx, pool, req.ActorID, "note_redact", req.RequestID, func(tx pgx.Tx) error {
+			if err := audit.BindCoachingKey(ctx, tx, req.EncryptionKey); err != nil {
+				return err
+			}
 			if err := tx.QueryRow(ctx, `
-				SELECT pgp_sym_decrypt(body, $2)
+				SELECT pgp_sym_decrypt(body, current_setting('app.coaching_key'))
 				FROM coaching_notes
 				WHERE timeline_entry_id = $1`,
-				pending.TimelineEntryID, req.EncryptionKey,
+				pending.TimelineEntryID,
 			).Scan(&body); err != nil {
 				return fmt.Errorf("decrypt body: %w", err)
 			}
 			if len(justCipher) > 0 {
 				if err := tx.QueryRow(ctx,
-					`SELECT pgp_sym_decrypt($1::bytea, $2)`,
-					justCipher, req.EncryptionKey,
+					`SELECT pgp_sym_decrypt($1::bytea, current_setting('app.coaching_key'))`,
+					justCipher,
 				).Scan(&justification); err != nil {
 					return fmt.Errorf("decrypt justification: %w", err)
 				}
@@ -519,6 +522,9 @@ func RejectRedactionRequest(
 
 	var resolutionID uuid.UUID
 	err = runTx(ctx, pool, req.ActorID, "note_redact", req.RequestID, func(tx pgx.Tx) error {
+		if err := audit.BindCoachingKey(ctx, tx, req.EncryptionKey); err != nil {
+			return err
+		}
 		resolutionID = uuid.New()
 		// Notes are encrypted with pgp_sym_encrypt only when the
 		// caller supplied a non-empty string; for the empty case we
@@ -536,10 +542,10 @@ func RejectRedactionRequest(
 			VALUES ($1, $2, $3, 'rejected',
 			        $4,
 			        CASE WHEN $5::text IS NULL THEN NULL
-			             ELSE pgp_sym_encrypt($5::text, $6) END)`,
+			             ELSE pgp_sym_encrypt($5::text, current_setting('app.coaching_key')) END)`,
 			resolutionID, req.RedactionRequestID, req.ActorID,
 			req.Category,
-			notesArg, req.EncryptionKey,
+			notesArg,
 		)
 		if err != nil {
 			return fmt.Errorf("insert resolution: %w", err)

@@ -115,13 +115,13 @@ func (r RedactRequest) validate() error {
 // to extract subject_person_id and check the redaction state.
 //
 // Decisions:
-//   1. Actor.auth_active = true                 else DenyInactiveAuth
-//   2. Actor.role = policy_owner                else DenyPolicyReviewRequired
-//      (covers lead and admin attempts; both surface the same code per
-//      the fixture matrix)
-//   3. Record exists (visible under policy_owner SELECT) else DenyNoGrant
-//   4. Record not already redacted              else DenyPolicyReviewRequired
-//   5. otherwise                                → Allow
+//  1. Actor.auth_active = true                 else DenyInactiveAuth
+//  2. Actor.role = policy_owner                else DenyPolicyReviewRequired
+//     (covers lead and admin attempts; both surface the same code per
+//     the fixture matrix)
+//  3. Record exists (visible under policy_owner SELECT) else DenyNoGrant
+//  4. Record not already redacted              else DenyPolicyReviewRequired
+//  5. otherwise                                → Allow
 func decideRedact(
 	ctx context.Context,
 	pool *pgxpool.Pool,
@@ -223,6 +223,9 @@ func applyAuditedRedact(
 	subjectID uuid.UUID,
 ) error {
 	return runTx(ctx, pool, req.ActorID, "note_redact", req.RequestID, func(tx pgx.Tx) error {
+		if err := audit.BindCoachingKey(ctx, tx, req.EncryptionKey); err != nil {
+			return err
+		}
 		ct, err := tx.Exec(ctx, `
 			UPDATE timeline_entries
 			SET redacted_at = NOW(), redacted_by = $2
@@ -271,10 +274,10 @@ func applyAuditedRedact(
 				VALUES ($1, $2, 'redacted',
 				        $3,
 				        CASE WHEN $4::text IS NULL THEN NULL
-				             ELSE pgp_sym_encrypt($4::text, $5) END)`,
+				             ELSE pgp_sym_encrypt($4::text, current_setting('app.coaching_key')) END)`,
 				req.RedactionRequestID, req.ActorID,
 				req.ResolutionCategory,
-				notesArg, req.EncryptionKey,
+				notesArg,
 			)
 			if err != nil {
 				return fmt.Errorf("insert resolution: %w", err)
