@@ -161,6 +161,32 @@ type OrphanRow struct {
 	Outcome    string // for write rows
 }
 
+// successfulWriteOutcomes is the explicit list of audit.write_outcome
+// values where the row claims a real write happened against a real
+// resource and therefore record_id must resolve.
+//
+// Derivation (from migrations 005/008/012):
+//   - 'created'          ← INSERT succeeded; record_id is the new row's id.
+//   - 'redacted'         ← tombstone UPDATE succeeded; record_id is the redacted row's id.
+//   - 'rejected_request' ← redaction-review reject UPDATE succeeded; record_id is the underlying timeline_entry id.
+//
+// Intentionally excluded:
+//   - 'create_failed' — write was attempted, then failed; the
+//     audit row's record_id was pre-allocated but the canonical row
+//     may not exist. Including this would produce a flood of
+//     false positives. Pinned by
+//     TestScanOrphanedAuditRecordIDs_WriteAttemptsCreateFailedExcluded.
+//   - 'denied' — deny path; record_id is a placeholder representing
+//     intent ("what the actor tried to write"), not a real record.
+//
+// Adding a new outcome to audit.write_outcome (via migration) is a
+// code-review touchpoint: if the new outcome represents a
+// successful write against a resolvable id, add it here. The
+// migration's CHECK constraint already pairs allow/deny with the
+// outcome set, so the source of truth for "what does success look
+// like" is shared with the schema.
+var successfulWriteOutcomes = []string{"created", "redacted", "rejected_request"}
+
 // ScanOrphanedAuditRecordIDs scans both audit tables for rows
 // whose (record_type, record_id) does not resolve to a real
 // backing record. Sentinel entries (sentinelRecordIDs) are
@@ -173,11 +199,14 @@ type OrphanRow struct {
 //
 // Scope:
 //   - read_authorization_decisions: decision LIKE 'allow%' AND record_id IS NOT NULL.
-//   - audit.write_attempts:         outcome::text = 'created'  AND record_id IS NOT NULL.
+//   - audit.write_attempts:         decision LIKE 'allow%' AND outcome IN
+//     (successfulWriteOutcomes) AND record_id IS NOT NULL.
 //
-// Deny rows and not-created writes are not scanned: their
-// record_id is a placeholder representing "what the actor tried
-// to access," not "what the actor read/wrote."
+// Deny rows, not-allowed writes, and create_failed rows are not
+// scanned: their record_id is a placeholder representing "what
+// the actor tried to write," not "what the actor wrote." See
+// successfulWriteOutcomes for the explicit allowlist and why each
+// excluded outcome is excluded.
 //
 // Pool contract: this function MUST be called with an
 // hr_dashboard_migration connection. The app role has no SELECT
@@ -244,10 +273,20 @@ func ScanOrphanedAuditRecordIDs(ctx context.Context, pool *pgxpool.Pool) ([]Orph
 	}
 
 	// ---- audit.write_attempts ----
+	//
+	// Scope here is decision LIKE 'allow%' AND outcome ∈ successfulWriteOutcomes.
+	// outcome='create_failed' is excluded (the row may not exist),
+	// outcome='denied' is excluded (record_id is a placeholder).
+	// The filter is built from the package-level successfulWriteOutcomes
+	// constant so adding a new success outcome is a one-place change.
 	wrows, err := pool.Query(ctx, `
 		SELECT request_id, record_type::text, record_id, outcome::text
 		FROM audit.write_attempts
-		WHERE outcome::text = 'created' AND record_id IS NOT NULL`)
+		WHERE decision::text LIKE 'allow%'
+		  AND outcome::text = ANY($1)
+		  AND record_id IS NOT NULL`,
+		successfulWriteOutcomes,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("audit: scan write_attempts: %w", err)
 	}
