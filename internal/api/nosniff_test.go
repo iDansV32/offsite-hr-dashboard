@@ -170,3 +170,90 @@ func TestAPIResponses_Nosniff_HandlerNotFound(t *testing.T) {
 		t.Errorf("X-Content-Type-Options on %d = %q, want nosniff", resp.StatusCode, got)
 	}
 }
+
+// TestAPIResponses_Nosniff_ServeMuxRedirects pins the
+// post-revision-2 behaviour: stdlib http.ServeMux issues
+// canonicalization 307s for non-canonical /api paths BEFORE
+// the registered /api/ handler runs. Without an OUTER
+// nosniff wrap on the whole mux, those 307s would lack the
+// header. The apiPrefixNosniffMiddleware on Server.Handler()'s
+// return value catches them.
+//
+// We disable redirect following so the test sees the 307
+// directly. Without that, http.DefaultClient would chase the
+// redirect to /api/me which hits a different code path.
+func TestAPIResponses_Nosniff_ServeMuxRedirects(t *testing.T) {
+	srv, _ := newTestServer(t)
+
+	client := &http.Client{
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	cases := []struct {
+		name string
+		path string
+	}{
+		// `GET /api` → 307 /api/. ServeMux pattern is /api/;
+		// the bare /api gets a canonicalization redirect.
+		{"bare prefix /api", "/api"},
+		// Non-canonical paths that ServeMux canonicalizes via
+		// 307 before dispatch.
+		{"double slash /api//me", "/api//me"},
+		// Path with .. — stdlib cleans before dispatch.
+		{"dotdot /api/../api/me", "/api/../api/me"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest("GET", srv.URL+tc.path, nil)
+			if err != nil {
+				t.Fatalf("new request: %v", err)
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatalf("do: %v", err)
+			}
+			defer resp.Body.Close()
+
+			// We don't require exactly 307 — different stdlib
+			// versions may emit 301 or 308 for certain shapes —
+			// but it MUST be a redirect class (3xx) AND it MUST
+			// carry nosniff.
+			if resp.StatusCode < 300 || resp.StatusCode >= 400 {
+				t.Fatalf("path=%q: status %d, expected 3xx redirect (ServeMux canonicalization)", tc.path, resp.StatusCode)
+			}
+			if got := resp.Header.Get("X-Content-Type-Options"); got != "nosniff" {
+				t.Errorf("path=%q (%d redirect): X-Content-Type-Options = %q, want nosniff (Doc 1 PR C revision 2: ServeMux pre-dispatch redirects must carry nosniff)",
+					tc.path, resp.StatusCode, got)
+			}
+		})
+	}
+}
+
+// TestAPIResponses_Nosniff_NonAPIRoutesNotAffected: a request
+// to a non-API surface (/healthz) must NOT have nosniff
+// applied. The /api nosniff invariant is narrowly scoped;
+// other surfaces have their own decisions (or none yet).
+//
+// This test is what catches a future regression that
+// over-broadens the prefix check.
+func TestAPIResponses_Nosniff_NonAPIRoutesNotAffected(t *testing.T) {
+	srv, _ := newTestServer(t)
+
+	// /healthz is a public liveness route, returns 200 with no
+	// auth required. It's outside the /api surface so the
+	// nosniff wrap should NOT touch it.
+	resp, err := http.Get(srv.URL + "/healthz")
+	if err != nil {
+		t.Fatalf("GET /healthz: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if got := resp.Header.Get("X-Content-Type-Options"); got != "" {
+		t.Errorf("X-Content-Type-Options on /healthz = %q, want empty. The /api nosniff wrap must NOT apply to non-API routes; over-broadening the prefix check would pull /auth/login, /pulse/{token}, /healthz, etc. into the API invariant without an explicit decision.",
+			got)
+	}
+}

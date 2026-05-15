@@ -678,17 +678,17 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("POST /api/teams/{teamId}/pulses", s.handleBulkSendPulses)
 	apiMux.HandleFunc("GET  /api/pulse/templates", s.handleListPulseTemplates)
 
-	// PR C: apiNosniffMiddleware wraps the WHOLE /api chain so
-	// every response — including middleware-produced 401/403/
-	// 429/500 from RequireSession / RequireCSRFForWrites /
-	// RateLimitByActor / recoveryMiddleware — carries the
-	// X-Content-Type-Options: nosniff header. writeJSON
-	// covers handler-produced responses; this covers the
-	// middleware short-circuit gap.
-	apiChain := apiNosniffMiddleware(
-		s.auth.RequireSession(s.devAuthOn)(
-			s.auth.RequireCSRFForWrites(
-				s.writeLimiter.RateLimitByActor(apiMux))))
+	// PR C: /api chain wires RequireSession + CSRF + per-actor
+	// rate-limit around apiMux. The X-Content-Type-Options:
+	// nosniff header is NOT set here; it's applied at the
+	// outermost layer in apiPrefixNosniffMiddleware (see the
+	// return statement of this function) so the header lands
+	// on every API response — including the canonicalization
+	// 307s that the stdlib http.ServeMux emits BEFORE this
+	// chain runs (e.g. `GET /api` → 307 to /api/).
+	apiChain := s.auth.RequireSession(s.devAuthOn)(
+		s.auth.RequireCSRFForWrites(
+			s.writeLimiter.RateLimitByActor(apiMux)))
 	mux.Handle("/api/", apiChain)
 
 	// Pulse (M3.2a) — UNAUTHENTICATED contractor surface. Outside
@@ -739,7 +739,17 @@ func (s *Server) Handler() http.Handler {
 	// itself is straight-line code; a panic there is virtually
 	// impossible, and we accept that risk to avoid the alternative
 	// (status=0 / status=200 on every panic).
-	return auth.RequestLogMiddleware(recoveryMiddleware(mux))
+	//
+	// PR C revision 2: apiPrefixNosniffMiddleware sits at the
+	// OUTERMOST layer so X-Content-Type-Options: nosniff lands
+	// on every API response — including the stdlib
+	// http.ServeMux canonicalization 307s (`GET /api` →
+	// /api/, `GET /api//me` → /api/me, `GET /api/../api/me` →
+	// /api/me) that fire BEFORE the registered /api/ handler
+	// runs. The middleware checks isAPIPath(r.URL.Path) so
+	// non-API surfaces (/auth/login, /pulse/{token}, /healthz,
+	// static files) are not affected.
+	return apiPrefixNosniffMiddleware(auth.RequestLogMiddleware(recoveryMiddleware(mux)))
 }
 
 // spaFallbackHandler wraps the embedded static-file server with a

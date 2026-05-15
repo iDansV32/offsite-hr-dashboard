@@ -7,72 +7,169 @@ import (
 	"testing"
 )
 
-// nosniff_internal_test.go — M5.x PR C revision.
+// nosniff_internal_test.go — M5.x PR C.
 //
 // Pure-Go (no DB, no httptest server) coverage of
-// apiNosniffMiddleware. The integration tests in
-// nosniff_test.go pin end-to-end behaviour against the live
-// /api chain; this file pins the helper's contract on its own
-// so a regression in the wiring fails at the unit level too.
+// apiPrefixNosniffMiddleware + isAPIPath. The integration
+// tests in nosniff_test.go pin end-to-end behaviour against
+// the live mux; this file pins the helper's contract on its
+// own so a regression in the wiring fails at the unit level
+// too.
 //
-// The middleware must set X-Content-Type-Options: nosniff on
-// EVERY response, regardless of what the inner handler does.
-// Five status classes are exercised: the middleware short-
-// circuit triplet (401, 403, 429), recoveryMiddleware's 500
-// path, and handler-success 200.
+// The middleware must:
+//
+//   * Set X-Content-Type-Options: nosniff for any request
+//     addressed to /api (the bare prefix) or /api/<anything>,
+//     INCLUDING non-canonical paths the stdlib http.ServeMux
+//     redirects with a 307 before dispatch.
+//   * NOT set the header for non-API paths, so /auth/login,
+//     /pulse/{token}, /healthz, etc. are not pulled into the
+//     API invariant without an explicit decision.
+//   * Preserve every other header the inner handler writes.
+//   * Propagate panics — recovery is a separate middleware's
+//     job; this one stays narrow.
 
-func TestAPINosniffMiddleware_Synthetic_AllStatusCodes(t *testing.T) {
-	cases := []struct {
-		name   string
-		status int
-	}{
-		{"200_success", http.StatusOK},
-		{"401_unauthorized_from_session_check", http.StatusUnauthorized},
-		{"403_forbidden_from_csrf_check", http.StatusForbidden},
-		{"429_too_many_requests_from_rate_limit", http.StatusTooManyRequests},
-		{"500_internal_server_error_from_panic_recovery", http.StatusInternalServerError},
+// TestAPIPrefixNosniffMiddleware_SetsForAPIPaths drives the
+// middleware with the five status classes the chain can
+// produce (200, 401, 403, 429, 500) AND with the canonical +
+// non-canonical /api paths that should attract the header.
+// The outer middleware does NOT care about status code; it
+// sets the header before the inner handler runs.
+func TestAPIPrefixNosniffMiddleware_SetsForAPIPaths(t *testing.T) {
+	apiPaths := []string{
+		"/api",                          // bare prefix; ServeMux 307s this to /api/
+		"/api/",                         // canonical /api/ root
+		"/api/me",                       // canonical handler path
+		"/api/me/profile",               // nested handler path
+		"/api//me",                      // non-canonical; ServeMux 307s
+		"/api/../api/me",                // non-canonical; ServeMux 307s
+		"/api/contractors/123/timeline", // deep path
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				// Synthetic inner handler that mimics a
-				// middleware writer: sets a content type,
-				// writes a status, writes a body. Critically
-				// does NOT set nosniff itself — the wrap is
-				// what's supposed to set it.
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(tc.status)
-				_, _ = w.Write([]byte(`{"code":"x","message":"x"}`))
-			})
+	statuses := []int{
+		http.StatusOK,
+		http.StatusUnauthorized,
+		http.StatusForbidden,
+		http.StatusTooManyRequests,
+		http.StatusTemporaryRedirect,
+		http.StatusInternalServerError,
+	}
+	for _, path := range apiPaths {
+		for _, status := range statuses {
+			t.Run(path+"_"+http.StatusText(status), func(t *testing.T) {
+				next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(status)
+					_, _ = w.Write([]byte(`{}`))
+				})
+				wrapped := apiPrefixNosniffMiddleware(next)
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest("GET", path, nil)
+				wrapped.ServeHTTP(rec, req)
 
-			wrapped := apiNosniffMiddleware(next)
+				if rec.Code != status {
+					t.Errorf("status = %d, want %d", rec.Code, status)
+				}
+				if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+					t.Errorf("path=%q status=%d: X-Content-Type-Options = %q, want nosniff", path, status, got)
+				}
+			})
+		}
+	}
+}
+
+// TestAPIPrefixNosniffMiddleware_SkipsNonAPIPaths asserts the
+// middleware does NOT set nosniff for paths outside the /api
+// surface. Adding the header to those surfaces is a separate
+// decision; the middleware stays narrow so non-API routes
+// don't get accidentally pulled into the invariant.
+func TestAPIPrefixNosniffMiddleware_SkipsNonAPIPaths(t *testing.T) {
+	nonAPIPaths := []string{
+		"/",                  // root
+		"/index.html",        // static
+		"/auth/login",        // OAuth
+		"/auth/callback",     // OAuth
+		"/auth/logout",       // logout
+		"/pulse/some-token",  // unauthenticated contractor surface
+		"/invite/some-token", // unauthenticated invite landing
+		"/healthz",           // liveness
+		"/readyz",            // readiness
+		"/apifoo",            // similar prefix but NOT /api: must not match
+		"/api-docs",          // ditto
+		"/apiv2/me",          // ditto
+	}
+	for _, path := range nonAPIPaths {
+		t.Run(path, func(t *testing.T) {
+			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			})
+			wrapped := apiPrefixNosniffMiddleware(next)
 			rec := httptest.NewRecorder()
-			req := httptest.NewRequest("GET", "/api/anything", nil)
+			req := httptest.NewRequest("GET", path, nil)
 			wrapped.ServeHTTP(rec, req)
 
-			if rec.Code != tc.status {
-				t.Errorf("status = %d, want %d", rec.Code, tc.status)
-			}
-			if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
-				t.Errorf("X-Content-Type-Options = %q, want nosniff (the middleware MUST set this even when the inner handler doesn't)", got)
+			if got := rec.Header().Get("X-Content-Type-Options"); got != "" {
+				t.Errorf("path=%q: X-Content-Type-Options = %q, want empty (non-API path should not be pulled into the API nosniff invariant)", path, got)
 			}
 		})
 	}
 }
 
-// TestAPINosniffMiddleware_PreservesInnerHeaders: setting
+// TestIsAPIPath pins the path classification table directly so
+// a regression in the helper fails at the smallest scope.
+func TestIsAPIPath(t *testing.T) {
+	cases := []struct {
+		path string
+		want bool
+	}{
+		// API surface — true.
+		{"/api", true},
+		{"/api/", true},
+		{"/api/me", true},
+		{"/api/me/profile", true},
+		{"/api//me", true},       // non-canonical
+		{"/api/../api/me", true}, // non-canonical (raw path)
+		{"/api/contractors/x", true},
+		// Non-API — false.
+		{"", false},
+		{"/", false},
+		{"/auth/login", false},
+		{"/auth/callback", false},
+		{"/pulse/some-token", false},
+		{"/invite/some-token", false},
+		{"/healthz", false},
+		{"/readyz", false},
+		{"/index.html", false},
+		// Substring lookalikes — false. These would slip past a
+		// naive `strings.HasPrefix(path, "/api")` check; the
+		// `== "/api" || HasPrefix(path, "/api/")` shape rejects
+		// them correctly.
+		{"/apifoo", false},
+		{"/api-docs", false},
+		{"/apiv2/me", false},
+		{"/apib", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.path, func(t *testing.T) {
+			if got := isAPIPath(tc.path); got != tc.want {
+				t.Errorf("isAPIPath(%q) = %v, want %v", tc.path, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestAPIPrefixNosniffMiddleware_PreservesInnerHeaders: setting
 // nosniff must not clobber other headers the inner handler
 // writes. Spot-checked with Content-Type (the one writeJSON
 // sets) plus a representative custom header.
-func TestAPINosniffMiddleware_PreservesInnerHeaders(t *testing.T) {
+func TestAPIPrefixNosniffMiddleware_PreservesInnerHeaders(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/jpeg")
 		w.Header().Set("X-Request-Id", "test-123")
 		w.WriteHeader(http.StatusOK)
 	})
-	wrapped := apiNosniffMiddleware(next)
+	wrapped := apiPrefixNosniffMiddleware(next)
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest("GET", "/api/anything", nil)
+	req := httptest.NewRequest("GET", "/api/profile-photos/x/y.jpg", nil)
 	wrapped.ServeHTTP(rec, req)
 
 	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
@@ -86,23 +183,23 @@ func TestAPINosniffMiddleware_PreservesInnerHeaders(t *testing.T) {
 	}
 }
 
-// TestAPINosniffMiddleware_PanicPropagates: the nosniff
-// middleware does NOT swallow panics — that's recoveryMiddleware's
-// job. We assert the panic propagates so the test would catch
-// any future "while we're here, let me also recover" creep that
-// would interfere with the panic-recovery semantics.
-func TestAPINosniffMiddleware_PanicPropagates(t *testing.T) {
+// TestAPIPrefixNosniffMiddleware_PanicPropagates: the nosniff
+// middleware does NOT swallow panics — that's
+// recoveryMiddleware's job. The test asserts the panic
+// propagates so a future "while we're here, recover too"
+// change would fail loudly here.
+func TestAPIPrefixNosniffMiddleware_PanicPropagates(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		panic(errors.New("boom"))
 	})
-	wrapped := apiNosniffMiddleware(next)
+	wrapped := apiPrefixNosniffMiddleware(next)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest("GET", "/api/anything", nil)
 
 	defer func() {
 		rec := recover()
 		if rec == nil {
-			t.Errorf("apiNosniffMiddleware swallowed a panic from the inner handler; that's recoveryMiddleware's responsibility, not this one")
+			t.Errorf("apiPrefixNosniffMiddleware swallowed a panic from the inner handler; that's recoveryMiddleware's responsibility, not this one")
 		}
 	}()
 	wrapped.ServeHTTP(rec, req)
