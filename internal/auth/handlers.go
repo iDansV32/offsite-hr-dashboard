@@ -146,10 +146,7 @@ func (h *Handlers) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	returnTo := r.URL.Query().Get("return_to")
-	if returnTo == "" || !strings.HasPrefix(returnTo, "/") {
-		returnTo = "/"
-	}
+	returnTo := sanitizeReturnTo(r.URL.Query().Get("return_to"))
 
 	rawState, rawNonce, err := h.OAuthStates.Issue(r.Context(), returnTo, h.Cfg.OAuthStateTTL)
 	if err != nil {
@@ -250,9 +247,7 @@ func (h *Handlers) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	setSessionCookie(w, h.Cfg, rawToken, sess.AbsoluteExpiresAt)
 
-	if returnTo == "" || !strings.HasPrefix(returnTo, "/") {
-		returnTo = "/"
-	}
+	returnTo = sanitizeReturnTo(returnTo)
 	http.Redirect(w, r, returnTo, http.StatusFound)
 }
 
@@ -270,23 +265,23 @@ func (h *Handlers) enforceIdentityPolicy(claims *TokenClaims) error {
 }
 
 // resolveIdentity implements the link policy:
-//   1. Lookup by (provider, sub). If found, refresh email snapshot
-//      and last_seen_at, return.
-//   2. Otherwise, attempt one-time link-by-email to an existing
-//      people row that has no existing google identity AND
-//      auth_active=true.
-//   3. Otherwise, attempt the pending-invite claim (M5.1 A1) — a
-//      DEDICATED branch that links a Google identity to a
-//      pre-created auth_active=false invitee. The branch only
-//      activates when PendingInviteClaim is wired. People are
-//      never auto-created.
-//   4. Otherwise: ErrIdentityNotLinked.
+//  1. Lookup by (provider, sub). If found, refresh email snapshot
+//     and last_seen_at, return.
+//  2. Otherwise, attempt one-time link-by-email to an existing
+//     people row that has no existing google identity AND
+//     auth_active=true.
+//  3. Otherwise, attempt the pending-invite claim (M5.1 A1) — a
+//     DEDICATED branch that links a Google identity to a
+//     pre-created auth_active=false invitee. The branch only
+//     activates when PendingInviteClaim is wired. People are
+//     never auto-created.
+//  4. Otherwise: ErrIdentityNotLinked.
 //
 // Branches 2 and 3 are DELIBERATELY distinct:
-//   * Branch 2 (LinkByEmail) only matches auth_active=true rows,
+//   - Branch 2 (LinkByEmail) only matches auth_active=true rows,
 //     so a stranger with a victim's email can't displace any
 //     existing identity.
-//   * Branch 3 (PendingInviteClaim) only matches rows that have a
+//   - Branch 3 (PendingInviteClaim) only matches rows that have a
 //     pending account_invites row — meaning the email was
 //     pre-vouched by an admin / invite_manager / lead. The claim
 //     does the auth_active flip + invite-status flip atomically.
@@ -379,6 +374,63 @@ func (h *Handlers) HandleLogout(w http.ResponseWriter, r *http.Request) {
 // Helpers
 // ----------------------------------------------------------------------------
 
+// sanitizeReturnTo validates a post-login redirect target. Returns the
+// input unchanged when it is a safe app-local relative path; returns
+// "/" otherwise.
+//
+// Safe means ALL of:
+//   - non-empty
+//   - starts with exactly one leading "/" (rejects "//evil.example",
+//     which http.Redirect would honour as a scheme-relative URL
+//     and use to bounce the user off-domain after authentication)
+//   - contains no backslashes (some browsers normalise "\" to "/",
+//     turning "/\evil.example" into a scheme-relative redirect)
+//   - contains no ASCII control characters (CR/LF/NUL/etc., which can
+//     smuggle headers via http.Redirect's Location value)
+//   - parses as a URL with empty Scheme and empty Host
+//
+// PR A: previously this gate was strings.HasPrefix(returnTo, "/"),
+// which accepted "//evil.example" — a scheme-relative URL that
+// http.Redirect sends off-site. That is an open-redirect on the
+// post-authentication boundary and a phishing primer.
+func sanitizeReturnTo(returnTo string) string {
+	const fallback = "/"
+	if returnTo == "" {
+		return fallback
+	}
+	// Reject scheme-relative ("//...") explicitly. strings.HasPrefix
+	// must match exactly one leading slash.
+	if !strings.HasPrefix(returnTo, "/") || strings.HasPrefix(returnTo, "//") {
+		return fallback
+	}
+	// Reject backslashes — some clients fold these to "/", which can
+	// reconstruct a scheme-relative redirect from a single-slash input.
+	if strings.ContainsRune(returnTo, '\\') {
+		return fallback
+	}
+	// Reject ASCII control characters. http.Redirect copies the
+	// Location header verbatim; CR/LF here would split headers.
+	for _, r := range returnTo {
+		if r < 0x20 || r == 0x7f {
+			return fallback
+		}
+	}
+	// Parse as a URL and require it to be purely relative — no
+	// Scheme, no Host. This catches stranger encodings that the
+	// string checks above don't.
+	parsed, err := url.Parse(returnTo)
+	if err != nil {
+		return fallback
+	}
+	if parsed.Scheme != "" || parsed.Host != "" {
+		return fallback
+	}
+	if !strings.HasPrefix(parsed.Path, "/") {
+		return fallback
+	}
+	return returnTo
+}
+
 // LookupSessionActor resolves a request to a SessionActor by reading
 // the session cookie, looking up the session row, and joining to the
 // person + identity for the display fields. Used by the auth
@@ -405,4 +457,3 @@ func (h *Handlers) LookupSessionActor(ctx context.Context, sessionCookieValue st
 	}
 	return actor, nil
 }
-

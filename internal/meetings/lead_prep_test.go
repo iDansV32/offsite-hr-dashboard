@@ -129,7 +129,7 @@ func TestParseAndValidateLeadPrep_InvalidJSON(t *testing.T) {
 	cases := []string{
 		`{`,
 		`not json at all`,
-		`[]`,                  // array, not object
+		`[]`,                                    // array, not object
 		`{"client_signals": "should be array"}`, // wrong type
 	}
 	for _, c := range cases {
@@ -984,8 +984,9 @@ func TestReadLatestLeadPrep_HappyPath(t *testing.T) {
 		t.Fatalf("Generate: %v", err)
 	}
 
+	readReqID := uuid.New()
 	readOut, err := meetings.ReadLatestLeadPrep(ctx, h.App, meetings.ReadLatestLeadPrepInput{
-		ActorID: s.leadID, MeetingID: meetingID, RequestID: uuid.New(),
+		ActorID: s.leadID, MeetingID: meetingID, RequestID: readReqID,
 		EncryptionKey: key,
 	})
 	if err != nil {
@@ -1001,6 +1002,46 @@ func TestReadLatestLeadPrep_HappyPath(t *testing.T) {
 	if len(readOut.Review.ClientSignals) != len(genOut.Review.ClientSignals) {
 		t.Errorf("ClientSignals len: read=%d, gen=%d",
 			len(readOut.Review.ClientSignals), len(genOut.Review.ClientSignals))
+	}
+
+	// PR A regression guard: the audit authorization row's record_id
+	// must equal the actual meeting_call_reviews.id loaded by the
+	// read, NOT the meeting_records.id the caller hands in. The
+	// audit row's record_type is meeting_call_review; pointing at a
+	// meeting_record id would corrupt the audit trail's "what was
+	// read" claim.
+	var authRecordID uuid.UUID
+	var authRecordType string
+	if err := h.Migration.QueryRow(ctx, `
+		SELECT record_id, record_type::text
+		FROM audit.read_authorization_decisions
+		WHERE request_id = $1`, readReqID,
+	).Scan(&authRecordID, &authRecordType); err != nil {
+		t.Fatalf("query audit authorization row: %v", err)
+	}
+	if authRecordType != "meeting_call_review" {
+		t.Errorf("audit record_type: got %q, want meeting_call_review", authRecordType)
+	}
+	if authRecordID != genOut.ReviewID {
+		t.Errorf("audit record_id: got %s, want %s (meeting_call_reviews.id)",
+			authRecordID, genOut.ReviewID)
+	}
+	if authRecordID == meetingID {
+		t.Errorf("audit row still points at meeting_records.id %s — lead-prep audit regression",
+			meetingID)
+	}
+	// And the paired delivery row exists for the same request_id —
+	// audit-package invariant that one allow yields exactly one
+	// delivery event.
+	var deliveryCount int
+	if err := h.Migration.QueryRow(ctx, `
+		SELECT count(*) FROM audit.read_delivery_results
+		WHERE request_id = $1`, readReqID,
+	).Scan(&deliveryCount); err != nil {
+		t.Fatalf("query audit delivery row: %v", err)
+	}
+	if deliveryCount != 1 {
+		t.Errorf("delivery rows for request: got %d, want 1", deliveryCount)
 	}
 }
 
