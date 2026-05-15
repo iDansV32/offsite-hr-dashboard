@@ -168,68 +168,97 @@ func (s *Server) handleUploadMyProfilePhoto(w http.ResponseWriter, r *http.Reque
 func (s *Server) handleServeProfilePhoto(w http.ResponseWriter, r *http.Request) {
 	actor, _ := actorFromContext(r.Context())
 
+	// (1) Parse personID. A malformed UUID is junk-shape —
+	// not "intent to access a specific resource" — so we
+	// 404 fast with no audit row. Consistent with the PR A
+	// principle that audit captures intent, not noise.
 	personID, err := uuid.Parse(r.PathValue("personId"))
 	if err != nil {
 		writeNotFound(w)
 		return
 	}
+
+	// (2) PR C: audit gate runs IMMEDIATELY after personID
+	// parses, BEFORE any structural shape check on the
+	// filename. Pre-PR-C the regex check at step (3) fired
+	// first; a junk-filename request 404'd instantly while
+	// a wrong-person request 404'd only after the DB
+	// roundtrip below. Same uniform 404 body either way, but
+	// the timing-shape distinguished "no such file" from
+	// "you can't see this person," letting an attacker
+	// iterate (personID, plausible-filename) tuples to
+	// discover which contractors live in the lead's
+	// stewardship. Threat model v1.4 "(M5.x PR C) profile-
+	// photo 404 oracle."
+	//
+	// Every subsequent denial path (regex fail, stored-URL
+	// mismatch, file-open fail) now takes the same code path
+	// — the audited call has already happened — so the
+	// timing-shape is uniform regardless of which downstream
+	// check rejects.
+	//
+	// Self-reads short-circuit inside ReadPersonProfileAudited
+	// (the actor reading their own profile doesn't audit).
+	profile, err := profiles.ReadPersonProfileAudited(
+		r.Context(), s.pool, actor.PersonID, uuid.New(), personID,
+	)
+	if err != nil {
+		writeNotFound(w)
+		return
+	}
+
+	// (3) Structural shape: the filename path component must
+	// look like {32-64-hex}.jpg. profilemedia.Open enforces
+	// the same regex; checking here lets us 404 cleanly
+	// before opening any file handle.
 	filename := r.PathValue("filename")
-	// Hard regex floor: the path component must look like
-	// {32-64-hex}.jpg before we even consider opening it.
-	// profilemedia.Open enforces the same regex but checking
-	// here lets us 404 without an audit-row side effect when
-	// the request is structurally junk.
 	if filename == "" || !profileFilenameRE.MatchString(filename) {
 		writeNotFound(w)
 		return
 	}
 
-	// Authorization gate — calls the audited reader so a lead
-	// fetching a contractor's photo writes an audit row, same
-	// as a profile read.  Self short-circuits inside the
-	// audited wrapper, so the actor's own photo doesn't audit.
-	profile, err := profiles.ReadPersonProfileAudited(
-		r.Context(), s.pool, actor.PersonID, uuid.New(), personID,
-	)
-	if err != nil {
-		// Both invalid-input and not-found collapse to a
-		// uniform 404 here — the photo route doesn't
-		// distinguish "you can't see this person" from
-		// "no such file."
-		writeNotFound(w)
-		return
-	}
-
-	// Defense in depth: only serve the file the profile row
-	// is currently pointing at.  A cached deep-link to a
+	// (4) Defense in depth: only serve the file the profile
+	// row is currently pointing at. A cached deep-link to a
 	// prior upload returns 404 once the column is updated or
-	// cleared.  This is the "remove photo" guarantee.
+	// cleared. The "remove photo" guarantee. Migration 041
+	// also enforces this binding at the DB layer (the row
+	// can no longer reference another person's path), so
+	// this check is now redundant-by-design against a
+	// well-formed schema — kept as the runtime floor for
+	// any drift.
 	expected := "/api/profile-photos/" + personID.String() + "/" + filename
 	if profile.ProfilePhotoURL != expected {
 		writeNotFound(w)
 		return
 	}
 
+	// (5) Open the file. All errors collapse to 404; if the
+	// column says the file exists but the filesystem
+	// disagrees, that's an internal consistency bug, not
+	// something to surface to the requester.
 	rc, size, err := s.photoStore.Open(personID, filename)
 	if err != nil {
-		// All errors collapse to 404; if the column says the
-		// file exists but the filesystem disagrees, that's an
-		// internal consistency bug, not something to surface
-		// to the requester.
 		writeNotFound(w)
 		return
 	}
 	defer rc.Close()
 
+	// (6) Serve bytes. M5.x PR C: nosniff is explicit
+	// alongside the image/jpeg content type — without it a
+	// browser is free to MIME-sniff and reinterpret the
+	// bytes as HTML / script. The shared writeJSON helper
+	// sets nosniff on every JSON response; this is the one
+	// non-JSON response surface in the API and must set it
+	// explicitly.
 	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	// Profile photos are people-data: never store them on a
-	// shared cache.  private + a modest max-age keeps the
+	// shared cache. private + a modest max-age keeps the
 	// session-level repaints fast without leaking the bytes
 	// to any intermediary.
 	w.Header().Set("Cache-Control", "private, max-age=3600")
-	// Send the bytes.  io.Copy + a discard error: if the
-	// client disconnects mid-stream there's nothing useful
-	// to write.
+	// io.Copy + a discard error: if the client disconnects
+	// mid-stream there's nothing useful to write.
 	_, _ = io.Copy(w, rc)
 }

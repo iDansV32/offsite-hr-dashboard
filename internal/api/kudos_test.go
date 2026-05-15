@@ -198,7 +198,13 @@ func TestKudos_BodyTooLong_Rejected(t *testing.T) {
 }
 
 // TestKudos_AuthorCannotBeSpoofed: a body-supplied author is
-// silently ignored — the row is always authored by the actor.
+// rejected at decode time. Pre-PR-C the unknown fields
+// (author_id / authorId) were silently dropped and the row was
+// authored by the actor from context. Post-PR-C
+// (DisallowUnknownFields) the request is rejected with HTTP 400
+// before the binding layer is ever reached — the "client never
+// supplies author_id" principle is structurally enforced rather
+// than relying on Go's default-drop behavior.
 func TestKudos_AuthorCannotBeSpoofed(t *testing.T) {
 	srv, fx := newTestServer(t)
 	// L1 tries to post claiming to be L2.
@@ -207,12 +213,8 @@ func TestKudos_AuthorCannotBeSpoofed(t *testing.T) {
 		"author_id": fx.lead2.String(),
 		"authorId":  fx.lead2.String(),
 	})
-	if status != 201 {
-		t.Fatalf("status %d body=%s", status, body)
-	}
-	created := decodeKudosPost(t, body)
-	if created.AuthorID != fx.lead1.String() {
-		t.Errorf("author spoofed: got %q, want %s (lead1)", created.AuthorID, fx.lead1)
+	if status != 400 {
+		t.Fatalf("expected 400 (DisallowUnknownFields rejects author_id / authorId), got status %d body=%s", status, body)
 	}
 }
 

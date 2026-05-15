@@ -6,11 +6,21 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"offsite.com/hr-dashboard/internal/testharness"
 )
+
+// uniqueSuffix returns a short random tag so test rows that
+// reuse the testharness's no-truncate-between-runs pattern can
+// still seed unique external_identity values across successive
+// runs against the same DB.
+func uniqueSuffix(t *testing.T) string {
+	t.Helper()
+	return uuid.NewString()
+}
 
 // m4_profiles_schema_test.go — M4.2 slice B.
 //
@@ -361,6 +371,85 @@ func TestM4ProfilesSchema(t *testing.T) {
 		_, err = h.Migration.Exec(ctx, `UPDATE person_profiles SET profile_photo_url='ftp://example.com/img.png', updated_at=NOW(), updated_by=$1 WHERE person_id=$1`, person)
 		if err == nil {
 			t.Error("ftp:// photo URL should be refused by CHECK")
+		}
+	})
+
+	t.Run("photo_url CHECK row-binds managed-path to own person_id", func(t *testing.T) {
+		// M5.x PR C — migration 041 tightens the managed-path
+		// branch of person_profiles_photo_url_row_bound so
+		// the URL MUST match the row's own person_id. A
+		// plant-a-row write that points at another person's
+		// path is rejected at INSERT / UPDATE time.
+		//
+		// Use a random suffix so successive runs against the
+		// same DB don't collide on the people_external_identity
+		// unique constraint (testharness does not truncate
+		// between runs — every test name must be unique per
+		// run).
+		suffix := uniqueSuffix(t)
+		owner := seedProfilesPerson(t, h, "contractor", "M5.x PR C own-path "+suffix)
+		other := seedProfilesPerson(t, h, "contractor", "M5.x PR C other-path "+suffix)
+
+		// Build URLs Go-side to keep SQL parameter types
+		// unambiguous (pgx struggles to deduce types when the
+		// same $N is used as both UUID and text in one query).
+		ownPath := "/api/profile-photos/" + owner + "/abcdef0123456789abcdef0123456789.jpg"
+		ownPath2 := "/api/profile-photos/" + owner + "/new0123456789abcdef0123456789ff.jpg"
+		otherPath := "/api/profile-photos/" + other + "/abcdef0123456789abcdef0123456789.jpg"
+
+		// Own-path managed URL accepted.
+		mustExecMig(t, h.Migration, `
+			INSERT INTO person_profiles (person_id, profile_photo_url, updated_by)
+			VALUES ($1, $2, $1)`, owner, ownPath)
+
+		// Update to a different own-path managed URL accepted.
+		mustExecMig(t, h.Migration, `
+			UPDATE person_profiles
+			SET profile_photo_url = $2, updated_at = NOW(), updated_by = $1
+			WHERE person_id = $1`, owner, ownPath2)
+
+		// Other person's managed URL — REJECTED.
+		_, err := h.Migration.Exec(ctx, `
+			UPDATE person_profiles
+			SET profile_photo_url = $2, updated_at = NOW(), updated_by = $1
+			WHERE person_id = $1`, owner, otherPath)
+		if err == nil {
+			t.Error("managed URL pointing at OTHER person's path should be refused by CHECK (Doc 2 v1.4 plant-a-row mitigation)")
+		} else if !isCheckViolationLocal(err) {
+			t.Errorf("other-person managed URL: got %v, want check_violation", err)
+		}
+
+		// Bare '/api/profile-photos/<filename>' (no person_id segment) — REJECTED.
+		_, err = h.Migration.Exec(ctx, `
+			UPDATE person_profiles
+			SET profile_photo_url = '/api/profile-photos/abcdef0123456789abcdef0123456789.jpg',
+			    updated_at = NOW(), updated_by = $1
+			WHERE person_id = $1`, owner)
+		if err == nil {
+			t.Error("managed URL with no person_id segment should be refused by CHECK")
+		}
+
+		// '/api/profile-photos/' alone (no filename, no person_id) — REJECTED.
+		_, err = h.Migration.Exec(ctx, `
+			UPDATE person_profiles
+			SET profile_photo_url = '/api/profile-photos/',
+			    updated_at = NOW(), updated_by = $1
+			WHERE person_id = $1`, owner)
+		if err == nil {
+			t.Error("bare /api/profile-photos/ should be refused by CHECK")
+		}
+
+		// The constraint is named per Doc 3 v2.5: confirm it
+		// exists on the table with the expected name so a
+		// future migration that drops it (without replacing it)
+		// would fail this assertion loudly.
+		var constraintName string
+		if err := h.Migration.QueryRow(ctx, `
+			SELECT conname FROM pg_constraint
+			WHERE conrelid = 'person_profiles'::regclass
+			  AND conname = 'person_profiles_photo_url_row_bound'`,
+		).Scan(&constraintName); err != nil {
+			t.Errorf("expected constraint person_profiles_photo_url_row_bound on person_profiles, got query err: %v", err)
 		}
 	})
 

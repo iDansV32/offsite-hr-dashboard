@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -34,9 +33,9 @@ type bulkPulseRequest struct {
 }
 
 type bulkPulseResponse struct {
-	BatchID string                  `json:"batchId"`
-	Sent    []bulkPulseSentEntry    `json:"sent"`
-	Failed  []bulkPulseFailedEntry  `json:"failed"`
+	BatchID string                 `json:"batchId"`
+	Sent    []bulkPulseSentEntry   `json:"sent"`
+	Failed  []bulkPulseFailedEntry `json:"failed"`
 }
 
 type bulkPulseSentEntry struct {
@@ -76,8 +75,8 @@ func (s *Server) handleBulkSendPulses(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req bulkPulseRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeInvalidInput(w, "Body is not valid JSON.")
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 

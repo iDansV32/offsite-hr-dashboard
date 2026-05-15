@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -222,8 +221,8 @@ func (s *Server) handleCreateKudos(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req createKudosRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeInvalidInput(w, "invalid JSON body")
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 	in := team.CreateKudosInput{
@@ -284,14 +283,12 @@ func (s *Server) handleDeleteKudos(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req tombstoneKudosRequest
-	if r.ContentLength > 0 {
-		// Body is optional; only decode when the client sent one.
-		// An empty body is a valid "use the default reason"
-		// signal, not a 400.
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeInvalidInput(w, "invalid JSON body")
-			return
-		}
+	// Body is optional. PR C: empty body remains a valid
+	// "use the default reason" signal; a body that IS present
+	// must be valid JSON matching the schema.
+	if err := decodeJSONOptional(w, r, &req); err != nil {
+		writeDecodeError(w, err)
+		return
 	}
 
 	post, err := team.TombstoneKudos(r.Context(), s.pool, team.TombstoneKudosInput{
@@ -395,10 +392,10 @@ func roundOneDecimal(v float64) float64 {
 // on /api/team). Members of the team see the All Team aggregate
 // by default. memberId is lead-only:
 //
-//   * lead + valid teammate id → per-member metrics (mirrors
+//   - lead + valid teammate id → per-member metrics (mirrors
 //     the M3.2a per-contractor pulse view; no new audit purpose).
-//   * lead + non-team-member id → uniform 404.
-//   * contractor + any memberId → uniform 404 (§5.4 binding).
+//   - lead + non-team-member id → uniform 404.
+//   - contractor + any memberId → uniform 404 (§5.4 binding).
 //
 // Audits one team_view auth + delivery pair per fetch (A3).
 func (s *Server) handleGetTeamPulse(w http.ResponseWriter, r *http.Request) {

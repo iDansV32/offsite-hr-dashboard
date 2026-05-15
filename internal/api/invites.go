@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"errors"
 	"html"
 	"log/slog"
@@ -31,21 +30,21 @@ import (
 type createInviteRequest struct {
 	Email          string `json:"email"`
 	DisplayName    string `json:"displayName"`
-	Role           string `json:"role"`            // "contractor" | "lead" | "admin"
-	LeadID         string `json:"leadId"`          // required for contractor
-	InviterMessage string `json:"inviterMessage"`  // optional
+	Role           string `json:"role"`           // "contractor" | "lead" | "admin"
+	LeadID         string `json:"leadId"`         // required for contractor
+	InviterMessage string `json:"inviterMessage"` // optional
 }
 
 type createInviteResponse struct {
-	ID             string                  `json:"id"`
-	Status         string                  `json:"status"`
-	InviteeEmail   string                  `json:"inviteeEmail"`
-	InviteeDisplay string                  `json:"inviteeDisplay"`
-	Role           string                  `json:"role"`
-	CreatedAt      string                  `json:"createdAt"`
-	ExpiresAt      string                  `json:"expiresAt"`
-	Delivery       deliveryStatusJSON      `json:"delivery"`
-	PreviewURL     string                  `json:"previewUrl,omitempty"`
+	ID             string             `json:"id"`
+	Status         string             `json:"status"`
+	InviteeEmail   string             `json:"inviteeEmail"`
+	InviteeDisplay string             `json:"inviteeDisplay"`
+	Role           string             `json:"role"`
+	CreatedAt      string             `json:"createdAt"`
+	ExpiresAt      string             `json:"expiresAt"`
+	Delivery       deliveryStatusJSON `json:"delivery"`
+	PreviewURL     string             `json:"previewUrl,omitempty"`
 }
 
 type deliveryStatusJSON struct {
@@ -62,8 +61,8 @@ func (s *Server) handleCreateInvite(w http.ResponseWriter, r *http.Request) {
 	actor, _ := actorFromContext(r.Context())
 
 	var req createInviteRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeInvalidInput(w, "Body is not valid JSON.")
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 
@@ -214,7 +213,14 @@ func (s *Server) handleRevokeInvite(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req revokeInviteRequest
-	_ = json.NewDecoder(r.Body).Decode(&req) // best-effort
+	// PR C: body is optional (empty body falls back to the
+	// default revoke reason below). A body that IS present
+	// must be valid JSON matching the schema — no silent
+	// over-bind.
+	if err := decodeJSONOptional(w, r, &req); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
 	reason := strings.TrimSpace(req.Reason)
 	if reason == "" {
 		reason = "inviter_revoked"
@@ -358,8 +364,8 @@ func inviteLandingNeutralHTML() string {
 // invitePreviewURLAllowed mirrors pulsePreviewURLAllowed but for
 // the account-invite mailer. Returns true only when:
 //
-//   * HR_ENV is NOT production/prod, AND
-//   * The configured email.Mailer reports AllowsPreviewURL()=true.
+//   - HR_ENV is NOT production/prod, AND
+//   - The configured email.Mailer reports AllowsPreviewURL()=true.
 //
 // The handler short-circuits to false if the service or mailer
 // isn't wired.

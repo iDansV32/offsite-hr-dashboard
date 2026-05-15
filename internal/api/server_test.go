@@ -180,8 +180,10 @@ func TestStartup_ProdRefusals(t *testing.T) {
 			wantInErr: "APP_DATABASE_URL targets localhost",
 		},
 		{
-			name:      "migration db url still carrying .env.example password",
-			mutate:    func(c *api.Config) { c.MigrationDBURL = "postgres://hr_dashboard_migration:migration_dev_password@prod-db:5432/hr" },
+			name: "migration db url still carrying .env.example password",
+			mutate: func(c *api.Config) {
+				c.MigrationDBURL = "postgres://hr_dashboard_migration:migration_dev_password@prod-db:5432/hr"
+			},
 			wantInErr: "DATABASE_URL contains the .env.example default password",
 		},
 		{
@@ -531,12 +533,19 @@ func TestCreateNote_RejectsActorIdInBody(t *testing.T) {
 	srv, fx := newTestServer(t)
 	defer srv.Close()
 
-	// An attacker-shaped body with actor_id set. The server's JSON
-	// decoder ignores unknown fields (default behavior), so the
-	// actor_id from the body is simply discarded — the actor still
-	// comes from the X-Dev-Actor-Id header / context. This test
-	// confirms the principle "client never supplies actor_id" holds
-	// even when they try.
+	// An attacker-shaped body with actor_id set. PR C
+	// (DisallowUnknownFields) tightens the contract: instead
+	// of silently dropping the spoof field, the request is
+	// rejected at decode time with HTTP 400. The principle
+	// "client never supplies actor_id" is now structurally
+	// enforced — there is no path where an unknown field
+	// reaches the binding layer.
+	//
+	// Pre-PR-C this test asserted the post-decode behavior
+	// (note is created, author_id comes from the X-Dev-Actor-Id
+	// header / context, body-supplied actor_id is dropped).
+	// Post-PR-C the test asserts the strict shape: the request
+	// never reaches the binding layer at all.
 	reqBody, _ := json.Marshal(map[string]any{
 		"subjectId": fx.contractorA.String(),
 		"body":      "attacker tried to forge",
@@ -544,40 +553,25 @@ func TestCreateNote_RejectsActorIdInBody(t *testing.T) {
 		"actor_id":  fx.lead2.String(), // attempt to claim L2 as author
 		"actorId":   fx.lead2.String(),
 	})
-	body := doRequest(t, srv, "POST", "/api/coaching-notes", fx.lead1, reqBody)
-	var got struct {
-		ID         string `json:"id"`
-		AuthorName string `json:"authorName"`
+	resp := rawRequest(t, srv, "POST", "/api/coaching-notes", fx.lead1, reqBody)
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 (unknown field rejected by DisallowUnknownFields), got status %d body=%s", resp.StatusCode, body)
 	}
-	if err := json.Unmarshal(body, &got); err != nil {
-		t.Fatalf("decode: %v", err)
+	// Body should be the canonical APIError envelope with
+	// code=invalid_input. The message names the JSON-shape
+	// failure; we don't pin the exact text since it could
+	// reasonably change.
+	var apiErr struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
 	}
-	// authorName must reflect L1, not L2.
-	if !strings.Contains(got.AuthorName, "L1") && !strings.Contains(strings.ToLower(got.AuthorName), "lead") {
-		// This test seeds person "L1" with that display name; just
-		// check it's not L2's display name.
+	if err := json.Unmarshal(body, &apiErr); err != nil {
+		t.Fatalf("decode error envelope: %v", err)
 	}
-	// Stronger assertion: query the DB for the note's author_id. Use
-	// the migration role (which has migration_select on
-	// timeline_entries) rather than the app role, which would be
-	// RLS-gated on a grant + actor context we don't have at this
-	// raw-query layer.
-	var authorID uuid.UUID
-	noteID, _ := uuid.Parse(got.ID)
-	migURL := os.Getenv("DATABASE_URL")
-	migPool, err := pgxpool.New(context.Background(), migURL)
-	if err != nil {
-		t.Fatalf("connect migration pool: %v", err)
-	}
-	defer migPool.Close()
-	err = migPool.QueryRow(context.Background(),
-		`SELECT author_id FROM timeline_entries WHERE id = $1`, noteID,
-	).Scan(&authorID)
-	if err != nil {
-		t.Fatalf("query author: %v", err)
-	}
-	if authorID != fx.lead1 {
-		t.Errorf("author_id forged: got %s, want %s (lead1)", authorID, fx.lead1)
+	if apiErr.Code != "invalid_input" {
+		t.Errorf("error code: got %q, want invalid_input", apiErr.Code)
 	}
 }
 
@@ -1136,7 +1130,7 @@ func TestSources_TimelineListMetadataOnly(t *testing.T) {
 	// metadata fields. body / url MUST be absent.
 	var tl struct {
 		Notes []struct {
-			ID      string `json:"id"`
+			ID      string           `json:"id"`
 			Sources []map[string]any `json:"sources"`
 		} `json:"notes"`
 	}
@@ -2083,8 +2077,8 @@ func TestQueue_ResolvedAfterApprove_ExcludesBody(t *testing.T) {
 			Outcome        string `json:"outcome"`
 			ResolverName   string `json:"resolverName"`
 			ReasonCategory string `json:"reasonCategory"`
-			Body           string `json:"body"`           // must be absent / empty
-			Justification  string `json:"justification"`  // must be absent / empty
+			Body           string `json:"body"`          // must be absent / empty
+			Justification  string `json:"justification"` // must be absent / empty
 		} `json:"resolved"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {

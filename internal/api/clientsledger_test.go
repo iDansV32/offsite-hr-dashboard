@@ -115,16 +115,16 @@ func TestM4Clients_FlagGate_CaseInsensitive(t *testing.T) {
 		envValue string
 		enabled  bool
 	}{
-		{"", true},          // unset / empty → enabled
-		{"true", true},      // historical opt-in value still works → enabled
-		{"TRUE", true},      // capital → enabled
-		{"false", false},    // explicit lower → disabled
-		{"FALSE", false},    // explicit upper → disabled
-		{"False", false},    // mixed case → disabled
-		{" false ", false},  // padded — TrimSpace before comparison
-		{"ture", true},      // typo → enabled (fail-open)
-		{"1", true},         // common bool-y value, but not "false" → enabled
-		{"yes", true},       // ditto → enabled
+		{"", true},         // unset / empty → enabled
+		{"true", true},     // historical opt-in value still works → enabled
+		{"TRUE", true},     // capital → enabled
+		{"false", false},   // explicit lower → disabled
+		{"FALSE", false},   // explicit upper → disabled
+		{"False", false},   // mixed case → disabled
+		{" false ", false}, // padded — TrimSpace before comparison
+		{"ture", true},     // typo → enabled (fail-open)
+		{"1", true},        // common bool-y value, but not "false" → enabled
+		{"yes", true},      // ditto → enabled
 	}
 	for _, c := range cases {
 		t.Run("env="+c.envValue, func(t *testing.T) {
@@ -213,8 +213,21 @@ func TestM4Clients_CreateClient_HappyPath(t *testing.T) {
 
 // TestM4Clients_CreateDraftOffer_ServerComputesTotal: A5/A6
 // binding — the server computes original_total_cents from
-// hc × rate. The client can preview but the response carries
-// the server-side value.
+// hc × rate. The client cannot pre-bind a forged total.
+//
+// Pre-PR-C this test demonstrated server-side computation by
+// sending a bogus `originalTotalCents: 999999` and asserting
+// the response carried the server-computed 156000 (the
+// extra field was silently dropped by the default decoder).
+// Post-PR-C `decodeJSON` rejects the unknown field at HTTP 400
+// before any binding happens — strictly stronger guarantee.
+//
+// The test now covers BOTH halves of the binding:
+//
+//  1. A request carrying originalTotalCents is rejected at
+//     decode time (400 invalid_input).
+//  2. A request without originalTotalCents succeeds and the
+//     response carries the server-computed 156000 = 26 × 6000.
 func TestM4Clients_CreateDraftOffer_ServerComputesTotal(t *testing.T) {
 	t.Setenv("M4_CLIENTS_ENABLED", "true")
 	srv, fx := newTestServer(t)
@@ -222,12 +235,11 @@ func TestM4Clients_CreateDraftOffer_ServerComputesTotal(t *testing.T) {
 	orgID, contactID := createClientAPI(t, srv, fx.lead1, "APSM-test", "Tyson")
 	// Create event.
 	eventID := createEventAPI(t, srv, fx.lead1, orgID, "APSM 2025 Offsite", "Nov 2025")
-	// Create draft offer — 26 × 6000 = 156000. The client could
-	// have sent a totally bogus originalTotalCents in its request
-	// (we don't accept that field in the request shape — verified
-	// here by sending one and seeing the response carry the
-	// server-side value).
-	body := []byte(`{
+
+	// (1) Bogus originalTotalCents is rejected at decode time —
+	// PR C invariant. Pre-PR-C this body would have succeeded
+	// with the server silently dropping the unknown field.
+	bogusBody := []byte(`{
 		"clientContactId": "` + contactID + `",
 		"planType": "concierge_plus",
 		"estimatedHeadcount": 26,
@@ -235,6 +247,24 @@ func TestM4Clients_CreateDraftOffer_ServerComputesTotal(t *testing.T) {
 		"currency": "USD",
 		"notes": "Includes venue scout, vendor coordination, day-of management.",
 		"originalTotalCents": 999999
+	}`)
+	rejResp := rawRequest(t, srv, "POST", "/api/events/"+eventID+"/offers", fx.lead1, bogusBody)
+	if rejResp.StatusCode != 400 {
+		buf, _ := io.ReadAll(rejResp.Body)
+		rejResp.Body.Close()
+		t.Fatalf("originalTotalCents should be rejected as unknown field: status %d body=%s", rejResp.StatusCode, buf)
+	}
+	rejResp.Body.Close()
+
+	// (2) Clean request without originalTotalCents — server
+	// computes 26 × 6000 = 156000 and returns it.
+	body := []byte(`{
+		"clientContactId": "` + contactID + `",
+		"planType": "concierge_plus",
+		"estimatedHeadcount": 26,
+		"ratePerPersonCents": 6000,
+		"currency": "USD",
+		"notes": "Includes venue scout, vendor coordination, day-of management."
 	}`)
 	resp := rawRequest(t, srv, "POST", "/api/events/"+eventID+"/offers", fx.lead1, body)
 	defer resp.Body.Close()

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"errors"
 	"html"
 	"net/http"
@@ -34,8 +33,8 @@ func (s *Server) handleAttachSource(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req attachSourceRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeInvalidInput(w, "Body is not valid JSON.")
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 	kind := coaching.SourceKind(req.Kind)
@@ -150,10 +149,12 @@ func (s *Server) handleRedactSource(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req redactSourceRequest
-	// Body is optional. Decode best-effort; an empty/invalid body
-	// just means no reason was supplied.
-	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&req)
+	// PR C: body is optional (empty body means "no reason
+	// supplied"). A body that IS present must be valid JSON
+	// matching the schema — no silent over-bind.
+	if err := decodeJSONOptional(w, r, &req); err != nil {
+		writeDecodeError(w, err)
+		return
 	}
 
 	res, err := coaching.RedactSource(r.Context(), s.pool, coaching.RedactSourceParams{

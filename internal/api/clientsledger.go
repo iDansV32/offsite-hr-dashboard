@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -71,8 +70,8 @@ func (s *Server) handleCreateClient(w http.ResponseWriter, r *http.Request) {
 	}
 	actor, _ := actorFromContext(r.Context())
 	var req createClientRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeInvalidInput(w, "invalid JSON body")
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 	orgID, contactID, err := clientsledger.CreateClient(r.Context(), s.pool, clientsledger.CreateClientInput{
@@ -152,8 +151,8 @@ func (s *Server) handleAddContact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req addContactRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeInvalidInput(w, "invalid JSON body")
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 	contactID, err := clientsledger.AddContact(r.Context(), s.pool, clientsledger.AddContactInput{
@@ -191,8 +190,8 @@ func (s *Server) handleCreateEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req createEventRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeInvalidInput(w, "invalid JSON body")
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 	eventID, err := clientsledger.CreateEvent(r.Context(), s.pool, clientsledger.CreateEventInput{
@@ -304,8 +303,8 @@ func (s *Server) handleAppendLedgerEntry(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req appendLedgerEntryRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeInvalidInput(w, "invalid JSON body")
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 	out, err := clientsledger.AppendLedgerEntryAndProject(r.Context(), s.pool, clientsledger.AppendLedgerEntryInput{
@@ -354,8 +353,8 @@ func (s *Server) handleCreateDraftOffer(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req createDraftOfferRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeInvalidInput(w, "invalid JSON body")
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 	contactID, err := uuid.Parse(strings.TrimSpace(req.ClientContactID))
@@ -490,8 +489,8 @@ func (s *Server) handleAssignContractor(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req assignContractorRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeInvalidInput(w, "invalid JSON body")
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 	contractorID, err := uuid.Parse(strings.TrimSpace(req.ContractorID))
