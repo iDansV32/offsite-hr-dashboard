@@ -234,6 +234,119 @@ func TestCleanForAPICheck(t *testing.T) {
 	}
 }
 
+// TestIsAPIRequestPath pins the *url.URL-level predicate, which
+// (PR C revision 4) considers BOTH the decoded path (u.Path) and
+// the escaped path (u.EscapedPath()).
+//
+// The escaped-path branch exists because net/http's ServeMux
+// canonicalization operates on the escaped form: "%2f" stays
+// opaque inside a segment so a "/..", "//", or "/." earlier in
+// the path can collapse a whole "a%2fb" run into nothing during
+// cleaning. A predicate that looked only at u.Path would miss
+// requests whose decoded form is non-API but whose escaped form
+// cleans into /api/... — ServeMux 307s them, the response IS an
+// API redirect, and it must carry nosniff.
+//
+// The empirical anchor for the headline case in this table:
+//
+//	GET /a%2fb/../api/me
+//	    u.Path           = "/a/b/../api/me"
+//	    cleaned(u.Path)  = "/a/api/me"           ← NOT API
+//	    u.EscapedPath()  = "/a%2fb/../api/me"
+//	    cleaned(escaped) = "/api/me"             ← API
+//	    live ServeMux    → 307 Location: /api/me ← API redirect
+//
+// rawPath captures the request's escaped form. We build each
+// *url.URL through httptest.NewRequest so the URL is populated
+// the same way an inbound HTTP request would be (in particular,
+// "//api/me" stays a Path of "//api/me" instead of being parsed
+// as a scheme-relative URL the way bare url.Parse does it).
+func TestIsAPIRequestPath(t *testing.T) {
+	cases := []struct {
+		name string
+		// raw is the path AS IT WOULD APPEAR in the request
+		// line. We feed it through httptest.NewRequest so
+		// u.Path / u.RawPath / u.EscapedPath() are populated
+		// the same way net/http populates them server-side.
+		raw  string
+		want bool
+	}{
+		// (A) Decoded-path branch (revision 3 territory) —
+		// pinned again here so a future regression in the
+		// decoded path also shows up at this scope.
+		{"plain /api/me", "/api/me", true},
+		{"plain /api", "/api", true},
+		{"plain /api/", "/api/", true},
+		{"non-canonical /api//me", "/api//me", true},
+		{"non-canonical /api/../api/me", "/api/../api/me", true},
+		{"clean-only //api/me", "//api/me", true},
+		{"clean-only /./api/me", "/./api/me", true},
+		{"clean-only /foo/../api/me", "/foo/../api/me", true},
+
+		// (B) Escaped-path branch — revision 4 gap.
+		// The escaped form cleans to /api/me; the decoded form
+		// does NOT. ServeMux uses the escaped form for cleaning
+		// and 307s these into /api/... — they need nosniff.
+		{"escaped-slash dotdot /a%2fb/../api/me", "/a%2fb/../api/me", true},
+		{"escaped-slash + dotdot deep /x%2fy/z/../../api/me", "/x%2fy/z/../../api/me", true},
+
+		// (C) Decoded-path catches percent-encoded characters
+		// that ARE NOT slashes. "/%61pi/me" decodes to "/api/me"
+		// — the decoded branch matches; the escaped branch sees
+		// "/%61pi/me" which the literal check rejects AND
+		// path.Clean leaves alone, so the decoded branch is
+		// what carries the answer here.
+		{"percent-encoded letter /%61pi/me", "/%61pi/me", true},
+
+		// (D) Non-API surfaces stay false in both branches.
+		{"root /", "/", false},
+		{"healthz /healthz", "/healthz", false},
+		{"auth /auth/login", "/auth/login", false},
+		{"pulse /pulse/some-token", "/pulse/some-token", false},
+
+		// (E) Substring lookalikes — false in both branches.
+		// /apifoo (raw OR cleaned) is not API; the escaped
+		// variant /apifo%6f also decodes to /apifoo and stays
+		// non-API.
+		{"lookalike /apifoo", "/apifoo", false},
+		{"lookalike /api-docs", "/api-docs", false},
+		{"lookalike /apiv2/me", "/apiv2/me", false},
+		{"escaped lookalike /apifo%6f", "/apifo%6f", false},
+
+		// (F) Encoded form that ServeMux does NOT route to API.
+		// "/a%2fb%2f..%2fapi%2fme" — every separator inside
+		// segments is %2f-escaped so the escaped-path cleaner
+		// sees ONE segment that path.Clean cannot shorten;
+		// ServeMux returns 404, not a /api 307. Decoded path
+		// is "/a/b/../api/me" → cleans to "/a/api/me" → not
+		// API either. Both branches return false; the response
+		// correctly does NOT get nosniff.
+		{"all-escaped non-route /a%2fb%2f..%2fapi%2fme", "/a%2fb%2f..%2fapi%2fme", false},
+
+		// (G) nil URL — defensive; should never happen in a
+		// real request but the helper must not panic.
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", tc.raw, nil)
+			u := req.URL
+			if got := isAPIRequestPath(u); got != tc.want {
+				t.Errorf("isAPIRequestPath(httptest %q) = %v, want %v\n  u.Path=%q\n  u.EscapedPath()=%q\n  clean(u.Path)=%q\n  clean(EscapedPath)=%q",
+					tc.raw, got, tc.want,
+					u.Path, u.EscapedPath(),
+					cleanForAPICheck(u.Path), cleanForAPICheck(u.EscapedPath()))
+			}
+		})
+	}
+	// nil-URL defensive case kept outside the table because it
+	// doesn't fit the "build a request" shape.
+	t.Run("nil URL", func(t *testing.T) {
+		if isAPIRequestPath(nil) {
+			t.Errorf("isAPIRequestPath(nil) = true, want false")
+		}
+	})
+}
+
 // TestAPIPrefixNosniffMiddleware_PreservesInnerHeaders: setting
 // nosniff must not clobber other headers the inner handler
 // writes. Spot-checked with Content-Type (the one writeJSON

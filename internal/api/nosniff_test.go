@@ -210,6 +210,17 @@ func TestAPIResponses_Nosniff_ServeMuxRedirects(t *testing.T) {
 		{"leading double slash //api/me", "//api/me"},
 		{"leading dot /./api/me", "/./api/me"},
 		{"leading dotdot /foo/../api/me", "/foo/../api/me"},
+		// PR C revision 4 — escaped-path branch. The decoded
+		// path is "/a/b/../api/me", which cleans to "/a/api/me"
+		// (NOT API). The escaped path keeps "%2f" opaque inside
+		// the "a%2fb" segment, so ".." collapses the whole
+		// segment and the escaped form cleans to "/api/me".
+		// ServeMux operates on the escaped form for its
+		// canonicalization redirect and fires a 307 with
+		// Location: /api/me. Without the EscapedPath() branch
+		// in isAPIRequestPath that 307 would have left without
+		// nosniff.
+		{"escaped-slash dotdot /a%2fb/../api/me", "/a%2fb/../api/me"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -235,6 +246,79 @@ func TestAPIResponses_Nosniff_ServeMuxRedirects(t *testing.T) {
 					tc.path, resp.StatusCode, got)
 			}
 		})
+	}
+}
+
+// TestAPIResponses_Nosniff_PercentEncodedAPIPath pins behavior
+// for a percent-encoded letter inside an API path. "/%61pi/me"
+// has u.Path = "/api/me" (after url decoding) and
+// u.EscapedPath() = "/%61pi/me". ServeMux routes by Path so the
+// request reaches the same handler as /api/me — no redirect —
+// and the response must carry nosniff because the request IS
+// an API request (the decoded-path branch in isAPIRequestPath
+// catches it).
+//
+// We don't require any particular status (the unauthenticated
+// /api/me path returns 401 today; if a future revision opens
+// the route the status changes); we only assert nosniff is
+// present on whatever the API surface returns.
+func TestAPIResponses_Nosniff_PercentEncodedAPIPath(t *testing.T) {
+	srv, _ := newTestServer(t)
+	client := &http.Client{
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	req, err := http.NewRequest("GET", srv.URL+"/%61pi/me", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("do: %v", err)
+	}
+	defer resp.Body.Close()
+	if got := resp.Header.Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Errorf("path=/%%61pi/me (status %d): X-Content-Type-Options = %q, want nosniff (the decoded URL.Path is /api/me — an API surface — and must carry the invariant)",
+			resp.StatusCode, got)
+	}
+}
+
+// TestAPIResponses_Nosniff_EncodedNonAPILookalike pins the
+// inverse: an all-escaped path whose decoded form looks
+// API-shaped but which ServeMux does NOT route or redirect to
+// /api/. "/a%2fb%2f..%2fapi%2fme" has u.Path = "/a/b/../api/me"
+// (cleans to "/a/api/me" — non-API) and u.EscapedPath() =
+// "/a%2fb%2f..%2fapi%2fme" (one opaque segment that path.Clean
+// can't shorten — non-API). ServeMux does NOT 307 into /api/.
+//
+// The middleware predicate must return false for this; the
+// response (whatever its status — typically a non-API 404 from
+// the catch-all) must NOT carry nosniff. The check exists so a
+// future predicate broadening that pulled this in (e.g., naive
+// strings.Contains on the decoded path) would fail loudly.
+func TestAPIResponses_Nosniff_EncodedNonAPILookalike(t *testing.T) {
+	srv, _ := newTestServer(t)
+	client := &http.Client{
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	req, err := http.NewRequest("GET", srv.URL+"/a%2fb%2f..%2fapi%2fme", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("do: %v", err)
+	}
+	defer resp.Body.Close()
+	// A non-API surface MUST NOT pick up the nosniff invariant.
+	// Note: the non-API surface here is whatever the catch-all
+	// returns; the assertion is purely "header is empty".
+	if got := resp.Header.Get("X-Content-Type-Options"); got != "" {
+		t.Errorf("path=/a%%2fb%%2f..%%2fapi%%2fme (status %d): X-Content-Type-Options = %q, want empty (escaped path is NOT routed to /api/ by ServeMux — must not pick up the API invariant)",
+			resp.StatusCode, got)
 	}
 }
 

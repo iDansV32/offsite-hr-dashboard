@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"path"
 	"strings"
 
@@ -63,53 +64,76 @@ func actorFromContext(ctx context.Context) (auth.SessionActor, bool) {
 // surface.
 func apiPrefixNosniffMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isAPIPath(r.URL.Path) {
+		if isAPIRequestPath(r.URL) {
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
-// isAPIPath reports whether the request's URL path resolves to
-// the API surface, either directly (raw match) OR via the
-// cleaning step net/http's ServeMux performs before dispatch.
-// Returns true for any request that ServeMux would route or
-// redirect into /api/...; returns false for non-API paths and
-// for substring lookalikes (/apifoo, /api-docs, /apiv2/me).
+// isAPIRequestPath reports whether the request's URL resolves to
+// the API surface, considering BOTH path representations net/http
+// exposes:
 //
-// Two checks combine via OR:
+//   - u.Path           — the DECODED path. Percent-escapes like
+//     "%2f" are already collapsed into literal '/' by url.Parse,
+//     so a segment like "a%2fb" becomes "a/b" here. This is what
+//     application handlers see.
+//   - u.EscapedPath()  — the ESCAPED path. "%2f" stays opaque
+//     inside a segment. This is the input net/http ServeMux's
+//     cleanPath equivalent operates on when deciding to issue a
+//     canonicalization 3xx before dispatch, so escaped slashes
+//     inside one segment are NOT treated as segment separators
+//     by the cleaner.
 //
-//  1. Raw match — the path AS RECEIVED equals /api or starts
-//     with /api/. Catches:
-//     * the bare prefix       "/api"
-//     * canonical sub-paths   "/api/me", "/api/contractors/x"
-//     * non-canonical paths   "/api//me", "/api/../api/me"
-//     (ServeMux cleans these to /api/me before issuing a
-//     307; the raw form is still API-shaped)
+// The two forms diverge for paths that contain "%2f": e.g.
+// "/a%2fb/../api/me" has u.Path = "/a/b/../api/me" (cleans to
+// "/a/api/me") but u.EscapedPath() = "/a%2fb/../api/me" (cleans
+// to "/api/me" — the ".." eats the whole "a%2fb" segment). The
+// stdlib ServeMux emits a 307 to "/api/me" for that request, so
+// the response IS an API redirect and must carry nosniff. A
+// predicate that looked only at u.Path would miss it.
 //
-//  2. Cleaned match — path.Clean(rawPath) equals /api or
-//     starts with /api/. Catches paths whose RAW form is NOT
-//     API-shaped but whose cleaned form IS:
+// The predicate returns true if isAPIPath holds for EITHER form,
+// raw or after cleaning. False for non-API paths and for
+// substring lookalikes (/apifoo, /api-docs, /apiv2/me, plus
+// their escaped-form equivalents).
+func isAPIRequestPath(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	if isAPIPath(u.Path) {
+		return true
+	}
+	return isAPIPath(u.EscapedPath())
+}
+
+// isAPIPath is the string-level predicate. It returns true when
+// the path EITHER:
+//
+//  1. Already matches /api or /api/... as-is. Catches:
+//     * the bare prefix     "/api"
+//     * canonical sub-paths "/api/me", "/api/contractors/x"
+//     * non-canonical paths "/api//me", "/api/../api/me" — the
+//     raw form is still API-shaped even though ServeMux will
+//     307 to a cleaner form.
+//
+//  2. Cleans to /api or /api/... — useful for inputs whose raw
+//     form is NOT API-shaped but whose cleaned form IS:
 //     * "//api/me"        → cleans to "/api/me"
 //     * "/./api/me"       → cleans to "/api/me"
 //     * "/foo/../api/me"  → cleans to "/api/me"
-//     ServeMux's cleanPath equivalent emits 307s for these
-//     into the API; the redirect response is still an API
-//     response and must carry the nosniff invariant.
 //
-// path.Clean handles the leading-double-slash, dot, and dotdot
-// cases identically to net/http's cleanPath. Both functions
-// produce a leading-slash canonical form; ServeMux preserves
-// trailing slashes that path.Clean strips, but the prefix
-// match isn't affected by that difference (a path that cleans
-// to /api/foo will still match the /api/ prefix whether or
-// not the trailing slash is preserved).
+// cleanForAPICheck uses path.Clean, which lines up with ServeMux's
+// cleanPath equivalent on the inputs that matter for redirect
+// detection (collapsing "//", "/.", and "/.." segments). They are
+// not bit-for-bit identical — ServeMux preserves a trailing slash
+// that path.Clean strips — but the API check is a prefix match so
+// the trailing-slash difference doesn't affect classification.
 //
-// Substring lookalikes are excluded by construction: the
-// literal helper requires "/api/" or exact "/api", so
-// "/apifoo" (raw OR cleaned) returns false. Important so a
-// future "/apifoo" route doesn't get pulled into the API
-// invariant without explicit intent.
+// Substring lookalikes ("/apifoo", "/api-docs", "/apiv2/me") are
+// excluded by construction: the literal helper demands either
+// the exact "/api" or the "/api/" prefix.
 func isAPIPath(p string) bool {
 	if isAPIPathLiteral(p) {
 		return true
