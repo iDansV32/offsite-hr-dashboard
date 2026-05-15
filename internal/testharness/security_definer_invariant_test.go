@@ -70,11 +70,21 @@ import (
 //   - Missing pg_temp: search_path is set but does NOT mention
 //     pg_temp anywhere. Same fix: append `, pg_temp`.
 //
-//   - pg_temp not last: search_path lists pg_temp but at a
-//     non-final position (e.g. `pg_temp, pg_catalog, public` or
-//     `pg_catalog, pg_temp, public`). Postgres would still
-//     search pg_temp before whatever follows it. Same fix:
-//     reorder so pg_temp is the trailing entry.
+//   - pg_temp not exclusively final: search_path lists pg_temp
+//     but in a way that leaves it searched before some trusted
+//     schema. Two equivalent shapes are surfaced here:
+//
+//   - single pg_temp at a non-final position (e.g.
+//     `pg_temp, pg_catalog, public` or
+//     `pg_catalog, pg_temp, public`).
+//
+//   - duplicate pg_temp at an earlier position (e.g.
+//     `pg_temp, public, pg_temp`). Postgres binds the
+//     FIRST occurrence of any schema; the trailing
+//     duplicate is decoration. The earlier pg_temp still
+//     preempts public.
+//     Fix: ensure pg_temp appears exactly once, as the trailing
+//     entry. Reference shape: `pg_catalog, public, pg_temp`.
 func TestSecurityDefinerFunctionsPinSearchPath(t *testing.T) {
 	h := testharness.New(t)
 	ctx := context.Background()
@@ -142,7 +152,7 @@ func TestSecurityDefinerFunctionsPinSearchPath(t *testing.T) {
 			missingPgTemp)
 	}
 	if len(pgTempNotLast) > 0 {
-		t.Errorf("SECURITY DEFINER functions whose search_path lists pg_temp but NOT as the final token (Doc 2 v1.3 review-revision invariant violated — pg_temp at a non-final position still preempts every trusted schema that follows it; e.g. `pg_catalog, pg_temp, public` would still resolve a temp-table `public` shadow before public.people):\n  %v\n\nFix by reordering the path so pg_temp is the LAST entry, e.g. `pg_catalog, public, pg_temp`. Reference migration: 040_security_definer_search_path_pg_temp.sql.",
+		t.Errorf("SECURITY DEFINER functions whose search_path lists pg_temp but NOT exclusively as the final token (Doc 2 v1.3 review-revision invariant violated). Two equivalent shapes trigger this: (1) pg_temp at a non-final position (e.g. `pg_catalog, pg_temp, public` — pg_temp preempts public); (2) a duplicate pg_temp at an earlier position (e.g. `pg_temp, public, pg_temp` — Postgres binds the FIRST occurrence, so the earlier pg_temp still preempts public; the trailing duplicate is decoration). Either shape resolves a temp-table `public` shadow before public.people:\n  %v\n\nFix by ensuring pg_temp appears EXACTLY once, as the LAST entry. Canonical shape: `pg_catalog, public, pg_temp`. Reference migration: 040_security_definer_search_path_pg_temp.sql.",
 			pgTempNotLast)
 	}
 }
@@ -170,8 +180,24 @@ func searchPathTokens(path string) []string {
 // token list:
 //
 //	pgTempAbsent   — no token equals "pg_temp"
-//	pgTempNotFinal — pg_temp present but not at tokens[len-1]
-//	pgTempFinal    — pg_temp is the trailing entry
+//	pgTempNotFinal — pg_temp is present but NOT exclusively at the
+//	                 final position. Covers two distinct shapes
+//	                 the same way:
+//	                   * single pg_temp at a non-final position
+//	                     (e.g. `pg_catalog, pg_temp, public`)
+//	                   * a duplicate pg_temp at an earlier position
+//	                     even when the final token is also pg_temp
+//	                     (e.g. `pg_temp, public, pg_temp` — the
+//	                     first pg_temp still preempts public)
+//	pgTempFinal    — pg_temp appears EXACTLY once and is the
+//	                 trailing entry. The only passing shape.
+//
+// The "exactly once" requirement matters because Postgres
+// respects the FIRST occurrence of any schema in search_path —
+// later duplicates are no-ops. A path like
+// `pg_temp, public, pg_temp` has pg_temp at position 0, which
+// preempts public for unqualified references; the trailing
+// duplicate is decoration that doesn't undo the bug.
 //
 // An empty token list (e.g., `search_path=`) classifies as
 // pgTempAbsent, which is the correct outcome: the function has
@@ -180,17 +206,22 @@ func pgTempPosition(tokens []string) pgTempLoc {
 	if len(tokens) == 0 {
 		return pgTempAbsent
 	}
-	hasPgTemp := false
+	count := 0
 	for _, t := range tokens {
 		if t == "pg_temp" {
-			hasPgTemp = true
-			break
+			count++
 		}
 	}
-	if !hasPgTemp {
+	if count == 0 {
 		return pgTempAbsent
 	}
-	if tokens[len(tokens)-1] != "pg_temp" {
+	// Exactly one pg_temp, and it must be the final token.
+	// Either condition failing (multiple pg_temps OR final
+	// token is something other than pg_temp) classifies as
+	// pgTempNotFinal — the path leaves pg_temp at a position
+	// where Postgres would search it before some trusted
+	// schema.
+	if count != 1 || tokens[len(tokens)-1] != "pg_temp" {
 		return pgTempNotFinal
 	}
 	return pgTempFinal
@@ -222,9 +253,15 @@ func TestSearchPathClassifier(t *testing.T) {
 		{name: "trailing pg_temp with extra schemas", path: "pg_catalog, public, policy_helpers, pg_temp", want: pgTempFinal},
 		{name: "trailing pg_temp with trailing comma is trimmed", path: "pg_catalog, public, pg_temp,", want: pgTempFinal},
 
-		// ---- pgTempNotFinal (regression target) ----
+		// ---- pgTempNotFinal (regression targets) ----
 		{name: "pg_temp first preempts trusted schemas", path: "pg_temp, pg_catalog, public", want: pgTempNotFinal},
 		{name: "pg_temp middle preempts public", path: "pg_catalog, pg_temp, public", want: pgTempNotFinal},
+		// Duplicate pg_temp — Postgres binds the FIRST occurrence,
+		// so an earlier pg_temp preempts trusted schemas even when
+		// the final token is also pg_temp.
+		{name: "duplicate pg_temp first and last", path: "pg_temp, public, pg_temp", want: pgTempNotFinal},
+		{name: "duplicate pg_temp middle and last", path: "pg_catalog, pg_temp, public, pg_temp", want: pgTempNotFinal},
+		{name: "three pg_temps with final pg_temp", path: "pg_temp, pg_temp, public, pg_temp", want: pgTempNotFinal},
 
 		// ---- pgTempAbsent ----
 		{name: "no pg_temp anywhere", path: "pg_catalog, public", want: pgTempAbsent},
