@@ -99,6 +99,19 @@ func run() error {
 		}
 		defer responderPool.Close()
 
+		// PR B review revision: the responder pool ALSO binds
+		// HR_COACHING_NOTE_KEY (via pulse.RespondService.Submit,
+		// when a contractor's free-text answer is encrypted). If
+		// PULSE_RESPONDER_DATABASE_URL points at a different
+		// Postgres instance, or the same instance with different
+		// logging settings configured at the role level
+		// (ALTER ROLE ... SET log_statement = 'all'), the key
+		// could still leak via the responder side even though
+		// the app pool's check passed. Run the same probe here.
+		if err := audit.StartupLoggingCheck(ctx, responderPool, isProductionEnv(cfg.Env), slog.Default()); err != nil {
+			return fmt.Errorf("startup logging check (responder pool): %w", err)
+		}
+
 		// M5.1 slice C — choose the mailer transport. Posture:
 		//   * Production-tagged HR_ENV + SMTP env present:
 		//     SMTPMailer wrapped in pulse.EmailMailerAdapter.

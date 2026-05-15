@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -69,29 +70,51 @@ func ProbeQueryLogging(ctx context.Context, pool *pgxpool.Pool) (*LoggingProbeRe
 		return nil, fmt.Errorf("audit: SHOW log_min_duration_statement: %w", err)
 	}
 
-	// auto_explain detection: pg_extension is public-visible. The
-	// extension may be installed (extname row) without being
-	// loaded into the current session; SHOW auto_explain.* checks
-	// loaded state. We need loaded state, because that's what
-	// determines whether the GUC has any effect.
-	var extInstalled bool
-	if err := pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname = 'auto_explain')").Scan(&extInstalled); err != nil {
-		return nil, fmt.Errorf("audit: query pg_extension: %w", err)
-	}
-	if extInstalled {
-		// SHOW auto_explain.log_parameters errors if extension is
-		// installed but not loaded into the current session. Treat
-		// that error path the same as "not loaded" — the GUC has
-		// no effect on captures from this connection.
-		var logParams string
-		err := pool.QueryRow(ctx, "SHOW auto_explain.log_parameters").Scan(&logParams)
-		if err == nil {
-			out.AutoExplainLoaded = true
-			out.AutoExplainLogParameters = logParams
-		}
+	// auto_explain detection: probe SHOW directly. The extension
+	// can be loaded via three mechanisms, only the first of which
+	// produces a pg_extension row:
+	//
+	//   1. CREATE EXTENSION auto_explain  (pg_extension row + GUC available)
+	//   2. shared_preload_libraries = 'auto_explain'  (GUC available; NO pg_extension row)
+	//   3. session_preload_libraries / LOAD            (GUC available; NO pg_extension row)
+	//
+	// A pre-check against pg_extension would skip cases 2-3 and
+	// miss live-dangerous settings. We probe SHOW directly and
+	// distinguish "extension not loaded" from a real failure by
+	// the Postgres error code: SQLSTATE 42704 (undefined_object)
+	// is what `find_option` raises for an unknown GUC. Any other
+	// error shape is returned as-is — a connection failure or
+	// permission error must be loud, not silently treated as
+	// "auto_explain not loaded."
+	var logParams string
+	err := pool.QueryRow(ctx, "SHOW auto_explain.log_parameters").Scan(&logParams)
+	switch {
+	case err == nil:
+		out.AutoExplainLoaded = true
+		out.AutoExplainLogParameters = logParams
+	case isUndefinedConfigParam(err):
+		// Expected when auto_explain is not loaded into this
+		// session (the common case). Leave AutoExplainLoaded =
+		// false; Violations() treats it as "no parameter capture
+		// possible from that path."
+	default:
+		return nil, fmt.Errorf("audit: SHOW auto_explain.log_parameters: %w", err)
 	}
 
 	return out, nil
+}
+
+// isUndefinedConfigParam reports whether err is the Postgres
+// "unrecognized configuration parameter" error (SQLSTATE 42704,
+// undefined_object). Postgres's GUC machinery raises this when
+// the GUC name in a SHOW statement does not exist — which is
+// what we expect when auto_explain is not loaded.
+func isUndefinedConfigParam(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	return pgErr.Code == "42704"
 }
 
 // Violations lists every verbose-logging GUC enabled in the
