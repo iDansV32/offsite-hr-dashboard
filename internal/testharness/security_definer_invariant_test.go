@@ -16,29 +16,35 @@ import (
 // pin the invariant enforced here.
 //
 // Every prosecdef=true function in a user schema MUST carry a
-// search_path= entry in proconfig AND that entry MUST explicitly
-// list pg_temp (recommended trailing position). The pin defends
-// SECURITY DEFINER helpers against schema-shadowing attacks where
-// a role with CREATE on a schema earlier in the search path
-// inserts a same-named table (people / person_capabilities /
-// etc.) and the helper consults the shadow.
+// search_path= entry in proconfig AND that entry MUST end with
+// pg_temp as its FINAL token. The pin defends SECURITY DEFINER
+// helpers against schema-shadowing attacks where a role with
+// CREATE on a schema earlier in the search path inserts a
+// same-named table (people / person_capabilities / etc.) and
+// the helper consults the shadow.
 //
-// The pg_temp half is essential: Postgres docs are explicit that
-// "If pg_temp is not listed in the path, it is implicitly
-// searched ahead of search_path's schemas." Any role with TEMP
-// privilege on the database (default for every role unless
-// revoked) can CREATE TEMP TABLE people and shadow public.people
-// when pg_temp is not on the path. So `search_path = pg_catalog,
-// public` is INCOMPLETE; the corrected shape is
-// `pg_catalog, public, pg_temp`.
+// Why pg_temp must be LAST, not just present somewhere:
+//
+// Postgres docs are explicit that "If pg_temp is not listed in
+// the path, it is implicitly searched ahead of search_path's
+// schemas." Listing pg_temp anywhere fixes the implicit-first
+// problem, but listing it anywhere OTHER than last makes the
+// temp schema searched at that position — which can still
+// preempt the trusted schemas that come after it in the path.
+// Example: `search_path = pg_catalog, pg_temp, public` would
+// search pg_temp BEFORE public, so a temp-table `public`-named
+// shadow still wins for any function referencing public.people.
+// Only `..., pg_temp` (trailing) ensures pg_temp is searched
+// strictly after every trusted schema in the path.
 //
 // The first SECURITY DEFINER helper in the schema (migration
-// 007) was pinned to the incomplete `pg_catalog, public` shape.
-// Migration 039 carried that same incomplete shape forward.
-// Migration 040 (PR B review revision) re-pinned every helper
-// (9 total) to `pg_catalog, public, pg_temp`. THIS test
-// enforces the corrected shape — both halves — and is what
-// prevents the next regression.
+// 007) was pinned to `pg_catalog, public` — incomplete: no
+// pg_temp at all. Migration 039 carried that same incomplete
+// shape forward across eight more helpers. Migration 040 (PR B
+// review revision) re-pinned every helper (9 total) to
+// `pg_catalog, public, pg_temp`. THIS test enforces the
+// corrected shape — pg_temp must be the FINAL token — and is
+// what prevents the next regression.
 //
 // Pattern matches TestContainment_NoBypassRLSRolesExist in
 // internal/coaching/containment_test.go: a single schema-level
@@ -47,13 +53,13 @@ import (
 
 // TestSecurityDefinerFunctionsPinSearchPath asserts that every
 // SECURITY DEFINER function in a non-system schema has a
-// search_path= entry in its proconfig AND that the entry
-// explicitly lists pg_temp. Functions in pg_catalog and
+// search_path= entry in its proconfig AND that the entry ends
+// with pg_temp as its final token. Functions in pg_catalog and
 // information_schema are excluded — those are managed by
 // Postgres itself and outside the application's invariant scope.
 //
-// Two failure modes are surfaced separately so the remediation
-// is obvious:
+// Three failure modes are surfaced separately so the
+// remediation is obvious:
 //
 //   - Unpinned: no search_path= entry at all (or proconfig=NULL).
 //     Fix: add `SET search_path = pg_catalog, public, pg_temp`
@@ -62,9 +68,13 @@ import (
 //     migration.
 //
 //   - Missing pg_temp: search_path is set but does NOT mention
-//     pg_temp explicitly. This is the migration-007 / 039
-//     drift. Same fix: append `, pg_temp` to the existing
-//     path (or issue ALTER FUNCTION).
+//     pg_temp anywhere. Same fix: append `, pg_temp`.
+//
+//   - pg_temp not last: search_path lists pg_temp but at a
+//     non-final position (e.g. `pg_temp, pg_catalog, public` or
+//     `pg_catalog, pg_temp, public`). Postgres would still
+//     search pg_temp before whatever follows it. Same fix:
+//     reorder so pg_temp is the trailing entry.
 func TestSecurityDefinerFunctionsPinSearchPath(t *testing.T) {
 	h := testharness.New(t)
 	ctx := context.Background()
@@ -72,7 +82,7 @@ func TestSecurityDefinerFunctionsPinSearchPath(t *testing.T) {
 	// One query returns every prosecdef=true function in user
 	// schemas with its full search_path entry (or NULL if
 	// unpinned). The Go-side check then classifies each into
-	// the two failure modes.
+	// the three failure modes.
 	rows, err := h.Migration.Query(ctx, `
 		SELECT n.nspname || '.' || p.proname AS qualified_name,
 		       (
@@ -94,6 +104,7 @@ func TestSecurityDefinerFunctionsPinSearchPath(t *testing.T) {
 	var (
 		unpinned      []string
 		missingPgTemp []string
+		pgTempNotLast []string
 	)
 	for rows.Next() {
 		var (
@@ -107,10 +118,15 @@ func TestSecurityDefinerFunctionsPinSearchPath(t *testing.T) {
 			unpinned = append(unpinned, name)
 			continue
 		}
-		// Strip the "search_path=" prefix to read just the path.
 		path := strings.TrimPrefix(*entry, "search_path=")
-		if !containsToken(path, "pg_temp") {
+		tokens := searchPathTokens(path)
+		switch pgTempPosition(tokens) {
+		case pgTempAbsent:
 			missingPgTemp = append(missingPgTemp, name+" → "+*entry)
+		case pgTempNotFinal:
+			pgTempNotLast = append(pgTempNotLast, name+" → "+*entry)
+		case pgTempFinal:
+			// pass
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -122,20 +138,106 @@ func TestSecurityDefinerFunctionsPinSearchPath(t *testing.T) {
 			unpinned)
 	}
 	if len(missingPgTemp) > 0 {
-		t.Errorf("SECURITY DEFINER functions whose search_path does NOT list pg_temp explicitly (Doc 2 v1.3 review-revision invariant violated — without pg_temp explicit, Postgres searches the caller's temp schema FIRST, ahead of every listed entry, enabling shadow attacks by any role with TEMP privilege):\n  %v\n\nFix by appending `, pg_temp` to the existing path. Reference migration: 040_security_definer_search_path_pg_temp.sql.",
+		t.Errorf("SECURITY DEFINER functions whose search_path does NOT list pg_temp (Doc 2 v1.3 review-revision invariant violated — without pg_temp listed, Postgres searches the caller's temp schema FIRST, ahead of every listed entry, enabling shadow attacks by any role with TEMP privilege):\n  %v\n\nFix by appending `, pg_temp` to the existing path. Reference migration: 040_security_definer_search_path_pg_temp.sql.",
 			missingPgTemp)
+	}
+	if len(pgTempNotLast) > 0 {
+		t.Errorf("SECURITY DEFINER functions whose search_path lists pg_temp but NOT as the final token (Doc 2 v1.3 review-revision invariant violated — pg_temp at a non-final position still preempts every trusted schema that follows it; e.g. `pg_catalog, pg_temp, public` would still resolve a temp-table `public` shadow before public.people):\n  %v\n\nFix by reordering the path so pg_temp is the LAST entry, e.g. `pg_catalog, public, pg_temp`. Reference migration: 040_security_definer_search_path_pg_temp.sql.",
+			pgTempNotLast)
 	}
 }
 
-// containsToken reports whether path contains schemaName as a
-// distinct entry in a comma-separated search_path value. Uses
-// trimmed exact match per entry so substring matches like
-// "pg_temporary" wouldn't pass for "pg_temp".
-func containsToken(path, schemaName string) bool {
-	for _, part := range strings.Split(path, ",") {
-		if strings.TrimSpace(part) == schemaName {
-			return true
+// searchPathTokens parses the value half of a `search_path=...`
+// proconfig entry into normalized comma-separated tokens.
+// Whitespace around each entry is trimmed. Empty tokens (from
+// a trailing comma or an all-empty value) are dropped. Exact
+// match per token, so substring lookalikes like "pg_temporary"
+// would not pass for "pg_temp".
+func searchPathTokens(path string) []string {
+	raw := strings.Split(path, ",")
+	out := make([]string, 0, len(raw))
+	for _, part := range raw {
+		t := strings.TrimSpace(part)
+		if t == "" {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+// pgTempPosition classifies where pg_temp sits in a normalized
+// token list:
+//
+//	pgTempAbsent   — no token equals "pg_temp"
+//	pgTempNotFinal — pg_temp present but not at tokens[len-1]
+//	pgTempFinal    — pg_temp is the trailing entry
+//
+// An empty token list (e.g., `search_path=`) classifies as
+// pgTempAbsent, which is the correct outcome: the function has
+// no usable trusted schemas AND no pg_temp pin.
+func pgTempPosition(tokens []string) pgTempLoc {
+	if len(tokens) == 0 {
+		return pgTempAbsent
+	}
+	hasPgTemp := false
+	for _, t := range tokens {
+		if t == "pg_temp" {
+			hasPgTemp = true
+			break
 		}
 	}
-	return false
+	if !hasPgTemp {
+		return pgTempAbsent
+	}
+	if tokens[len(tokens)-1] != "pg_temp" {
+		return pgTempNotFinal
+	}
+	return pgTempFinal
+}
+
+type pgTempLoc int
+
+const (
+	pgTempAbsent pgTempLoc = iota
+	pgTempNotFinal
+	pgTempFinal
+)
+
+// TestSearchPathClassifier covers the tokenizer + position
+// helper without needing a live DB connection. Pins every
+// classification case the live invariant test relies on, so a
+// regression in the helper surfaces as a unit-level failure
+// before the DB-backed test even runs.
+func TestSearchPathClassifier(t *testing.T) {
+	cases := []struct {
+		name string
+		// path is the value half of `search_path=...`.
+		path string
+		want pgTempLoc
+	}{
+		// ---- pgTempFinal (the only passing shape) ----
+		{name: "canonical trailing pg_temp", path: "pg_catalog, public, pg_temp", want: pgTempFinal},
+		{name: "pg_temp alone is trailing trivially", path: "pg_temp", want: pgTempFinal},
+		{name: "trailing pg_temp with extra schemas", path: "pg_catalog, public, policy_helpers, pg_temp", want: pgTempFinal},
+		{name: "trailing pg_temp with trailing comma is trimmed", path: "pg_catalog, public, pg_temp,", want: pgTempFinal},
+
+		// ---- pgTempNotFinal (regression target) ----
+		{name: "pg_temp first preempts trusted schemas", path: "pg_temp, pg_catalog, public", want: pgTempNotFinal},
+		{name: "pg_temp middle preempts public", path: "pg_catalog, pg_temp, public", want: pgTempNotFinal},
+
+		// ---- pgTempAbsent ----
+		{name: "no pg_temp anywhere", path: "pg_catalog, public", want: pgTempAbsent},
+		{name: "empty path", path: "", want: pgTempAbsent},
+		{name: "only whitespace", path: "   ", want: pgTempAbsent},
+		{name: "pg_temporary lookalike does not count", path: "pg_catalog, public, pg_temporary", want: pgTempAbsent},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := pgTempPosition(searchPathTokens(tc.path))
+			if got != tc.want {
+				t.Errorf("path=%q: got %v, want %v", tc.path, got, tc.want)
+			}
+		})
+	}
 }
