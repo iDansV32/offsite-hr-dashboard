@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -249,8 +248,8 @@ func (s *Server) handleCreateNote(w http.ResponseWriter, r *http.Request) {
 	actor, _ := actorFromContext(r.Context())
 
 	var req createNoteRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeInvalidInput(w, "Body is not valid JSON.")
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 	subjectID, err := uuid.Parse(req.SubjectID)
@@ -313,8 +312,8 @@ func (s *Server) handleRequestRedaction(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var req requestRedactionRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeInvalidInput(w, "Body is not valid JSON.")
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 	if req.ReasonCategory == "" {

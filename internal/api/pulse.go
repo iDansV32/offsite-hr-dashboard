@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -35,9 +34,9 @@ type createPulseRequest struct {
 }
 
 type createPulseResponse struct {
-	ID         string `json:"id"`
-	Cadence    string `json:"cadence"`
-	ExpiresAt  string `json:"expiresAt"`
+	ID        string `json:"id"`
+	Cadence   string `json:"cadence"`
+	ExpiresAt string `json:"expiresAt"`
 	// PreviewURL is populated only when pulsePreviewURLAllowed()
 	// returns true (non-production AND ConsoleMailer wired).
 	// Production deploys NEVER receive it; production callers must
@@ -46,19 +45,19 @@ type createPulseResponse struct {
 }
 
 type pulseInvitationJSON struct {
-	ID           string  `json:"id"`
-	ContractorID string  `json:"contractorId"`
-	LeadID       string  `json:"leadId"`
-	TemplateID   string  `json:"templateId"`
-	Cadence      string  `json:"cadence"`
-	EventLabel   string  `json:"eventLabel,omitempty"`
-	EventDate    string  `json:"eventDate,omitempty"`
-	SentAt       string  `json:"sentAt"`
-	ExpiresAt    string  `json:"expiresAt"`
-	RespondedAt  *string `json:"respondedAt,omitempty"`
-	Status       string  `json:"status"`
-	TemplateName string  `json:"templateName"`
-	Redacted     bool    `json:"redacted"`
+	ID           string                   `json:"id"`
+	ContractorID string                   `json:"contractorId"`
+	LeadID       string                   `json:"leadId"`
+	TemplateID   string                   `json:"templateId"`
+	Cadence      string                   `json:"cadence"`
+	EventLabel   string                   `json:"eventLabel,omitempty"`
+	EventDate    string                   `json:"eventDate,omitempty"`
+	SentAt       string                   `json:"sentAt"`
+	ExpiresAt    string                   `json:"expiresAt"`
+	RespondedAt  *string                  `json:"respondedAt,omitempty"`
+	Status       string                   `json:"status"`
+	TemplateName string                   `json:"templateName"`
+	Redacted     bool                     `json:"redacted"`
 	Answers      []pulseAnswerSummaryJSON `json:"answers"`
 }
 
@@ -82,10 +81,10 @@ type metricsResponse struct {
 	// LatestAverageRating: descriptive — mean of the most recent
 	// responded invitation's likert answers. Never labeled
 	// "good"/"bad"/"healthy". Pointer so absent ≠ "0".
-	LatestAverageRating *float64       `json:"latestAverageRating,omitempty"`
-	ResponseRate        responseRateJSON `json:"responseRate"`
-	TrendSeries         []trendPointJSON `json:"trendSeries"`
-	LatestFreeText      []freeTextEntryJSON `json:"latestFreeText"`
+	LatestAverageRating *float64                 `json:"latestAverageRating,omitempty"`
+	ResponseRate        responseRateJSON         `json:"responseRate"`
+	TrendSeries         []trendPointJSON         `json:"trendSeries"`
+	LatestFreeText      []freeTextEntryJSON      `json:"latestFreeText"`
 	EventFeedback       []eventFeedbackEntryJSON `json:"eventFeedback"`
 }
 
@@ -143,8 +142,8 @@ func (s *Server) handleCreatePulse(w http.ResponseWriter, r *http.Request) {
 	actor, _ := actorFromContext(r.Context())
 
 	var req createPulseRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeInvalidInput(w, "Body is not valid JSON.")
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 	contractorID, err := uuid.Parse(strings.TrimSpace(req.ContractorID))
@@ -404,10 +403,10 @@ func invitationViewToJSON(v pulse.InvitationView) pulseInvitationJSON {
 // equally and the page-rendering helpers share state.
 //
 // Security headers (set on every response — allow or deny):
-//   * Cache-Control: no-store       — pages with tokens never cached
-//   * Referrer-Policy: no-referrer  — outbound links don't carry it
-//   * X-Frame-Options: DENY         — no clickjacking the form
-//   * Content-Security-Policy       — no inline JS, no external loads
+//   - Cache-Control: no-store       — pages with tokens never cached
+//   - Referrer-Policy: no-referrer  — outbound links don't carry it
+//   - X-Frame-Options: DENY         — no clickjacking the form
+//   - Content-Security-Policy       — no inline JS, no external loads
 //
 // The token segment is r.PathValue("token"); r.URL.Path also contains
 // it, but the request-log middleware redacts it via

@@ -20,15 +20,15 @@ type APIError struct {
 // doesn't exist, consent missing, etc.) so the bytes on the wire never
 // distinguish between them.
 const (
-	codeNotFound       = "not_found"
-	codeInvalidInput   = "invalid_input"
+	codeNotFound        = "not_found"
+	codeInvalidInput    = "invalid_input"
 	codeUnauthenticated = "unauthenticated"
-	codeServerError    = "server_error"
+	codeServerError     = "server_error"
 
-	messageNotFound       = "Resource not found or access denied."
-	messageInvalidInput   = "Request was rejected as invalid."
+	messageNotFound        = "Resource not found or access denied."
+	messageInvalidInput    = "Request was rejected as invalid."
 	messageUnauthenticated = "Authentication required."
-	messageServerError    = "An unexpected server error occurred."
+	messageServerError     = "An unexpected server error occurred."
 )
 
 // writeNotFound emits the uniform 404 used for every access denial.
@@ -74,6 +74,16 @@ func writeConflict(w http.ResponseWriter, code, message string) {
 
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
+	// M5.x PR C: defend against MIME-sniffing. Browsers
+	// (older IE quirks, certain CDN/proxy paths) may
+	// reinterpret a JSON response as HTML/script if the
+	// Content-Type label is missing or ambiguous; nosniff
+	// makes the label authoritative. Setting it here
+	// propagates automatically to every callsite that routes
+	// through writeJSON — writeNotFound, writeInvalidInput,
+	// writeUnauthenticated, writeServerError, writeConflict,
+	// plus per-handler success-shape calls.
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(body); err != nil {
 		slog.Error("api: failed to encode response", "err", err)

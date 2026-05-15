@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -53,8 +52,8 @@ func (s *Server) handlePatchMyProfile(w http.ResponseWriter, r *http.Request) {
 	actor, _ := actorFromContext(r.Context())
 
 	var req profileUpdateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeInvalidInput(w, "invalid JSON body")
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 
@@ -93,17 +92,17 @@ func (s *Server) handlePatchMyProfile(w http.ResponseWriter, r *http.Request) {
 // handleGetPersonProfile serves GET /api/people/{personId}/profile.
 // Three behavioural cases:
 //
-//   * personId == actorID  → self-read; no audit boundary
+//   - personId == actorID  → self-read; no audit boundary
 //     (the service's audited wrapper short-circuits self-reads
 //     per A5 v1).
 //
-//   * personId is a contractor the actor leads (current or
+//   - personId is a contractor the actor leads (current or
 //     past stewardship) → lead read; audited via
 //     profiles.ReadPersonProfileAudited under
 //     record_type='person_profile'. Phone is projected per
 //     `phone_visible_to_lead`.
 //
-//   * Any other case → uniform 404 (the audited wrapper
+//   - Any other case → uniform 404 (the audited wrapper
 //     records a deny_no_grant audit row; no delivery row).
 func (s *Server) handleGetPersonProfile(w http.ResponseWriter, r *http.Request) {
 	actor, _ := actorFromContext(r.Context())

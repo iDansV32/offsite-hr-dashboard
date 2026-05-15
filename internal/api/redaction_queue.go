@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -37,15 +36,15 @@ func (s *Server) handleListRedactionQueue(w http.ResponseWriter, r *http.Request
 	items := make([]redactionQueueItem, 0, len(pending))
 	for _, p := range pending {
 		items = append(items, redactionQueueItem{
-			ID:              p.RequestID.String(),
-			NoteID:          p.TimelineEntryID.String(),
-			NoteCreatedAt:   formatTime(p.NoteCreatedAt),
-			NoteKind:        p.NoteKind,
-			AuthorName:      p.AuthorName,
-			SubjectName:     p.SubjectName,
-			RequesterName:   p.RequesterName,
-			RequestedAt:     formatTime(p.RequestedAt),
-			ReasonCategory:  p.ReasonCategory,
+			ID:             p.RequestID.String(),
+			NoteID:         p.TimelineEntryID.String(),
+			NoteCreatedAt:  formatTime(p.NoteCreatedAt),
+			NoteKind:       p.NoteKind,
+			AuthorName:     p.AuthorName,
+			SubjectName:    p.SubjectName,
+			RequesterName:  p.RequesterName,
+			RequestedAt:    formatTime(p.RequestedAt),
+			ReasonCategory: p.ReasonCategory,
 		})
 	}
 	writeJSON(w, http.StatusOK, redactionQueueResponse{Pending: items})
@@ -276,8 +275,14 @@ func (s *Server) handleRejectRedaction(w http.ResponseWriter, r *http.Request) {
 // between the two handlers so the validation message is identical.
 func decodeResolutionRequest(w http.ResponseWriter, r *http.Request) (approveOrRejectRequest, bool) {
 	var req approveOrRejectRequest
-	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&req)
+	// PR C: body is optional only in the sense that
+	// resolutionCategory could come from elsewhere — but the
+	// validator below requires it, so in practice every
+	// caller sends a body. A body that IS present must be
+	// valid JSON matching the schema.
+	if err := decodeJSONOptional(w, r, &req); err != nil {
+		writeDecodeError(w, err)
+		return req, false
 	}
 	if req.ResolutionCategory == "" {
 		writeInvalidInput(w, "resolutionCategory is required.")
