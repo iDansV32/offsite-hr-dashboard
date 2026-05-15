@@ -116,19 +116,46 @@ func TestAPIPrefixNosniffMiddleware_SkipsNonAPIPaths(t *testing.T) {
 
 // TestIsAPIPath pins the path classification table directly so
 // a regression in the helper fails at the smallest scope.
+//
+// Three categories of true-cases:
+//  1. Raw match — the path AS RECEIVED is API-shaped.
+//  2. Non-canonical raw match — path has /api/ prefix but
+//     non-canonical interior (//, /../). Cleaning normalises
+//     it to a /api/... target.
+//  3. Cleaned match (PR C revision 3) — RAW path is NOT
+//     /api-prefixed, but path.Clean(raw) IS. ServeMux emits
+//     a 307 redirect to the cleaned /api/... form before
+//     dispatch; that redirect response is still an API
+//     response and must carry nosniff.
 func TestIsAPIPath(t *testing.T) {
 	cases := []struct {
 		path string
 		want bool
 	}{
-		// API surface — true.
+		// (1) API surface, raw match — true.
 		{"/api", true},
 		{"/api/", true},
 		{"/api/me", true},
 		{"/api/me/profile", true},
-		{"/api//me", true},       // non-canonical
-		{"/api/../api/me", true}, // non-canonical (raw path)
 		{"/api/contractors/x", true},
+
+		// (2) Non-canonical with /api/ prefix — raw match
+		// still succeeds because the prefix is present
+		// regardless of interior junk; cleaned form also
+		// matches (defence in depth).
+		{"/api//me", true},
+		{"/api/../api/me", true},
+
+		// (3) Clean-path matches — RAW path is NOT
+		// /api-prefixed, but ServeMux cleans into /api/...
+		// before dispatch. These were the gap revision 3
+		// closes.
+		{"//api/me", true},          // leading double slash
+		{"/./api/me", true},         // leading current-dir
+		{"/foo/../api/me", true},    // dotdot resolves to /api/me
+		{"/a/b/../../api/me", true}, // deeper dotdot resolution
+		{"//api", true},             // collapses to /api
+
 		// Non-API — false.
 		{"", false},
 		{"/", false},
@@ -139,19 +166,69 @@ func TestIsAPIPath(t *testing.T) {
 		{"/healthz", false},
 		{"/readyz", false},
 		{"/index.html", false},
-		// Substring lookalikes — false. These would slip past a
-		// naive `strings.HasPrefix(path, "/api")` check; the
-		// `== "/api" || HasPrefix(path, "/api/")` shape rejects
-		// them correctly.
+
+		// Substring lookalikes — false. These would slip past
+		// a naive `strings.HasPrefix(path, "/api")` check;
+		// the `== "/api" || HasPrefix(path, "/api/")` shape
+		// rejects them correctly, AND the cleaned form
+		// (which equals the raw form for these) also rejects.
 		{"/apifoo", false},
 		{"/api-docs", false},
 		{"/apiv2/me", false},
 		{"/apib", false},
+		// Cleaned form of a lookalike is still a lookalike.
+		{"//apifoo", false},       // cleans to "/apifoo" — still false
+		{"/./api-docs", false},    // cleans to "/api-docs" — still false
+		{"/foo/../apifoo", false}, // cleans to "/apifoo" — still false
 	}
 	for _, tc := range cases {
 		t.Run(tc.path, func(t *testing.T) {
 			if got := isAPIPath(tc.path); got != tc.want {
-				t.Errorf("isAPIPath(%q) = %v, want %v", tc.path, got, tc.want)
+				t.Errorf("isAPIPath(%q) = %v, want %v (cleaned=%q)", tc.path, got, tc.want, cleanForAPICheck(tc.path))
+			}
+		})
+	}
+}
+
+// TestCleanForAPICheck pins the cleaning helper's exact output
+// for the cases isAPIPath consumes. Keeps the dependency
+// explicit so a future change to the cleaner (e.g. switching
+// away from path.Clean) shows up here, not as a mysterious
+// failure deeper in the wrap chain.
+func TestCleanForAPICheck(t *testing.T) {
+	cases := []struct {
+		raw, want string
+	}{
+		// Identity cases (already canonical).
+		{"/api", "/api"},
+		{"/api/", "/api"}, // path.Clean strips trailing slash; OK for prefix check
+		{"/api/me", "/api/me"},
+		{"/healthz", "/healthz"},
+		{"/apifoo", "/apifoo"},
+
+		// Cleaning cases.
+		{"//api/me", "/api/me"},
+		{"/./api/me", "/api/me"},
+		{"/foo/../api/me", "/api/me"},
+		{"/a/b/../../api/me", "/api/me"},
+		{"//api", "/api"},
+		{"///api/me", "/api/me"},
+
+		// Lookalikes — clean unchanged.
+		{"//apifoo", "/apifoo"},
+		{"/./api-docs", "/api-docs"},
+		{"/foo/../apifoo", "/apifoo"},
+
+		// Edges.
+		{"", "/"},
+		{"/", "/"},
+		{"/.", "/"},
+		{"/..", "/"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.raw, func(t *testing.T) {
+			if got := cleanForAPICheck(tc.raw); got != tc.want {
+				t.Errorf("cleanForAPICheck(%q) = %q, want %q", tc.raw, got, tc.want)
 			}
 		})
 	}

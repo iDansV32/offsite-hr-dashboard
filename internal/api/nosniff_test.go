@@ -203,6 +203,13 @@ func TestAPIResponses_Nosniff_ServeMuxRedirects(t *testing.T) {
 		{"double slash /api//me", "/api//me"},
 		// Path with .. — stdlib cleans before dispatch.
 		{"dotdot /api/../api/me", "/api/../api/me"},
+		// PR C revision 3 — RAW path is NOT /api-prefixed, but
+		// path.Clean(raw) IS. ServeMux fires a 307 to the cleaned
+		// /api/me before any /api handler runs; the cleaned-path
+		// branch in isAPIPath is what makes nosniff land on these.
+		{"leading double slash //api/me", "//api/me"},
+		{"leading dot /./api/me", "/./api/me"},
+		{"leading dotdot /foo/../api/me", "/foo/../api/me"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

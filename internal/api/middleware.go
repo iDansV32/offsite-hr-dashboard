@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"path"
 	"strings"
 
 	"offsite.com/hr-dashboard/internal/auth"
@@ -69,28 +70,78 @@ func apiPrefixNosniffMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// isAPIPath reports whether the request's URL path is addressed
-// to the API surface. The check covers:
+// isAPIPath reports whether the request's URL path resolves to
+// the API surface, either directly (raw match) OR via the
+// cleaning step net/http's ServeMux performs before dispatch.
+// Returns true for any request that ServeMux would route or
+// redirect into /api/...; returns false for non-API paths and
+// for substring lookalikes (/apifoo, /api-docs, /apiv2/me).
 //
-//   - the bare prefix      "/api"
-//   - any sub-path         "/api/me", "/api/me/profile", etc.
-//   - non-canonical paths  "/api//me", "/api/../api/me"
-//     (the raw path is read BEFORE ServeMux's cleanPath runs)
+// Two checks combine via OR:
 //
-// Non-API paths return false unconditionally:
+//  1. Raw match — the path AS RECEIVED equals /api or starts
+//     with /api/. Catches:
+//     * the bare prefix       "/api"
+//     * canonical sub-paths   "/api/me", "/api/contractors/x"
+//     * non-canonical paths   "/api//me", "/api/../api/me"
+//     (ServeMux cleans these to /api/me before issuing a
+//     307; the raw form is still API-shaped)
 //
-//   - empty / root      ""  /
-//   - similar prefixes  "/apiv2", "/api-docs"  (no trailing /)
-//   - other surfaces    "/auth/login", "/pulse/{token}", "/healthz"
+//  2. Cleaned match — path.Clean(rawPath) equals /api or
+//     starts with /api/. Catches paths whose RAW form is NOT
+//     API-shaped but whose cleaned form IS:
+//     * "//api/me"        → cleans to "/api/me"
+//     * "/./api/me"       → cleans to "/api/me"
+//     * "/foo/../api/me"  → cleans to "/api/me"
+//     ServeMux's cleanPath equivalent emits 307s for these
+//     into the API; the redirect response is still an API
+//     response and must carry the nosniff invariant.
 //
-// strings.HasPrefix(path, "/api/") + the explicit `== "/api"`
-// equality gives exact coverage. "/apifoo" would have prefix
-// "/api" but not "/api/", and "/apifoo" != "/api", so the
-// check excludes it — important so a future "/apifoo" route
-// can't be accidentally pulled into the API nosniff invariant
-// without intent.
-func isAPIPath(path string) bool {
-	return path == "/api" || strings.HasPrefix(path, "/api/")
+// path.Clean handles the leading-double-slash, dot, and dotdot
+// cases identically to net/http's cleanPath. Both functions
+// produce a leading-slash canonical form; ServeMux preserves
+// trailing slashes that path.Clean strips, but the prefix
+// match isn't affected by that difference (a path that cleans
+// to /api/foo will still match the /api/ prefix whether or
+// not the trailing slash is preserved).
+//
+// Substring lookalikes are excluded by construction: the
+// literal helper requires "/api/" or exact "/api", so
+// "/apifoo" (raw OR cleaned) returns false. Important so a
+// future "/apifoo" route doesn't get pulled into the API
+// invariant without explicit intent.
+func isAPIPath(p string) bool {
+	if isAPIPathLiteral(p) {
+		return true
+	}
+	return isAPIPathLiteral(cleanForAPICheck(p))
+}
+
+// isAPIPathLiteral is the exact-string predicate. Both the raw
+// path check and the cleaned-path check route through it so
+// the API-surface rule is defined once.
+func isAPIPathLiteral(p string) bool {
+	return p == "/api" || strings.HasPrefix(p, "/api/")
+}
+
+// cleanForAPICheck mirrors net/http ServeMux's cleanPath: an
+// HTTP path is forced to have a leading slash, then passed
+// through path.Clean to collapse "//", "/.", and "/.." into
+// the canonical form. path.Clean("") returns ".", so the
+// empty-string case is normalised to "/" first.
+//
+// Trailing-slash preservation (which the stdlib cleanPath
+// does explicitly) doesn't matter here — the API predicate is
+// a prefix match and a path that cleans to /api/foo matches
+// regardless of whether the trailing slash was preserved.
+func cleanForAPICheck(p string) string {
+	if p == "" {
+		return "/"
+	}
+	if p[0] != '/' {
+		p = "/" + p
+	}
+	return path.Clean(p)
 }
 
 // recoveryMiddleware turns panics in handlers into uniform 500s without
