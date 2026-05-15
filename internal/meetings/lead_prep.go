@@ -409,6 +409,9 @@ func GenerateLeadPrep(
 	reviewID := uuid.New()
 
 	insertErr := runTx(ctx, pool, in.ActorID, "call_review_generate", in.RequestID, func(tx pgx.Tx) error {
+		if err := audit.BindCoachingKey(ctx, tx, in.EncryptionKey); err != nil {
+			return err
+		}
 		// INSERT with pgcrypto symmetric encryption. Same
 		// pattern as M1 coaching note bodies. No RETURNING —
 		// see the reviewID comment above.
@@ -419,11 +422,11 @@ func GenerateLeadPrep(
 				 body_encrypted, provider, model_id)
 			VALUES
 				($1, $2, $3, $4, $5, 'ready',
-				 pgp_sym_encrypt($6::text, $7), $8, $9)`,
+				 pgp_sym_encrypt($6::text, current_setting('app.coaching_key')), $7, $8)`,
 			reviewID,
 			in.MeetingID, in.ActorID,
 			generatedAt, expiresAt,
-			string(bodyJSON), in.EncryptionKey,
+			string(bodyJSON),
 			in.Provider, in.ModelID,
 		)
 		if err != nil {
@@ -971,6 +974,9 @@ func ReadLatestLeadPrep(
 	decide := func(ctx context.Context) (audit.Decision, audit.DeciderExtras, error) {
 		var decision audit.Decision
 		err := runTx(ctx, pool, in.ActorID, "call_review_view", in.RequestID, func(tx pgx.Tx) error {
+			if err := audit.BindCoachingKey(ctx, tx, in.EncryptionKey); err != nil {
+				return err
+			}
 			// Check the actor is auth_active. Mirrors the
 			// meetings.ReadMeeting pattern.
 			var authActive bool
@@ -990,16 +996,16 @@ func ReadLatestLeadPrep(
 			err = tx.QueryRow(ctx, `
 				SELECT cr.id, cr.generated_at, cr.expires_at,
 				       cr.provider, cr.model_id,
-				       pgp_sym_decrypt(cr.body_encrypted, $1)::text,
+				       pgp_sym_decrypt(cr.body_encrypted, current_setting('app.coaching_key'))::text,
 				       m.subject_person_id
 				FROM meeting_call_reviews cr
 				JOIN meeting_records m ON m.id = cr.meeting_record_id
-				WHERE cr.meeting_record_id = $2
+				WHERE cr.meeting_record_id = $1
 				  AND cr.status = 'ready'
 				  AND cr.expires_at > NOW()
 				ORDER BY cr.generated_at DESC
 				LIMIT 1`,
-				in.EncryptionKey, in.MeetingID,
+				in.MeetingID,
 			).Scan(&out.Metadata.ID, &out.Metadata.GeneratedAt, &out.Metadata.ExpiresAt,
 				&out.Metadata.Provider, &out.Metadata.ModelID,
 				&bodyJSON, &subjectID)

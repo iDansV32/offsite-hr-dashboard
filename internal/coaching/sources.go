@@ -158,6 +158,12 @@ func AttachSource(
 	// depth) — if the WITH CHECK rejects we roll back.
 	sourceID := uuid.New()
 	err = runTx(ctx, pool, req.ActorID, "manual_coaching_note", req.RequestID, func(tx pgx.Tx) error {
+		// Bind the encryption key for any pgp_sym_encrypt call below.
+		// Link sources don't encrypt anything but binding here is
+		// cheap and means later refactors can't forget the binding.
+		if err := audit.BindCoachingKey(ctx, tx, req.EncryptionKey); err != nil {
+			return err
+		}
 		var labelArg any
 		if req.Label != "" {
 			labelArg = req.Label
@@ -177,9 +183,9 @@ func AttachSource(
 			_, err := tx.Exec(ctx, `
 				INSERT INTO sources
 					(id, timeline_entry_id, kind, label, body, author_id)
-				VALUES ($1, $2, $3, $4, pgp_sym_encrypt($5, $6), $7)`,
+				VALUES ($1, $2, $3, $4, pgp_sym_encrypt($5, current_setting('app.coaching_key')), $6)`,
 				sourceID, req.TimelineEntryID, string(req.Kind), labelArg,
-				req.Body, req.EncryptionKey, req.ActorID,
+				req.Body, req.ActorID,
 			)
 			if err != nil {
 				return fmt.Errorf("insert source (%s): %w", req.Kind, err)
@@ -382,11 +388,11 @@ type ReadSourceResult struct {
 // delivery) model lands. Purpose: source_view.
 //
 // Decider logic:
-//   1. Actor.auth_active = true                 else DenyInactiveAuth
-//   2. Source row exists and visible under RLS   else DenyNoGrant
-//      (which already enforces "parent note is visible to actor")
-//   3. Record is redacted                         → AllowRedacted
-//   4. otherwise                                  → Allow
+//  1. Actor.auth_active = true                 else DenyInactiveAuth
+//  2. Source row exists and visible under RLS   else DenyNoGrant
+//     (which already enforces "parent note is visible to actor")
+//  3. Record is redacted                         → AllowRedacted
+//  4. otherwise                                  → Allow
 func ReadSource(
 	ctx context.Context,
 	pool *pgxpool.Pool,
@@ -403,14 +409,14 @@ func ReadSource(
 	}
 
 	var (
-		meta             SourceMeta
-		urlValue         string
-		bodyCipherFound  bool
-		timelineEntryID  uuid.UUID
-		subjectID        uuid.UUID
-		kind             string
-		redacted         bool
-		found            bool
+		meta            SourceMeta
+		urlValue        string
+		bodyCipherFound bool
+		timelineEntryID uuid.UUID
+		subjectID       uuid.UUID
+		kind            string
+		redacted        bool
+		found           bool
 	)
 
 	decide := func(ctx context.Context) (audit.Decision, audit.DeciderExtras, error) {
@@ -527,10 +533,13 @@ func ReadSource(
 		}
 		var body string
 		err := runTx(ctx, pool, req.ActorID, "source_view", req.RequestID, func(tx pgx.Tx) error {
+			if err := audit.BindCoachingKey(ctx, tx, req.EncryptionKey); err != nil {
+				return err
+			}
 			return tx.QueryRow(ctx, `
-				SELECT pgp_sym_decrypt(body, $2)
+				SELECT pgp_sym_decrypt(body, current_setting('app.coaching_key'))
 				FROM sources WHERE id = $1`,
-				req.SourceID, req.EncryptionKey,
+				req.SourceID,
 			).Scan(&body)
 		})
 		if err != nil {

@@ -42,10 +42,10 @@ type RequestRedactionResult struct {
 //
 // Decision logic, all checked inside one advisory-locked transaction so
 // duplicate-pending detection is race-free for the same actor:
-//   1. Actor.auth_active = true        else DenyInactiveAuth
-//   2. Record visible via grant + not redacted else DenyNoGrant / DenyAlreadyRedacted
-//   3. No pending request already       else DenyAlreadyPending
-//   4. otherwise                        → Allow
+//  1. Actor.auth_active = true        else DenyInactiveAuth
+//  2. Record visible via grant + not redacted else DenyNoGrant / DenyAlreadyRedacted
+//  3. No pending request already       else DenyAlreadyPending
+//  4. otherwise                        → Allow
 //
 // Deliberately NOT checked: subject's consent for manual_coaching_note.
 // Redaction is a safety/correction action on an existing visible
@@ -74,6 +74,9 @@ func RequestRedaction(
 	)
 
 	err := runTx(ctx, pool, req.ActorID, "request_redaction", req.RequestID, func(tx pgx.Tx) error {
+		if err := audit.BindCoachingKey(ctx, tx, req.EncryptionKey); err != nil {
+			return err
+		}
 		// Serialize concurrent submissions for the same note.
 		if _, err := tx.Exec(ctx,
 			"SELECT pg_advisory_xact_lock(hashtext($1::text))",
@@ -146,17 +149,19 @@ func RequestRedaction(
 		decision = audit.Allow
 		redactionRequestID = uuid.New()
 
-		// Encrypt justification when present; pass plaintext + key as
-		// query parameters so neither lands in pg_stat_statements.
+		// Encrypt justification when present. PR B: the key is bound
+		// via app.coaching_key (set_config above) and referenced via
+		// current_setting() so the literal value never appears in the
+		// SQL statement string a verbose query log could capture.
 		insertSQL := `
 			INSERT INTO redaction_requests
 				(id, timeline_entry_id, requested_by, reason_category, justification)
 			VALUES ($1, $2, $3, $4,
-				CASE WHEN $5 = '' THEN NULL ELSE pgp_sym_encrypt($5, $6) END
+				CASE WHEN $5 = '' THEN NULL ELSE pgp_sym_encrypt($5, current_setting('app.coaching_key')) END
 			)`
 		if _, err := tx.Exec(ctx, insertSQL,
 			redactionRequestID, req.RecordID, req.ActorID, req.ReasonCategory,
-			req.Justification, req.EncryptionKey,
+			req.Justification,
 		); err != nil {
 			return fmt.Errorf("insert redaction_request: %w", err)
 		}

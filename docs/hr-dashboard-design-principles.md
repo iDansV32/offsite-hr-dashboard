@@ -45,3 +45,13 @@ These principles are binding. Implementation deviates only via written amendment
 - Break-glass reviewer: interim policy owner unless delegated in writing.
 
 **Companion documents required before any migration or application code:** Doc 2 (threat model), Doc 3 (access-control fixture matrix).
+
+---
+
+**Locked hardening guarantees (M5.x PR B amendment, 2026-05-15):**
+
+These do not introduce new product principles; they make existing guarantees (principles 6 + 10) enforceable as durable invariants rather than reviewer vigilance.
+
+- Every `SECURITY DEFINER` function in user schemas MUST pin `search_path` (default: `pg_catalog, public`). Enforced by a runtime invariant test against `pg_proc` + `unnest(proconfig)`. Origin convention: `policy_helpers.is_authored_by_current_actor` (migration 007). Threat-model entry: search_path shadowing as an RLS-bypass surface against SECURITY DEFINER helpers invoked from RLS policies.
+- The coaching-note encryption key (`HR_COACHING_NOTE_KEY`) MUST be bound to the executing transaction via `set_config('app.coaching_key', $1, true)` and referenced as `current_setting('app.coaching_key')` in SQL. The literal key value MUST NOT appear in any SQL statement string the database log layer can capture. Threat-model entry: parameter exposure via verbose query logging / `auto_explain.log_parameters`.
+- Production boots refuse verbose Postgres query logging (`log_statement IN ('all','mod')`, `log_min_duration_statement = 0`, or `auto_explain.log_parameters = on`). Non-production environments emit a non-fatal advisory only.

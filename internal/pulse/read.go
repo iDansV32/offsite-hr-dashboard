@@ -232,11 +232,14 @@ func (s *ReadService) ReadFreeText(
 		// requires an active relationship; we've already proven
 		// that in the decider, but the SELECT here is the wall.
 		err := runTx(ctx, s.AppPool, leadID, "pulse_view_content", uuid.New(), func(tx pgx.Tx) error {
+			if err := audit.BindCoachingKey(ctx, tx, s.EncryptionKey); err != nil {
+				return err
+			}
 			return tx.QueryRow(ctx, `
-				SELECT pgp_sym_decrypt(value_encrypted, $2)
+				SELECT pgp_sym_decrypt(value_encrypted, current_setting('app.coaching_key'))
 				FROM pulse_responses
 				WHERE id = $1 AND value_encrypted IS NOT NULL AND redacted_at IS NULL`,
-				responseID, s.EncryptionKey,
+				responseID,
 			).Scan(&bodyHolder)
 		})
 		if err != nil {

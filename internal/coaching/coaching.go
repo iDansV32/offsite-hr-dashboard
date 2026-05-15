@@ -114,10 +114,10 @@ func (r WriteRequest) validate() error {
 
 // decideWrite implements the manual_coaching_note decision logic inside
 // a read-only transaction with tx-scoped actor context. Checks in order:
-//   1. Actor.auth_active = true                  else DenyInactiveAuth
-//   2. Actor is the subject's current lead       else DenyNoGrant
-//   3. Subject has active manual_coaching_note   else DenyConsentMissing
-//      consent
+//  1. Actor.auth_active = true                  else DenyInactiveAuth
+//  2. Actor is the subject's current lead       else DenyNoGrant
+//  3. Subject has active manual_coaching_note   else DenyConsentMissing
+//     consent
 func decideWrite(ctx context.Context, pool *pgxpool.Pool, req WriteRequest) (audit.Decision, error) {
 	var decision audit.Decision
 	err := runReadOnlyTx(ctx, pool, req.ActorID, "manual_coaching_note", req.RequestID, func(tx pgx.Tx) error {
@@ -184,14 +184,14 @@ func decideWrite(ctx context.Context, pool *pgxpool.Pool, req WriteRequest) (aud
 // claims a write that didn't happen.
 //
 // Order of inserts:
-//   1. timeline_entries  (author check on row)
-//   2. visibility_grants (policy invokes policy_helpers.is_authored_by_current_actor;
-//      that SECURITY DEFINER function bypasses RLS to verify authorship,
-//      which is how we eliminate the chicken-and-egg without an author
-//      SELECT bypass)
-//   3. coaching_notes    (RLS-checked via timeline_entries, which is now
-//      visible via the grant just inserted)
-//   4. audit.write_attempts (outcome=created)
+//  1. timeline_entries  (author check on row)
+//  2. visibility_grants (policy invokes policy_helpers.is_authored_by_current_actor;
+//     that SECURITY DEFINER function bypasses RLS to verify authorship,
+//     which is how we eliminate the chicken-and-egg without an author
+//     SELECT bypass)
+//  3. coaching_notes    (RLS-checked via timeline_entries, which is now
+//     visible via the grant just inserted)
+//  4. audit.write_attempts (outcome=created)
 func applyAuditedWrite(
 	ctx context.Context,
 	pool *pgxpool.Pool,
@@ -200,6 +200,14 @@ func applyAuditedWrite(
 ) (uuid.UUID, error) {
 	var recordID uuid.UUID
 	err := runReadWriteTx(ctx, pool, req.ActorID, "manual_coaching_note", req.RequestID, func(tx pgx.Tx) error {
+		// PR B: bind the encryption key into the tx via set_config
+		// so the pgp_sym_encrypt call below references it via
+		// current_setting() instead of receiving it as a SQL bind
+		// parameter. Keeps the key out of any verbose query log.
+		if err := audit.BindCoachingKey(ctx, tx, req.EncryptionKey); err != nil {
+			return err
+		}
+
 		var correctsArg any
 		if req.CorrectsID != uuid.Nil {
 			correctsArg = req.CorrectsID
@@ -228,8 +236,8 @@ func applyAuditedWrite(
 
 		_, err = tx.Exec(ctx, `
 			INSERT INTO coaching_notes (timeline_entry_id, kind, body)
-			VALUES ($1, $2, pgp_sym_encrypt($3, $4))`,
-			entryID, req.Kind, req.Body, req.EncryptionKey,
+			VALUES ($1, $2, pgp_sym_encrypt($3, current_setting('app.coaching_key')))`,
+			entryID, req.Kind, req.Body,
 		)
 		if err != nil {
 			return fmt.Errorf("insert coaching_note: %w", err)
