@@ -53,14 +53,14 @@ const QuoteMaxChars = 200
 // that introduce additional keys OR rename these.
 //
 // Order matters for the UI render (top-to-bottom):
-//   1. Client signals       — observed cues, quote-bound
-//   2. Wins to reinforce    — what the contractor did well
-//   3. Follow-up questions  — open threads to pursue
-//   4. Possible friction    — coaching opportunities (NOT
-//                              verdicts; framed as openings)
-//   5. Unanswered items     — client raised, no response
-//   6. Next 1:1 prompts     — suggested questions for the
-//                              contractor's next 1:1
+//  1. Client signals       — observed cues, quote-bound
+//  2. Wins to reinforce    — what the contractor did well
+//  3. Follow-up questions  — open threads to pursue
+//  4. Possible friction    — coaching opportunities (NOT
+//     verdicts; framed as openings)
+//  5. Unanswered items     — client raised, no response
+//  6. Next 1:1 prompts     — suggested questions for the
+//     contractor's next 1:1
 var LeadPrepLockedLabels = []string{
 	"client_signals",
 	"wins_to_reinforce",
@@ -259,10 +259,10 @@ type GenerateLeadPrepInput struct {
 // whether to round-trip it back to the lead UI as part of the
 // generate response.
 type GenerateLeadPrepOutput struct {
-	ReviewID  uuid.UUID
-	Review    LeadPrepReview
-	Metadata  LeadPrepMetadata
-	LLMUsage  llm.Usage
+	ReviewID uuid.UUID
+	Review   LeadPrepReview
+	Metadata LeadPrepMetadata
+	LLMUsage llm.Usage
 }
 
 // GenerateLeadPrep runs the full generate pipeline for one
@@ -578,20 +578,20 @@ func fallbackSpeakerName(n string) string {
 // (no DB, no LLM client).
 //
 // Validation passes (any failure → reject):
-//   1. JSON.Decode into LeadPrepReview. Disallow unknown
-//      top-level keys (the model MUST emit exactly the six
-//      categories, no extras).
-//   2. Banned-vocabulary scan: claim text, quote text, AND the
-//      raw JSON string scanned for any LeadPrepBannedTokens
-//      whole-word match.
-//   3. No-evidence-no-item: every Item in every category has
-//      ≥1 EvidenceClaim. Empty Evidence → reject.
-//   4. Quote cap: every EvidenceClaim.Quote ≤ QuoteMaxChars.
-//   5. Quote non-empty: empty Quote → reject (a "" doesn't
-//      anchor anything; same as missing evidence in spirit).
-//   6. Claim non-empty: empty Claim → reject.
-//   7. startTime non-negative: < 0 doesn't make sense as a
-//      sentence offset.
+//  1. JSON.Decode into LeadPrepReview. Disallow unknown
+//     top-level keys (the model MUST emit exactly the six
+//     categories, no extras).
+//  2. Banned-vocabulary scan: claim text, quote text, AND the
+//     raw JSON string scanned for any LeadPrepBannedTokens
+//     whole-word match.
+//  3. No-evidence-no-item: every Item in every category has
+//     ≥1 EvidenceClaim. Empty Evidence → reject.
+//  4. Quote cap: every EvidenceClaim.Quote ≤ QuoteMaxChars.
+//  5. Quote non-empty: empty Quote → reject (a "" doesn't
+//     anchor anything; same as missing evidence in spirit).
+//  6. Claim non-empty: empty Claim → reject.
+//  7. startTime non-negative: < 0 doesn't make sense as a
+//     sentence offset.
 //
 // On success returns a parsed LeadPrepReview pointer. On
 // failure returns nil + ErrLeadPrepValidationFailed wrapping
@@ -772,12 +772,12 @@ const LeadPrepEvidenceWindowSeconds = 5.0
 // transcript sentence within the time tolerance. Anchor rule
 // (M3.4.2 §2):
 //
-//   for each evidence E:
-//       candidates = sentences where |s.startTimeSec - E.startTimeSec|
-//                    <= LeadPrepEvidenceWindowSeconds
-//       if any candidate s satisfies normalize(E.quote) is
-//         substring of normalize(s.text): accept
-//       else: reject whole response
+//	for each evidence E:
+//	    candidates = sentences where |s.startTimeSec - E.startTimeSec|
+//	                 <= LeadPrepEvidenceWindowSeconds
+//	    if any candidate s satisfies normalize(E.quote) is
+//	      substring of normalize(s.text): accept
+//	    else: reject whole response
 //
 // Fail-loud (M3.4.2 §2 binding): a single unanchored evidence
 // rejects the entire response with ErrLeadPrepValidationFailed.
@@ -786,16 +786,16 @@ const LeadPrepEvidenceWindowSeconds = 5.0
 // shape (same as banned-vocab rejection).
 //
 // Normalization (normalizeForAnchor below):
-//   * ASCII lowercase
-//   * strip Unicode P* punctuation (periods, commas, quotes,
+//   - ASCII lowercase
+//   - strip Unicode P* punctuation (periods, commas, quotes,
 //     em-dashes, ellipses, etc.)
-//   * collapse runs of whitespace (incl. newlines) to one
+//   - collapse runs of whitespace (incl. newlines) to one
 //     space; trim ends.
 //
 // Why substring-of-sentence (not equality):
-//   * the model may truncate a long sentence into a shorter
+//   - the model may truncate a long sentence into a shorter
 //     quote OR pick a clause out of verbose ASR
-//   * exact equality would reject most real evidence
+//   - exact equality would reject most real evidence
 //
 // Empty sentences slice: returns nil. An empty transcript means
 // there's nothing to anchor against — but the earlier
@@ -962,9 +962,9 @@ func ReadLatestLeadPrep(
 	}
 
 	var (
-		out      ReadLatestLeadPrepOutput
-		found    bool
-		bodyJSON string
+		out       ReadLatestLeadPrepOutput
+		found     bool
+		bodyJSON  string
 		subjectID uuid.UUID
 	)
 
@@ -1022,6 +1022,18 @@ func ReadLatestLeadPrep(
 		if subjectID != uuid.Nil {
 			extras.SubjectID = subjectID
 		}
+		// Override RecordID so the audit rows point at the
+		// actual meeting_call_reviews.id, not the meeting_record
+		// id the caller hands us. Matches the canonical pattern
+		// from internal/coaching/review.go: the API boundary
+		// identifies the target indirectly; the decider resolves
+		// to the authoritative pointer; audit lands on the real
+		// record. Only set on allow — on deny we have no review
+		// row to point at, so the audit row keeps the seeded
+		// meeting_id placeholder.
+		if found && out.Metadata.ID != uuid.Nil {
+			extras.RecordID = out.Metadata.ID
+		}
 		return decision, extras, nil
 	}
 
@@ -1035,12 +1047,21 @@ func ReadLatestLeadPrep(
 		return audit.Delivered, nil, nil
 	}
 
+	// RecordID is a placeholder here — when the decider finds a
+	// qualifying review it overrides this with the actual
+	// meeting_call_reviews.id via DeciderExtras before any audit
+	// row is written. audit.ReadRequest requires a non-nil
+	// RecordID at validate time, so we seed it with the
+	// meeting id we already know. On deny paths (no review
+	// loaded) the audit row records the meeting id the actor
+	// attempted to access, which is the closest identifier we
+	// have to "what was the attempt against."
 	auditReq := audit.ReadRequest{
 		ActorID:     in.ActorID,
 		PurposeName: "call_review_view",
 		RequestID:   in.RequestID,
 		RecordType:  "meeting_call_review",
-		RecordID:    in.MeetingID, // pre-known; if not found, the audit row records the attempt
+		RecordID:    in.MeetingID,
 	}
 	res, err := audit.ReadRecord(ctx, pool, auditReq, decide, fetch)
 	if err != nil && res == nil {

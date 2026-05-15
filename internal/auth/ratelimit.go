@@ -7,8 +7,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/google/uuid"
 )
 
 // Limiter is a per-key token-bucket rate limiter intended for the
@@ -22,12 +20,12 @@ import (
 // consumes one. Tokens refill at `rate` per second. Idle keys are
 // evicted from memory after `idleTTL` to keep the map bounded.
 type Limiter struct {
-	mu       sync.Mutex
-	buckets  map[string]*bucket
-	rate     float64 // tokens per second
-	burst    float64 // bucket capacity
-	idleTTL  time.Duration
-	now      func() time.Time
+	mu      sync.Mutex
+	buckets map[string]*bucket
+	rate    float64 // tokens per second
+	burst   float64 // bucket capacity
+	idleTTL time.Duration
+	now     func() time.Time
 }
 
 type bucket struct {
@@ -146,13 +144,22 @@ func (l *Limiter) RateLimitByActor(next http.Handler) http.Handler {
 	})
 }
 
-// actorRateKey returns a stable bucket key for an actor. SessionID
-// distinguishes simultaneous sessions for the same person; falling
-// back to PersonID covers dev-auth and edge cases.
+// actorRateKey returns a stable bucket key for an actor.
+//
+// PR A: keyed on PersonID. The threat the actor-rate-limit defends
+// against is "one human bulk-mutating the system." A person with
+// multiple browser sessions is still one human, so all of their
+// sessions share a single bucket. The middleware previously
+// preferred SessionID when present, which meant N sessions =
+// N × the documented budget — a contract drift from the README's
+// "per actor" claim.
+//
+// SessionID is intentionally not part of the key. It remains a
+// useful observability dimension (which session burned the
+// bucket) but observability is a logging concern, not a keying
+// one. Dev-auth actors have no SessionID and key on PersonID
+// the same way.
 func actorRateKey(a SessionActor) string {
-	if a.SessionID != uuid.Nil {
-		return "session:" + a.SessionID.String()
-	}
 	return "person:" + a.PersonID.String()
 }
 
