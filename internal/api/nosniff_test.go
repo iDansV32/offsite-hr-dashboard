@@ -221,6 +221,18 @@ func TestAPIResponses_Nosniff_ServeMuxRedirects(t *testing.T) {
 		// in isAPIRequestPath that 307 would have left without
 		// nosniff.
 		{"escaped-slash dotdot /a%2fb/../api/me", "/a%2fb/../api/me"},
+		// PR C revision 5 — escaped-path branch + segment
+		// unescape. Decoded path cleans to /x/api/me (not API);
+		// escaped path cleans to /%61pi/me (also not literal
+		// API). ServeMux pathUnescapes each segment before
+		// matching the routing tree, so "%61pi" maps to "api"
+		// and the request matches the /api/ pattern. Because
+		// cleaned escaped ≠ raw escaped, ServeMux emits a 307.
+		// Without the PathUnescape step in isAPIEscapedPath
+		// the predicate would miss this and the 307 would lack
+		// nosniff.
+		{"clean-then-unescape /x%2fy/../%61pi/me", "/x%2fy/../%61pi/me"},
+		{"clean-then-unescape deep /x%2fy/z/../../%61pi/me", "/x%2fy/z/../../%61pi/me"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -287,16 +299,25 @@ func TestAPIResponses_Nosniff_PercentEncodedAPIPath(t *testing.T) {
 // TestAPIResponses_Nosniff_EncodedNonAPILookalike pins the
 // inverse: an all-escaped path whose decoded form looks
 // API-shaped but which ServeMux does NOT route or redirect to
-// /api/. "/a%2fb%2f..%2fapi%2fme" has u.Path = "/a/b/../api/me"
-// (cleans to "/a/api/me" — non-API) and u.EscapedPath() =
-// "/a%2fb%2f..%2fapi%2fme" (one opaque segment that path.Clean
-// can't shorten — non-API). ServeMux does NOT 307 into /api/.
+// /api/. Two flavours covered:
 //
-// The middleware predicate must return false for this; the
-// response (whatever its status — typically a non-API 404 from
-// the catch-all) must NOT carry nosniff. The check exists so a
-// future predicate broadening that pulled this in (e.g., naive
-// strings.Contains on the decoded path) would fail loudly.
+//   - "/a%2fb%2f..%2fapi%2fme": u.Path = "/a/b/../api/me"
+//     (cleans to "/a/api/me" — non-API). u.EscapedPath() is
+//     a single opaque segment whose unescape yields
+//     "/a/b/../api/me", which still doesn't match /api/.
+//   - "/%2561pi/me": double-encoded "%61pi". Decoded path is
+//     "/%61pi/me" (literal '%' so not API). EscapedPath is
+//     "/%2561pi/me"; one PathUnescape pass yields "/%61pi/me"
+//     — still not /api/. ServeMux's single-decode segment
+//     matcher does the same, so this 404s. Without the single-
+//     decode-only behavior, a naive predicate could over-shoot
+//     and apply nosniff here.
+//
+// The middleware predicate must return false for both; the
+// responses (whatever their status — typically catch-all 200s
+// from the SPA) must NOT carry nosniff. The check exists so a
+// future predicate broadening that pulled these in would fail
+// loudly.
 func TestAPIResponses_Nosniff_EncodedNonAPILookalike(t *testing.T) {
 	srv, _ := newTestServer(t)
 	client := &http.Client{
@@ -304,21 +325,29 @@ func TestAPIResponses_Nosniff_EncodedNonAPILookalike(t *testing.T) {
 			return http.ErrUseLastResponse
 		},
 	}
-	req, err := http.NewRequest("GET", srv.URL+"/a%2fb%2f..%2fapi%2fme", nil)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
+	cases := []struct {
+		name string
+		path string
+	}{
+		{"all-escaped non-route", "/a%2fb%2f..%2fapi%2fme"},
+		{"double-encoded /%2561pi/me", "/%2561pi/me"},
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatalf("do: %v", err)
-	}
-	defer resp.Body.Close()
-	// A non-API surface MUST NOT pick up the nosniff invariant.
-	// Note: the non-API surface here is whatever the catch-all
-	// returns; the assertion is purely "header is empty".
-	if got := resp.Header.Get("X-Content-Type-Options"); got != "" {
-		t.Errorf("path=/a%%2fb%%2f..%%2fapi%%2fme (status %d): X-Content-Type-Options = %q, want empty (escaped path is NOT routed to /api/ by ServeMux — must not pick up the API invariant)",
-			resp.StatusCode, got)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest("GET", srv.URL+tc.path, nil)
+			if err != nil {
+				t.Fatalf("new request: %v", err)
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatalf("do: %v", err)
+			}
+			defer resp.Body.Close()
+			if got := resp.Header.Get("X-Content-Type-Options"); got != "" {
+				t.Errorf("path=%q (status %d): X-Content-Type-Options = %q, want empty (ServeMux does NOT route this into /api/; the response must not pick up the API invariant)",
+					tc.path, resp.StatusCode, got)
+			}
+		})
 	}
 }
 

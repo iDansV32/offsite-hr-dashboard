@@ -76,28 +76,41 @@ func apiPrefixNosniffMiddleware(next http.Handler) http.Handler {
 // exposes:
 //
 //   - u.Path           — the DECODED path. Percent-escapes like
-//     "%2f" are already collapsed into literal '/' by url.Parse,
-//     so a segment like "a%2fb" becomes "a/b" here. This is what
-//     application handlers see.
+//     "%2f" have already been collapsed into literal '/' by
+//     url.Parse, and percent-escaped letters ("%61" → 'a') are
+//     already decoded. This is what application handlers see.
 //   - u.EscapedPath()  — the ESCAPED path. "%2f" stays opaque
-//     inside a segment. This is the input net/http ServeMux's
-//     cleanPath equivalent operates on when deciding to issue a
-//     canonicalization 3xx before dispatch, so escaped slashes
-//     inside one segment are NOT treated as segment separators
-//     by the cleaner.
+//     inside a segment AND letter escapes like "%61" stay
+//     opaque. This is the input net/http ServeMux's cleanPath
+//     equivalent operates on, AND ServeMux pathUnescapes each
+//     segment individually before walking the routing tree
+//     (see net/http/routing_tree.go firstSegment).
 //
-// The two forms diverge for paths that contain "%2f": e.g.
-// "/a%2fb/../api/me" has u.Path = "/a/b/../api/me" (cleans to
-// "/a/api/me") but u.EscapedPath() = "/a%2fb/../api/me" (cleans
-// to "/api/me" — the ".." eats the whole "a%2fb" segment). The
-// stdlib ServeMux emits a 307 to "/api/me" for that request, so
-// the response IS an API redirect and must carry nosniff. A
-// predicate that looked only at u.Path would miss it.
+// The branches diverge for paths with "%2f" inside a segment
+// (revision 4) and for paths whose first segment is letter-
+// escaped (revision 5):
 //
-// The predicate returns true if isAPIPath holds for EITHER form,
-// raw or after cleaning. False for non-API paths and for
-// substring lookalikes (/apifoo, /api-docs, /apiv2/me, plus
-// their escaped-form equivalents).
+//	GET /x%2fy/../%61pi/me
+//	  u.Path           = "/x/y/../api/me"
+//	  clean(u.Path)    = "/x/api/me"        ← NOT API
+//	  u.EscapedPath()  = "/x%2fy/../%61pi/me"
+//	  clean(escaped)   = "/%61pi/me"        ← still escaped
+//	  unescape(cleaned)= "/api/me"          ← API after segment decode
+//	  live ServeMux    → 307 from /api/ match → API response
+//
+// The escaped-path branch therefore runs through cleanForAPICheck
+// (keeping %2f opaque inside a segment during cleaning) and THEN
+// url.PathUnescape on the cleaned form (collapsing letter escapes
+// like %61 back into the literals ServeMux's pattern matching
+// sees). Without that second step the predicate would miss API
+// 307s whose cleaned escaped form has percent-encoded letters in
+// the first segment.
+//
+// Returns true if the decoded check OR the escaped+unescape
+// check matches. False for non-API paths and substring
+// lookalikes — including their escaped-form variants
+// ("/%2561pi/me" double-encodes the '%' so a single unescape
+// yields "/%61pi/me", which still doesn't literal-match "/api").
 func isAPIRequestPath(u *url.URL) bool {
 	if u == nil {
 		return false
@@ -105,7 +118,43 @@ func isAPIRequestPath(u *url.URL) bool {
 	if isAPIPath(u.Path) {
 		return true
 	}
-	return isAPIPath(u.EscapedPath())
+	return isAPIEscapedPath(u.EscapedPath())
+}
+
+// isAPIEscapedPath mirrors the ServeMux canonicalization path for
+// the escaped form of a request URL:
+//
+//  1. cleanForAPICheck collapses "//", "/.", and "/.." in the
+//     escaped form, keeping "%2f" inside a segment opaque (so a
+//     ".." earlier in the path can eat the whole "a%2fb" run).
+//  2. url.PathUnescape on the cleaned form maps every percent-
+//     escape — including letter escapes like %61 — back to its
+//     decoded byte. ServeMux's pattern matcher does the same
+//     per-segment before walking the routing tree, so a request
+//     with EscapedPath "/%61pi/me" is matched against the same
+//     "/api/" pattern as "/api/me" itself.
+//
+// url.PathUnescape is applied to the WHOLE cleaned path rather
+// than segment-by-segment. The difference is bounded: a segment
+// like "api%2fme" unescapes textually to "api/me", which would
+// then literally match the "/api/me" prefix here even though
+// ServeMux treats it as a single literal segment "api/me" that
+// does NOT match the multi-segment "/api/" pattern. Setting
+// nosniff on those edge cases is a harmless over-application —
+// the predicate's job is to make sure NO API response goes
+// without nosniff; an occasional non-API 404 picking up the
+// header doesn't violate the invariant.
+//
+// PathUnescape returns an error for malformed escape sequences;
+// we propagate that as "not API" — a path that fails decoding
+// has no business being treated as an API surface.
+func isAPIEscapedPath(escaped string) bool {
+	cleaned := cleanForAPICheck(escaped)
+	unescaped, err := url.PathUnescape(cleaned)
+	if err != nil {
+		return false
+	}
+	return isAPIPathLiteral(unescaped)
 }
 
 // isAPIPath is the string-level predicate. It returns true when

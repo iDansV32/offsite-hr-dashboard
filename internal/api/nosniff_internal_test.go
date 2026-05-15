@@ -292,11 +292,20 @@ func TestIsAPIRequestPath(t *testing.T) {
 
 		// (C) Decoded-path catches percent-encoded characters
 		// that ARE NOT slashes. "/%61pi/me" decodes to "/api/me"
-		// — the decoded branch matches; the escaped branch sees
-		// "/%61pi/me" which the literal check rejects AND
-		// path.Clean leaves alone, so the decoded branch is
-		// what carries the answer here.
+		// — the decoded branch matches directly.
 		{"percent-encoded letter /%61pi/me", "/%61pi/me", true},
+
+		// (C') Revision 5 gap — escaped-path branch must
+		// ALSO PathUnescape after cleaning. Decoded path
+		// cleans to /x/api/me (not API); escaped form cleans
+		// to /%61pi/me; the cleaned escaped form needs a
+		// segment-decode pass (url.PathUnescape) to map %61
+		// back to 'a' so the literal /api/ prefix matches.
+		// Live ServeMux routes both to the /api/ pattern via
+		// the same segment-unescape, emitting a 307 — those
+		// responses must carry nosniff.
+		{"clean-then-unescape /x%2fy/../%61pi/me", "/x%2fy/../%61pi/me", true},
+		{"clean-then-unescape deep /x%2fy/z/../../%61pi/me", "/x%2fy/z/../../%61pi/me", true},
 
 		// (D) Non-API surfaces stay false in both branches.
 		{"root /", "/", false},
@@ -312,6 +321,14 @@ func TestIsAPIRequestPath(t *testing.T) {
 		{"lookalike /api-docs", "/api-docs", false},
 		{"lookalike /apiv2/me", "/apiv2/me", false},
 		{"escaped lookalike /apifo%6f", "/apifo%6f", false},
+
+		// (E') Double-encoded "%61pi" — "%2561pi" decodes to
+		// "%61pi" on a single PathUnescape pass, NOT to "api".
+		// ServeMux's matcher does the same single decode, so
+		// "/%2561pi/me" matches no /api/ pattern and the
+		// response (404 or catch-all) must not pick up nosniff.
+		// Decoded URL.Path here is "/%61pi/me" — also not API.
+		{"double-encoded /%2561pi/me", "/%2561pi/me", false},
 
 		// (F) Encoded form that ServeMux does NOT route to API.
 		// "/a%2fb%2f..%2fapi%2fme" — every separator inside
