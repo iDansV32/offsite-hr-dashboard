@@ -29,13 +29,13 @@ import (
 //   - CorrelatedRecordID   = msg.InvitationID
 //   - TokenDigest          = sha256(msg.RawToken)
 //   - RedactedURL          = redactPulseURL(msg.ResponseURL)
-//                            ("/pulse/[redacted]")
+//     ("/pulse/[redacted]")
 //   - Subject              = "A short check-in from <lead>"
 //   - PlainBody            = renderConsoleEmail(msg) — reuses the
-//                            existing pulse template so the rendered
-//                            body stays unchanged between
-//                            ConsoleMailer (direct) and
-//                            ConsoleMailer-via-adapter.
+//     existing pulse template so the rendered
+//     body stays unchanged between
+//     ConsoleMailer (direct) and
+//     ConsoleMailer-via-adapter.
 //
 // The adapter never logs the raw token or the raw URL; the inner
 // email.Mailer emits its own redacted log line. The redacted URL
@@ -145,7 +145,8 @@ func (a *EmailMailerAdapter) Send(ctx context.Context, msg Message) error {
 		ToEmail:              msg.ContractorEmail,
 		ToPersonID:           msg.ContractorID,
 		Subject:              fmt.Sprintf("A short check-in from %s", msg.LeadName),
-		PlainBody:            renderConsoleEmail(msg),
+		PlainBody:            renderPlainPulseEmail(msg),
+		HTMLBody:             renderPulseHTML(msg),
 		CorrelatedRecordID:   msg.InvitationID,
 		CorrelatedRecordType: "pulse_invitations",
 		TokenDigest:          digest[:],
@@ -172,6 +173,53 @@ func (a *EmailMailerAdapter) Send(ctx context.Context, msg Message) error {
 	return nil
 }
 
+func renderPulseHTML(msg Message) string {
+	greeting := firstName(msg.ContractorName)
+	title := fmt.Sprintf("Hi %s — %s sent you a short pulse.", greeting, msg.LeadName)
+	lede := "A lightweight check-in from your lead. Your answers are signed, stored encrypted at rest, and visible to your lead."
+	var intro string
+	if msg.EventLabel != "" && msg.EventDate != nil {
+		intro = fmt.Sprintf("%s sent you a quick reflection on %s (%s).", msg.LeadName, msg.EventLabel, msg.EventDate.Format("2006-01-02"))
+		title = fmt.Sprintf("Hi %s — a quick reflection from %s.", greeting, msg.LeadName)
+	} else {
+		intro = fmt.Sprintf("%s sent you a short check-in (%s).", msg.LeadName, msg.TemplateName)
+	}
+	if strings.TrimSpace(msg.IntroCopy) != "" {
+		intro = intro + " " + strings.TrimSpace(msg.IntroCopy)
+	}
+	return email.RenderBrandedActionHTML(email.BrandedActionEmail{
+		Preheader:      fmt.Sprintf("%s sent you a short pulse check-in.", msg.LeadName),
+		BrandInitial:   "O",
+		BrandName:      "Offsite HR",
+		Kicker:         "Pulse check-in",
+		Title:          title,
+		Lede:           lede,
+		SenderInitials: email.Initials(msg.LeadName),
+		SenderName:     fmt.Sprintf("%s sent this pulse", msg.LeadName),
+		SenderRole:     "Lead · Offsite HR Dashboard",
+		Paragraphs: []string{
+			intro,
+			"Click the button below to open the pulse. The link is single-use and expires automatically. Non-response is not flagged.",
+		},
+		CTALabel:      "Open your pulse",
+		CTAURL:        msg.ResponseURL,
+		ExpiresLabel:  msg.ExpiresAt.UTC().Format("Mon, 02 Jan 2006 · 15:04 UTC"),
+		FallbackLabel: "If the button doesn't work, paste this URL",
+		RowsTitle:     "What to expect —",
+		Rows: []email.BrandedActionRow{
+			{Number: "01", Title: "A short signed check-in", Description: "The pulse takes under a minute and is attached to your own Offsite profile."},
+			{Number: "02", Title: "Visible to your lead", Description: "Your lead can see your response as part of team pulse history."},
+			{Number: "03", Title: "No hidden scoring", Description: "Missing or expired pulses are not treated as positive or negative."},
+		},
+		SecurityTitle: "Didn't expect this?",
+		SecurityBody:  "You can ignore the email. The link expires on its own, and Offsite HR will never ask for a password or verification code by email.",
+		Signoff:       "Thanks,",
+		SignoffName:   firstName(msg.LeadName),
+		FooterBrand:   "Offsite HR",
+		FooterBody:    "An internal coaching tool for Offsite teams.",
+	})
+}
+
 // redactPulseURL produces "/pulse/[redacted]" from a full
 // "https://app.example/pulse/{token}" URL. Mirrors the
 // pulse.redactResponseURL function exactly (last path segment →
@@ -196,4 +244,3 @@ func redactPulseURL(raw string) string {
 	}
 	return cut[:idx+1] + "[redacted]"
 }
-

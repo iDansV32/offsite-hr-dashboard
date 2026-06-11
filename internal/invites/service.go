@@ -88,14 +88,14 @@ func (s *Service) now() time.Time {
 // Flow (A2 binding):
 //  1. Validate input (email shape, role, display name, length caps).
 //  2. Probe for pre-existing same-email rows:
-//       * existing pending invite → ErrInvitePending.
-//       * existing auth_active person → ErrPersonActive.
+//     * existing pending invite → ErrInvitePending.
+//     * existing auth_active person → ErrPersonActive.
 //  3. Open the create tx (purpose=account_invite_create):
-//       * INSERT people row (auth_active=false).
-//       * For contractor invites, INSERT relationships row.
-//       * INSERT account_invites row with sha256(raw_token).
-//       * INSERT audit.write_attempts (purpose=account_invite_create,
-//         decision=allow, outcome=created, record_id=invite.id).
+//     * INSERT people row (auth_active=false).
+//     * For contractor invites, INSERT relationships row.
+//     * INSERT account_invites row with sha256(raw_token).
+//     * INSERT audit.write_attempts (purpose=account_invite_create,
+//     decision=allow, outcome=created, record_id=invite.id).
 //  4. Commit.
 //  5. Hand the rendered email to s.Mailer.Send. The mailer writes
 //     its own email_deliveries row. Failure surfaces in
@@ -227,6 +227,11 @@ func (s *Service) CreateInvite(ctx context.Context, in CreateInviteInput) (*Crea
 		audWrite.decision = "allow"
 		audWrite.outcome = "created"
 
+		var inviterName string
+		if err := tx.QueryRow(ctx, `SELECT display_name FROM people WHERE id=$1`, in.ActorID).Scan(&inviterName); err != nil {
+			return fmt.Errorf("invites: load inviter name: %w", err)
+		}
+
 		// Stage the in-memory shape for the post-commit mailer
 		// + return value. The invite row's redacted_url + token
 		// digest don't appear in this struct — the URL is built
@@ -239,6 +244,7 @@ func (s *Service) CreateInvite(ctx context.Context, in CreateInviteInput) (*Crea
 			InviteeRole:     in.InviteeRole,
 			RelationshipID:  relationshipID,
 			InviterID:       in.ActorID,
+			InviterName:     inviterName,
 			Status:          StatusPending,
 			CreatedAt:       now,
 			ExpiresAt:       expiresAt,
@@ -282,9 +288,9 @@ func (s *Service) CreateInvite(ctx context.Context, in CreateInviteInput) (*Crea
 // the same tx, then send the new email.
 //
 // The replacement invite carries:
-//   * a freshly minted token + digest,
-//   * the same invitee + role + relationship,
-//   * a fresh expires_at (NOW + inviteTTL).
+//   - a freshly minted token + digest,
+//   - the same invitee + role + relationship,
+//   - a fresh expires_at (NOW + inviteTTL).
 //
 // The prior invite is moved to status='revoked' with
 // revoked_reason='superseded_by_resend' so the audit trail can
@@ -310,13 +316,13 @@ func (s *Service) EmailRetry(ctx context.Context, actorID, requestID, invitePrio
 		//    actor isn't authorized, the SELECT returns no rows
 		//    and we map to ErrUniformNotFound.
 		var (
-			priorInviteeID  uuid.UUID
-			priorEmail      string
-			priorRole       string
-			priorRelID      *uuid.UUID
-			priorInviterID  uuid.UUID
-			priorStatus     string
-			priorMessage    *string
+			priorInviteeID   uuid.UUID
+			priorEmail       string
+			priorRole        string
+			priorRelID       *uuid.UUID
+			priorInviterID   uuid.UUID
+			priorStatus      string
+			priorMessage     *string
 			priorInviteeDisp string
 		)
 		err := tx.QueryRow(ctx, `
@@ -410,6 +416,11 @@ func (s *Service) EmailRetry(ctx context.Context, actorID, requestID, invitePrio
 			return fmt.Errorf("invites: insert retry audit row: %w", err)
 		}
 
+		var inviterName string
+		if err := tx.QueryRow(ctx, `SELECT display_name FROM people WHERE id=$1`, actorID).Scan(&inviterName); err != nil {
+			return fmt.Errorf("invites: load retry inviter name: %w", err)
+		}
+
 		invite = Invite{
 			ID:              newID,
 			InviteePersonID: priorInviteeID,
@@ -418,6 +429,7 @@ func (s *Service) EmailRetry(ctx context.Context, actorID, requestID, invitePrio
 			InviteeRole:     Role(priorRole),
 			RelationshipID:  priorRelID,
 			InviterID:       actorID,
+			InviterName:     inviterName,
 			Status:          StatusPending,
 			CreatedAt:       now,
 			ExpiresAt:       expiresAt,
@@ -504,9 +516,9 @@ func (s *Service) RevokeInvite(ctx context.Context, actorID, requestID, inviteID
 
 // ListInvites returns pending + recent invites visible to the
 // actor under the RLS account_invites_select policy:
-//   * admin / invite_manager — every invite.
-//   * inviter — their own invites.
-//   * invitee — own row once claimed.
+//   - admin / invite_manager — every invite.
+//   - inviter — their own invites.
+//   - invitee — own row once claimed.
 //
 // The handler chooses a single purpose (account_invite_create is
 // the closest registered purpose for read-only listing; we don't
@@ -714,7 +726,7 @@ func (s *Service) sendInviteEmail(ctx context.Context, inv Invite, rawToken stri
 			errors.New("invites: Mailer not configured")
 	}
 	inviteURL := buildInviteURL(s.BaseURL, rawToken)
-	subject, body := renderEmail(inv.InviteeDisplay, "Offsite", string(inv.InviteeRole),
+	subject, body, htmlBody := renderEmail(inv.InviteeDisplay, inv.InviterName, string(inv.InviteeRole),
 		inv.InviterMessage, inviteURL, inv.ExpiresAt)
 
 	digest := sha256Sum([]byte(rawToken))
@@ -725,6 +737,7 @@ func (s *Service) sendInviteEmail(ctx context.Context, inv Invite, rawToken stri
 		ToPersonID:           inv.InviteePersonID,
 		Subject:              subject,
 		PlainBody:            body,
+		HTMLBody:             htmlBody,
 		CorrelatedRecordID:   inv.ID,
 		CorrelatedRecordType: "account_invites",
 		TokenDigest:          digest,

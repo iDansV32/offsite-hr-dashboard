@@ -145,6 +145,17 @@ func renderConsoleEmail(msg Message) string {
 	fmt.Fprintf(&b, "From: %s (via HR Coaching Dashboard)\n", msg.LeadName)
 	fmt.Fprintf(&b, "Subject: A short check-in from %s\n", msg.LeadName)
 	b.WriteString("\n")
+	b.WriteString(renderPlainPulseEmail(msg))
+	b.WriteString("\n")
+	b.WriteString("(M3.2a dev delivery: this email body was rendered to the\n")
+	b.WriteString("server's stdout. M3.2b will route it through a real email\n")
+	b.WriteString("provider once posture is signed off.)\n")
+	b.WriteString("----- END PULSE INVITATION EMAIL -----\n")
+	return b.String()
+}
+
+func renderPlainPulseEmail(msg Message) string {
+	var b strings.Builder
 	fmt.Fprintf(&b, "Hi %s,\n\n", firstName(msg.ContractorName))
 	if msg.EventLabel != "" && msg.EventDate != nil {
 		fmt.Fprintf(&b, "%s sent you a quick reflection on: %s (%s).\n",
@@ -158,11 +169,7 @@ func renderConsoleEmail(msg Message) string {
 	b.WriteString("\n\n")
 	fmt.Fprintf(&b, "Open your pulse: %s\n", msg.ResponseURL)
 	fmt.Fprintf(&b, "This link expires on %s.\n", msg.ExpiresAt.UTC().Format(time.RFC1123))
-	b.WriteString("\n")
-	b.WriteString("(M3.2a dev delivery: this email body was rendered to the\n")
-	b.WriteString("server's stdout. M3.2b will route it through a real email\n")
-	b.WriteString("provider once posture is signed off.)\n")
-	b.WriteString("----- END PULSE INVITATION EMAIL -----\n")
+	b.WriteString("\nIf you didn't expect this pulse, you can ignore it.\n")
 	return b.String()
 }
 
