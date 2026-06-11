@@ -48,6 +48,9 @@ func (c SMTPConfig) validate() error {
 	if c.FromAddr == "" {
 		return errors.New("email: SMTP_FROM_ADDR required")
 	}
+	if containsLineBreak(c.FromAddr) {
+		return errors.New("email: SMTP_FROM_ADDR must not contain line breaks")
+	}
 	if !c.RequireTLS {
 		return errors.New("email: SMTP_REQUIRE_TLS must be true (slice C refuses plaintext SMTP)")
 	}
@@ -194,6 +197,12 @@ func (m *SMTPMailer) Send(ctx context.Context, msg Message) (uuid.UUID, error) {
 	}
 	if msg.ToEmail == "" {
 		return uuid.Nil, errors.New("email: SMTPMailer.Send requires ToEmail")
+	}
+	if containsLineBreak(msg.ToEmail) {
+		return uuid.Nil, errors.New("email: SMTPMailer.Send rejects ToEmail with line breaks")
+	}
+	if containsLineBreak(msg.Subject) {
+		return uuid.Nil, errors.New("email: SMTPMailer.Send rejects Subject with line breaks")
 	}
 	if m.Pool == nil {
 		return uuid.Nil, errors.New("email: SMTPMailer.Pool is nil")
@@ -349,6 +358,10 @@ func crlfBody(body string) string {
 		body += "\r\n"
 	}
 	return body
+}
+
+func containsLineBreak(s string) bool {
+	return strings.ContainsAny(s, "\r\n")
 }
 
 func truncate(s string, max int) string {
