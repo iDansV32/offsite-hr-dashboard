@@ -235,6 +235,32 @@ func TestInvites_NonOffsiteEmailRejected(t *testing.T) {
 	}
 }
 
+// A display name carrying CR/LF (or any control char) is rejected at
+// intake. The reachable downstream vector is the SMTP Subject header
+// once an invited lead sends pulses; this is the intake-side
+// complement to the mailer's CR/LF header guard.
+func TestInvites_ControlCharDisplayNameRejected(t *testing.T) {
+	f := newFxt(t)
+	defer f.cleanup(t)
+	for _, name := range []string{
+		"Eve\r\nBcc: attacker@example.com",
+		"Eve\nInjected",
+		"Eve\tTabbed",
+	} {
+		_, err := f.svc.CreateInvite(context.Background(), invites.CreateInviteInput{
+			ActorID:        f.leadA,
+			RequestID:      uuid.New(),
+			InviteeEmail:   uniqEmail("ctrl"),
+			InviteeDisplay: name,
+			InviteeRole:    invites.RoleContractor,
+			LeadID:         f.leadA,
+		})
+		if !errors.Is(err, invites.ErrInvalidInput) {
+			t.Errorf("display name %q: got %v, want ErrInvalidInput", name, err)
+		}
+	}
+}
+
 func TestInvites_DuplicatePending_Conflict(t *testing.T) {
 	f := newFxt(t)
 	defer f.cleanup(t)

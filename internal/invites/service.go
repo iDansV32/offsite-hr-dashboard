@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -652,6 +653,9 @@ func (s *Service) validateCreateInput(in *CreateInviteInput) error {
 	if in.InviteeDisplay == "" || len(in.InviteeDisplay) > inviteDisplayMax {
 		return fmt.Errorf("%w: display name 1..%d chars", ErrInvalidInput, inviteDisplayMax)
 	}
+	if hasControlChar(in.InviteeDisplay) {
+		return fmt.Errorf("%w: display name must not contain control characters", ErrInvalidInput)
+	}
 	if !validRole(in.InviteeRole) {
 		return fmt.Errorf("%w: invitee role must be contractor/lead/admin", ErrInvalidInput)
 	}
@@ -666,6 +670,22 @@ func (s *Service) validateCreateInput(in *CreateInviteInput) error {
 		return fmt.Errorf("%w: inviter message max %d chars", ErrInvalidInput, inviteMessageMax)
 	}
 	return nil
+}
+
+// hasControlChar reports whether s contains any Unicode control
+// character (C0/C1, including CR and LF). A display name flows into
+// the invite email body, the UI, and — once an invited lead starts
+// sending pulses — the SMTP Subject header. Rejecting control
+// characters at intake keeps a crafted name from reshaping any of
+// those surfaces; the SMTP mailer enforces the same CR/LF bar at
+// send time as defense in depth.
+func hasControlChar(s string) bool {
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
 }
 
 // checkConflicts probes the existing people / account_invites
