@@ -148,27 +148,14 @@ func (s *RespondService) ResolveToken(
 				return fmt.Errorf("resolve invitation: %w", err)
 			}
 
-			// Lead name. SELECT on people is unconditional for the
-			// responder role under its templates / questions / people
-			// policies (people_app_select grants to app; the
-			// responder role does NOT have a people SELECT grant).
-			// We use the responder pool here, so this SELECT must be
-			// scoped — instead of granting the responder access to
-			// people, embed lead_name into the join above? Simpler:
-			// add a separate read-only policy. For M3.2a, we read
-			// lead_name from people in the same tx; the GRANT for
-			// people SELECT on the responder is added in a follow-up
-			// migration if this errors. Defensive fallback: leave
-			// blank if the SELECT fails.
-			//
-			// (In practice migration 020 does NOT grant people
-			// SELECT to the responder; instead we surface the lead
-			// name from a small per-invitation cache. The simplest
-			// thing that works: skip lead name on this surface and
-			// let the contractor page render "Your lead sent you a
-			// check-in." This matches the design §10 contractor
-			// copy, which references {lead_name} but doesn't require
-			// it for the page to function.)
+			// Lead name is intentionally NOT read here. The responder
+			// role has a SELECT grant on people, but migration 042
+			// (NEW-003) scopes its RLS policy to the bound service-
+			// principal row only — so a `SELECT display_name FROM
+			// people WHERE id = lead_id` on this responder pool would
+			// return no row. The contractor page does not need the lead
+			// name (design §10 renders "Your lead sent you a
+			// check-in."), so we drop the lead id rather than read it.
 			_ = leadID
 
 			// Questions. The responder role has SELECT on
