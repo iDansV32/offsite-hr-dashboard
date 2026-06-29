@@ -30,9 +30,13 @@ type SyncOptions struct {
 	ActorID uuid.UUID
 
 	// FromDate / ToDate scope the Fireflies-side query. A zero
-	// FromDate falls back to a "since the last successful sweep"
-	// high-water mark inside the sync; ToDate zero means "no upper
-	// bound, fetch through the present."
+	// FromDate means "no lower bound" (fetch from the earliest
+	// available); a zero ToDate means "no upper bound, fetch through
+	// the present." There is NO high-water-mark fallback — a zero
+	// FromDate is passed straight through. NOTE: any non-zero
+	// FromDate/ToDate makes the run "windowed", which skips the M3.6
+	// mark-unavailable sweep (the sweep can only run on a full-corpus
+	// sync — see Sync's incomplete-corpus gate).
 	FromDate time.Time
 	ToDate   time.Time
 
@@ -220,14 +224,22 @@ func Sync(
 		slog.Duration("duration", summary.CompletedAt.Sub(summary.StartedAt)),
 	)
 
-	// M3.6 mark-unavailable sweep. Three gates stack:
+	// M3.6 mark-unavailable sweep. Four gates stack:
 	//
 	//   1. Dry-run mode → skip. A dry run shouldn't mutate state.
 	//   2. Lifecycle gate (design §6): per-meeting failures mean
 	//      the run is not "clean" — skip the sweep rather than
 	//      risk marking legitimate-but-unfetched meetings
 	//      unavailable.
-	//   3. Sanity gate (design §5, inside markUnavailableAfterSync):
+	//   3. Incomplete-corpus gate (NEW-004): the sweep marks every
+	//      available row NOT seen this run as unavailable, which is
+	//      only sound when the run observed the full corpus. A
+	//      date-windowed run (FromDate/ToDate set) or one truncated
+	//      by the MaxMeetings cap (MeetingsSeen >= cap) did not — so
+	//      skip, otherwise out-of-window / over-cap live meetings get
+	//      hidden from leads. A scheduler run with a cap it did NOT
+	//      hit (MeetingsSeen < cap) saw everything and still sweeps.
+	//   4. Sanity gate (design §5, inside markUnavailableAfterSync):
 	//      refuse if the sweep would flip strictly more than
 	//      refuseRatio of available rows.
 	//
@@ -245,6 +257,34 @@ func Sync(
 			slog.String("run_id", summary.RunID.String()),
 			slog.String("reason", "partial_failure"),
 			slog.Int("meetings_failed", summary.MeetingsFailed),
+		)
+		return summary, nil
+	}
+	// Incomplete-corpus gate (NEW-004). Only a full sync — not
+	// date-windowed and not truncated by the cap — observed every
+	// currently-available meeting, so only then is "not seen this run"
+	// valid evidence that a meeting is gone.
+	//
+	// CONSERVATIVE BOUNDARY: a full sync whose corpus size happens to
+	// equal MaxMeetings exactly also trips capTruncated (MeetingsSeen ==
+	// cap) and skips the sweep, even though it did see everything. That
+	// is a deliberately SAFE miss — it never hides a live meeting — and
+	// self-corrects on the next cycle whose corpus differs from the cap.
+	// We cannot cheaply distinguish "stopped at the cap with more
+	// remaining" from "stopped at the cap because the corpus was exactly
+	// that size" without an extra fetch, and a false skip is recoverable
+	// while a false mass-unavailable is a visible-data incident. The
+	// continuous scheduler should therefore run UNCAPPED (MaxMeetings=0)
+	// so its mirror-on-deletion always fires; the cap is a backfill/CI
+	// throughput knob, not a steady-state one.
+	windowed := !opts.FromDate.IsZero() || !opts.ToDate.IsZero()
+	capTruncated := opts.MaxMeetings > 0 && summary.MeetingsSeen >= opts.MaxMeetings
+	if windowed || capTruncated {
+		logger.Info("fireflies_sync_sweep_skipped",
+			slog.String("run_id", summary.RunID.String()),
+			slog.String("reason", "incomplete_corpus"),
+			slog.Bool("windowed", windowed),
+			slog.Bool("cap_truncated", capTruncated),
 		)
 		return summary, nil
 	}
