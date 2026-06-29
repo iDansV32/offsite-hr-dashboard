@@ -95,3 +95,23 @@ jobs:
         # tests run against real corpus state, not noise from another
         # package's seed data.
         run: go test -p 1 ./internal/...
+
+  govulncheck:
+    # READY-003: dependency-vulnerability scan. Independent of the DB
+    # job. Fails the build when a known vulnerability is reachable from
+    # our code (govulncheck reports only call-graph-reachable advisories,
+    # so this is signal, not noise). Pinned scanner version for
+    # reproducibility; the vuln DB is fetched fresh each run.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+
+      - name: Run govulncheck
+        run: govulncheck ./...
