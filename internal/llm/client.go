@@ -31,6 +31,31 @@ import (
 	"time"
 )
 
+// maxLLMResponseBytes caps how much of a single chat-completion HTTP
+// response is read into memory. Completions are bounded by MaxTokens
+// (tens of KB of text), so 16 MiB is far above any real response while
+// still bounding a runaway or garbage body — without a cap, io.ReadAll
+// on a hostile/oversized response can exhaust the (single-replica)
+// process (REL-002).
+const maxLLMResponseBytes = 16 << 20 // 16 MiB
+
+// readLimited reads up to maxBytes from r and returns an error if the
+// source would exceed it, so an oversized response fails fast instead of
+// being read unboundedly into memory. The +1 read distinguishes "exactly
+// at the cap" (allowed) from "over the cap" (rejected). Mirrors the
+// helper of the same name in internal/meetings (kept per-package rather
+// than introducing a shared util package for one small function).
+func readLimited(r io.Reader, maxBytes int64) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > maxBytes {
+		return nil, fmt.Errorf("response exceeded %d-byte limit", maxBytes)
+	}
+	return body, nil
+}
+
 // ChatMessage is one element of a chat-completion request.
 // Role is "system", "user", or "assistant". Content is the
 // message text.
@@ -219,7 +244,7 @@ func (c *MoonshotClient) ChatComplete(ctx context.Context, req ChatRequest) (Cha
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := readLimited(resp.Body, maxLLMResponseBytes)
 	if err != nil {
 		return ChatResponse{}, fmt.Errorf("llm: read response: %w", err)
 	}

@@ -11,6 +11,29 @@ import (
 	"time"
 )
 
+// maxFirefliesResponseBytes caps how much of a single Fireflies HTTP
+// response is read into memory. A long meeting's transcript is the
+// largest payload; 32 MiB is far above any real transcript while still
+// bounding a runaway or garbage response. Without a cap, io.ReadAll on a
+// hostile/oversized body can exhaust the (single-replica) process —
+// REL-002.
+const maxFirefliesResponseBytes = 32 << 20 // 32 MiB
+
+// readLimited reads up to maxBytes from r and returns an error if the
+// source would exceed it, so an oversized response fails fast instead of
+// being read unboundedly into memory. The +1 read lets us distinguish
+// "exactly at the cap" (allowed) from "over the cap" (rejected).
+func readLimited(r io.Reader, maxBytes int64) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > maxBytes {
+		return nil, fmt.Errorf("response exceeded %d-byte limit", maxBytes)
+	}
+	return body, nil
+}
+
 // FirefliesClient is the slice of the Fireflies API the sync needs.
 // Kept narrow on purpose: the LiveClient implements the metadata
 // subset of the documented GraphQL API; the FakeClient supplies
@@ -229,7 +252,7 @@ func (c *LiveClient) ListTranscripts(ctx context.Context, params ListTranscripts
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readLimited(resp.Body, maxFirefliesResponseBytes)
 	if err != nil {
 		return nil, fmt.Errorf("meetings: read response: %w", err)
 	}
@@ -299,7 +322,7 @@ func (c *LiveClient) GetTranscriptSentences(ctx context.Context, firefliesMeetin
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readLimited(resp.Body, maxFirefliesResponseBytes)
 	if err != nil {
 		return nil, 0, fmt.Errorf("meetings: read response: %w", err)
 	}
@@ -387,7 +410,7 @@ func (c *LiveClient) GetSummary(ctx context.Context, firefliesMeetingID string) 
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readLimited(resp.Body, maxFirefliesResponseBytes)
 	if err != nil {
 		return FirefliesSummary{}, 0, fmt.Errorf("meetings: read response: %w", err)
 	}
