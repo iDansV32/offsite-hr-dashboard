@@ -45,7 +45,12 @@ func TestStartup_RequiresSomeAuthPath(t *testing.T) {
 func TestStartup_RefusesProductionEnv(t *testing.T) {
 	pool := openPool(t)
 	defer pool.Close()
-	for _, env := range []string{"production", "prod"} {
+	// Includes casing/whitespace variants. validate() must normalise
+	// HR_ENV before gating: a case-sensitive match let HR_ENV="Production"
+	// (or "PROD", or "prod ") read as non-production and boot with dev
+	// auth on — full impersonation via X-Dev-Actor-Id. Every variant of a
+	// production-named env must refuse DEV_AUTH_ENABLED=true.
+	for _, env := range []string{"production", "prod", "Production", "PROD", "Prod", " prod ", "production\n"} {
 		_, err := api.NewServer(pool, api.Config{
 			Addr:          "127.0.0.1:0",
 			DevAuthEnv:    "true",
@@ -54,6 +59,65 @@ func TestStartup_RefusesProductionEnv(t *testing.T) {
 		})
 		if err == nil || !strings.Contains(err.Error(), "HR_ENV") {
 			t.Errorf("env=%q: expected refusal, got: %v", env, err)
+		}
+	}
+}
+
+// TestStartup_RefusesUnknownEnv locks in the fail-closed property: an
+// HR_ENV that is neither a recognised production nor non-production name
+// is refused at startup, so a typo or unlisted region label (e.g.
+// "production-eu") cannot silently fall into the permissive dev-auth
+// branch. Pairs with TestStartup_AcceptsKnownNonProdEnvs below.
+func TestStartup_RefusesUnknownEnv(t *testing.T) {
+	pool := openPool(t)
+	defer pool.Close()
+	for _, env := range []string{"production-eu", "prod-us", "preproduction", "prdo", "qa", "live"} {
+		_, err := api.NewServer(pool, api.Config{
+			Addr:          "127.0.0.1:0",
+			DevAuthEnv:    "true",
+			Env:           env,
+			EncryptionKey: testEncryptionKey,
+		})
+		if err == nil || !strings.Contains(err.Error(), "unrecognized HR_ENV") {
+			t.Errorf("env=%q: expected unrecognized-env refusal, got: %v", env, err)
+		}
+	}
+}
+
+// TestStartup_AcceptsKnownNonProdEnvs confirms the fail-closed gate does
+// not break recognised non-production envs (including the "staging"
+// label used for local dev and "test" used by the suite): each still
+// boots with dev auth enabled. Casing/whitespace variants normalise in.
+func TestStartup_AcceptsKnownNonProdEnvs(t *testing.T) {
+	pool := openPool(t)
+	defer pool.Close()
+	for _, env := range []string{"", "local", "dev", "development", "staging", "test", "Staging", " local "} {
+		_, err := api.NewServer(pool, api.Config{
+			Addr:          "127.0.0.1:0",
+			DevAuthEnv:    "true",
+			Env:           env,
+			EncryptionKey: testEncryptionKey,
+		})
+		if err != nil {
+			t.Errorf("env=%q: expected boot to succeed (non-prod + dev auth), got: %v", env, err)
+		}
+	}
+}
+
+// TestIsProductionEnv_Normalises locks in the fail-closed contract of
+// the shared production-env check directly: casing and surrounding
+// whitespace must never flip the verdict.
+func TestIsProductionEnv_Normalises(t *testing.T) {
+	prod := []string{"production", "prod", "Production", "PROD", "Prod", " prod ", "  production  ", "production\n", "\tprod\t"}
+	notProd := []string{"", "local", "dev", "development", "staging", "preproduction", "prods", "production-eu"}
+	for _, env := range prod {
+		if !api.IsProductionEnv(env) {
+			t.Errorf("IsProductionEnv(%q) = false, want true", env)
+		}
+	}
+	for _, env := range notProd {
+		if api.IsProductionEnv(env) {
+			t.Errorf("IsProductionEnv(%q) = true, want false", env)
 		}
 	}
 }

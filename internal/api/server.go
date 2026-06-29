@@ -311,7 +311,7 @@ func (s *Server) WithLLM(client llm.Client, provider, modelID string) *Server {
 // Server.handleCreatePulse calls pulsePreviewURLAllowed to decide
 // whether to echo PreviewURL in the JSON response.
 func (s *Server) pulsePreviewURLAllowed() bool {
-	if s.env == "production" || s.env == "prod" {
+	if IsProductionEnv(s.env) {
 		return false
 	}
 	if s.pulseMailer == nil {
@@ -324,8 +324,14 @@ func (s *Server) pulsePreviewURLAllowed() bool {
 // error so misconfiguration is obvious in logs. May mutate cfg to
 // apply safe defaults (e.g., Addr) in non-production environments.
 func validate(cfg *Config) error {
+	// Fail closed on an unrecognized HR_ENV before any gate reads it:
+	// a typo or unlisted label must refuse to start, not silently get
+	// the permissive (non-production) treatment.
+	if !isKnownEnv(cfg.Env) {
+		return fmt.Errorf("unrecognized HR_ENV=%q: must be one of local, dev, development, staging, test, production, prod (empty defaults to local)", cfg.Env)
+	}
 	devOn := cfg.DevAuthEnv == "true"
-	envProd := cfg.Env == "production" || cfg.Env == "prod"
+	envProd := IsProductionEnv(cfg.Env)
 
 	// --- encryption key ---
 	if cfg.EncryptionKey == "" {
@@ -875,7 +881,7 @@ func EnvConfig() Config {
 	return Config{
 		Addr:           os.Getenv("HR_DASHBOARD_ADDR"),
 		DevAuthEnv:     os.Getenv("DEV_AUTH_ENABLED"),
-		Env:            os.Getenv("HR_ENV"),
+		Env:            normalizeEnv(os.Getenv("HR_ENV")),
 		EncryptionKey:  os.Getenv("HR_COACHING_NOTE_KEY"),
 		AuthConfig:     authCfg,
 		AppDBURL:       os.Getenv("APP_DATABASE_URL"),
@@ -888,10 +894,50 @@ func EnvConfig() Config {
 // secureCookiesFor returns true when the environment is anything but
 // local — Secure cookies require HTTPS, which we don't run locally.
 func secureCookiesFor(env string) bool {
-	switch strings.ToLower(env) {
+	switch normalizeEnv(env) {
 	case "", "local", "dev", "development":
 		return false
 	default:
 		return true
+	}
+}
+
+// normalizeEnv canonicalises an HR_ENV value before any gate compares
+// it. Casing and surrounding whitespace must never be able to flip a
+// security check: without this, HR_ENV="Production" or "prod " reads as
+// a non-production environment and silently disables the dev-auth
+// refusal, the OAuth requirement, and the ConsoleMailer ban.
+func normalizeEnv(env string) string {
+	return strings.ToLower(strings.TrimSpace(env))
+}
+
+// IsProductionEnv reports whether an HR_ENV value names a production
+// environment. It fails closed by normalising first, so every caller
+// (validate, the preview-URL gates, cmd/hr_dashboard_server) shares one
+// definition instead of re-implementing the comparison inconsistently.
+func IsProductionEnv(env string) bool {
+	switch normalizeEnv(env) {
+	case "production", "prod":
+		return true
+	default:
+		return false
+	}
+}
+
+// isKnownEnv reports whether HR_ENV is a recognised environment name.
+// HR_ENV is a CLOSED set: the production names above plus the
+// non-production names below. validate() refuses to start on anything
+// else, so a typo or an unlisted label (e.g. "production-eu") cannot
+// silently fall into the permissive (non-production) branch and disable
+// the dev-auth refusal, OAuth requirement, or ConsoleMailer ban. This is
+// the fail-closed property: unknown means refuse, not "assume safe".
+func isKnownEnv(env string) bool {
+	switch normalizeEnv(env) {
+	case "production", "prod": // production (strict gates)
+		return true
+	case "", "local", "dev", "development", "staging", "test": // non-production
+		return true
+	default:
+		return false
 	}
 }

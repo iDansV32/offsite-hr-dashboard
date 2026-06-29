@@ -5,14 +5,26 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 )
 
 // ProductionEnvs is the set of HR_ENV values that flip the mailer
 // gate to "production". Mirrors the same name set the API server uses
 // for its production-only checks (see api.Server.pulsePreviewURLAllowed).
+// Keys are the normalised (lowercased, trimmed) form — callers must
+// look up via normalizeEnv so casing/whitespace can't bypass the gate.
 var ProductionEnvs = map[string]bool{
 	"production": true,
 	"prod":       true,
+}
+
+// normalizeEnv mirrors api.normalizeEnv. It is duplicated here rather
+// than imported because api imports email (not the reverse), so sharing
+// would create an import cycle. Casing/whitespace must not be able to
+// flip the production mailer gate (e.g. HR_ENV="Production" letting a
+// ConsoleMailer through in prod).
+func normalizeEnv(env string) string {
+	return strings.ToLower(strings.TrimSpace(env))
 }
 
 // StartupCheck enforces the slice-C production gate:
@@ -36,7 +48,7 @@ func StartupCheck(env string, mailer Mailer) error {
 	if mailer == nil {
 		return errors.New("email: StartupCheck called with nil mailer")
 	}
-	if !ProductionEnvs[env] {
+	if !ProductionEnvs[normalizeEnv(env)] {
 		return nil
 	}
 	if mailer.Name() == "console" {

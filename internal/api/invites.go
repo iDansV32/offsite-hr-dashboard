@@ -370,7 +370,7 @@ func inviteLandingNeutralHTML() string {
 // The handler short-circuits to false if the service or mailer
 // isn't wired.
 func (s *Server) invitePreviewURLAllowed() bool {
-	if s.env == "production" || s.env == "prod" {
+	if IsProductionEnv(s.env) {
 		return false
 	}
 	if s.inviteSvc == nil || s.inviteSvc.Mailer == nil {
