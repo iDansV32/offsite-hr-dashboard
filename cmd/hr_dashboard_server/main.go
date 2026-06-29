@@ -36,11 +36,11 @@ func main() {
 	}
 }
 
-// isProductionEnv mirrors the api.Server / email.ProductionEnvs
-// taxonomy without forcing an import cycle. Kept inline so this
-// command's boot path doesn't need to grow a wrapper package.
+// isProductionEnv delegates to api.IsProductionEnv so this command's
+// boot path shares the single fail-closed definition (which normalises
+// casing and whitespace) instead of re-implementing the comparison.
 func isProductionEnv(env string) bool {
-	return env == "production" || env == "prod"
+	return api.IsProductionEnv(env)
 }
 
 // configureLogging swaps slog.Default for a JSON handler in

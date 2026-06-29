@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
   pull_request:
 
 jobs:
@@ -45,6 +45,7 @@ jobs:
         env:
           DATABASE_URL: postgres://hr_dashboard_migration:migration_dev_password@127.0.0.1:5435/hr_dashboard?sslmode=disable
           HR_APP_PASSWORD: app_dev_password
+          HR_PULSE_RESPONDER_PASSWORD: pulse_responder_dev_password
         run: ./bin/hr_dashboard_migrate
 
       - name: Verify role separation
@@ -82,6 +83,7 @@ jobs:
         env:
           DATABASE_URL: postgres://hr_dashboard_migration:migration_dev_password@127.0.0.1:5435/hr_dashboard?sslmode=disable
           APP_DATABASE_URL: postgres://hr_dashboard_app:app_dev_password@127.0.0.1:5435/hr_dashboard?sslmode=disable
+          PULSE_RESPONDER_DATABASE_URL: postgres://hr_dashboard_pulse_responder:pulse_responder_dev_password@127.0.0.1:5435/hr_dashboard?sslmode=disable
         # -p 1 (M3.6): the mirror-on-deletion sweep is a GLOBAL counter
         # on meeting_records, so parallel-package test execution can
         # contend on the shared DB (internal/meetings tests TRUNCATE

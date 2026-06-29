@@ -45,7 +45,12 @@ func TestStartup_RequiresSomeAuthPath(t *testing.T) {
 func TestStartup_RefusesProductionEnv(t *testing.T) {
 	pool := openPool(t)
 	defer pool.Close()
-	for _, env := range []string{"production", "prod"} {
+	// Includes casing/whitespace variants. validate() must normalise
+	// HR_ENV before gating: a case-sensitive match let HR_ENV="Production"
+	// (or "PROD", or "prod ") read as non-production and boot with dev
+	// auth on — full impersonation via X-Dev-Actor-Id. Every variant of a
+	// production-named env must refuse DEV_AUTH_ENABLED=true.
+	for _, env := range []string{"production", "prod", "Production", "PROD", "Prod", " prod ", "production\n"} {
 		_, err := api.NewServer(pool, api.Config{
 			Addr:          "127.0.0.1:0",
 			DevAuthEnv:    "true",
@@ -54,6 +59,108 @@ func TestStartup_RefusesProductionEnv(t *testing.T) {
 		})
 		if err == nil || !strings.Contains(err.Error(), "HR_ENV") {
 			t.Errorf("env=%q: expected refusal, got: %v", env, err)
+		}
+	}
+}
+
+// TestStartup_RefusesUnknownEnv locks in the fail-closed property: an
+// HR_ENV that is neither a recognised production nor non-production name
+// is refused at startup, so a typo or unlisted region label (e.g.
+// "production-eu") cannot silently fall into the permissive dev-auth
+// branch. Pairs with TestStartup_AcceptsKnownNonProdEnvs below.
+func TestStartup_RefusesUnknownEnv(t *testing.T) {
+	pool := openPool(t)
+	defer pool.Close()
+	for _, env := range []string{"production-eu", "prod-us", "preproduction", "prdo", "qa", "live"} {
+		_, err := api.NewServer(pool, api.Config{
+			Addr:          "127.0.0.1:0",
+			DevAuthEnv:    "true",
+			Env:           env,
+			EncryptionKey: testEncryptionKey,
+		})
+		if err == nil || !strings.Contains(err.Error(), "unrecognized HR_ENV") {
+			t.Errorf("env=%q: expected unrecognized-env refusal, got: %v", env, err)
+		}
+	}
+}
+
+// TestStartup_AcceptsKnownNonProdEnvs confirms the fail-closed gate does
+// not break recognised non-production envs (including the "staging"
+// label used for local dev and "test" used by the suite): each still
+// boots with dev auth enabled. Casing/whitespace variants normalise in.
+func TestStartup_AcceptsKnownNonProdEnvs(t *testing.T) {
+	pool := openPool(t)
+	defer pool.Close()
+	for _, env := range []string{"", "local", "dev", "development", "staging", "test", "Staging", " local "} {
+		_, err := api.NewServer(pool, api.Config{
+			Addr:          "127.0.0.1:0",
+			DevAuthEnv:    "true",
+			Env:           env,
+			EncryptionKey: testEncryptionKey,
+		})
+		if err != nil {
+			t.Errorf("env=%q: expected boot to succeed (non-prod + dev auth), got: %v", env, err)
+		}
+	}
+}
+
+// TestStartup_RefusesDevAuthWhenPubliclyReachable locks in the
+// defense-in-depth guard: on a non-local env (e.g. staging), dev auth
+// plus a non-local public URL (a tunnel/ngrok or a real deploy) is
+// refused, because the X-Dev-Actor-Id header would be internet-reachable
+// over the real-data DB.
+func TestStartup_RefusesDevAuthWhenPubliclyReachable(t *testing.T) {
+	pool := openPool(t)
+	defer pool.Close()
+	for _, u := range []string{"https://abc123.ngrok-free.app", "https://hr.example.com", "http://1.2.3.4:8090"} {
+		_, err := api.NewServer(pool, api.Config{
+			Addr:          "127.0.0.1:0",
+			DevAuthEnv:    "true",
+			Env:           "staging",
+			EncryptionKey: testEncryptionKey,
+			PublicBaseURL: u,
+		})
+		if err == nil || !strings.Contains(err.Error(), "public internet") {
+			t.Errorf("publicURL=%q: expected public-exposure refusal, got: %v", u, err)
+		}
+	}
+}
+
+// TestStartup_AllowsDevAuthWhenNotReachable confirms the guard does not
+// break local dev against staging data: dev auth on a non-local env is
+// fine when there is no public URL or only a localhost one. (Local/test
+// envs with a fixture public URL are exercised by the invite/pulse tests.)
+func TestStartup_AllowsDevAuthWhenNotReachable(t *testing.T) {
+	pool := openPool(t)
+	defer pool.Close()
+	for _, u := range []string{"", "http://localhost:8090", "http://127.0.0.1:8090"} {
+		_, err := api.NewServer(pool, api.Config{
+			Addr:          "127.0.0.1:0",
+			DevAuthEnv:    "true",
+			Env:           "staging",
+			EncryptionKey: testEncryptionKey,
+			PublicBaseURL: u,
+		})
+		if err != nil {
+			t.Errorf("publicURL=%q: expected boot to succeed, got: %v", u, err)
+		}
+	}
+}
+
+// TestIsProductionEnv_Normalises locks in the fail-closed contract of
+// the shared production-env check directly: casing and surrounding
+// whitespace must never flip the verdict.
+func TestIsProductionEnv_Normalises(t *testing.T) {
+	prod := []string{"production", "prod", "Production", "PROD", "Prod", " prod ", "  production  ", "production\n", "\tprod\t"}
+	notProd := []string{"", "local", "dev", "development", "staging", "preproduction", "prods", "production-eu"}
+	for _, env := range prod {
+		if !api.IsProductionEnv(env) {
+			t.Errorf("IsProductionEnv(%q) = false, want true", env)
+		}
+	}
+	for _, env := range notProd {
+		if api.IsProductionEnv(env) {
+			t.Errorf("IsProductionEnv(%q) = true, want false", env)
 		}
 	}
 }

@@ -39,6 +39,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -311,7 +312,7 @@ func (s *Server) WithLLM(client llm.Client, provider, modelID string) *Server {
 // Server.handleCreatePulse calls pulsePreviewURLAllowed to decide
 // whether to echo PreviewURL in the JSON response.
 func (s *Server) pulsePreviewURLAllowed() bool {
-	if s.env == "production" || s.env == "prod" {
+	if IsProductionEnv(s.env) {
 		return false
 	}
 	if s.pulseMailer == nil {
@@ -324,8 +325,14 @@ func (s *Server) pulsePreviewURLAllowed() bool {
 // error so misconfiguration is obvious in logs. May mutate cfg to
 // apply safe defaults (e.g., Addr) in non-production environments.
 func validate(cfg *Config) error {
+	// Fail closed on an unrecognized HR_ENV before any gate reads it:
+	// a typo or unlisted label must refuse to start, not silently get
+	// the permissive (non-production) treatment.
+	if !isKnownEnv(cfg.Env) {
+		return fmt.Errorf("unrecognized HR_ENV=%q: must be one of local, dev, development, staging, test, production, prod (empty defaults to local)", cfg.Env)
+	}
 	devOn := cfg.DevAuthEnv == "true"
-	envProd := cfg.Env == "production" || cfg.Env == "prod"
+	envProd := IsProductionEnv(cfg.Env)
 
 	// --- encryption key ---
 	if cfg.EncryptionKey == "" {
@@ -351,6 +358,18 @@ func validate(cfg *Config) error {
 	// --- dev auth + env interaction ---
 	if devOn && envProd {
 		return fmt.Errorf("refusing to start with DEV_AUTH_ENABLED=true while HR_ENV=%q", cfg.Env)
+	}
+
+	// --- dev auth must not be internet-reachable (defense in depth) ---
+	// Beyond the env gate: if a non-local instance advertises a public URL
+	// (a tunnel/ngrok or a real deploy) and dev auth is on, the
+	// X-Dev-Actor-Id header lets anyone who reaches that URL impersonate
+	// any active person. Refuse regardless of HR_ENV, keyed on
+	// reachability — this covers the "staging" path over the real-data DB,
+	// which the production-only gate above does not. Local/test envs are
+	// exempt: a fixture public URL there is not a real exposure.
+	if devOn && !isLocalEnv(cfg.Env) && isPubliclyReachable(cfg.PublicBaseURL) {
+		return fmt.Errorf("refusing to start: DEV_AUTH_ENABLED=true with a non-local HR_DASHBOARD_PUBLIC_URL (%s) — dev-auth header impersonation must not be reachable on the public internet", cfg.PublicBaseURL)
 	}
 
 	// --- auth path availability ---
@@ -875,7 +894,7 @@ func EnvConfig() Config {
 	return Config{
 		Addr:           os.Getenv("HR_DASHBOARD_ADDR"),
 		DevAuthEnv:     os.Getenv("DEV_AUTH_ENABLED"),
-		Env:            os.Getenv("HR_ENV"),
+		Env:            normalizeEnv(os.Getenv("HR_ENV")),
 		EncryptionKey:  os.Getenv("HR_COACHING_NOTE_KEY"),
 		AuthConfig:     authCfg,
 		AppDBURL:       os.Getenv("APP_DATABASE_URL"),
@@ -888,8 +907,83 @@ func EnvConfig() Config {
 // secureCookiesFor returns true when the environment is anything but
 // local — Secure cookies require HTTPS, which we don't run locally.
 func secureCookiesFor(env string) bool {
-	switch strings.ToLower(env) {
+	switch normalizeEnv(env) {
 	case "", "local", "dev", "development":
+		return false
+	default:
+		return true
+	}
+}
+
+// normalizeEnv canonicalises an HR_ENV value before any gate compares
+// it. Casing and surrounding whitespace must never be able to flip a
+// security check: without this, HR_ENV="Production" or "prod " reads as
+// a non-production environment and silently disables the dev-auth
+// refusal, the OAuth requirement, and the ConsoleMailer ban.
+func normalizeEnv(env string) string {
+	return strings.ToLower(strings.TrimSpace(env))
+}
+
+// IsProductionEnv reports whether an HR_ENV value names a production
+// environment. It fails closed by normalising first, so every caller
+// (validate, the preview-URL gates, cmd/hr_dashboard_server) shares one
+// definition instead of re-implementing the comparison inconsistently.
+func IsProductionEnv(env string) bool {
+	switch normalizeEnv(env) {
+	case "production", "prod":
+		return true
+	default:
+		return false
+	}
+}
+
+// isKnownEnv reports whether HR_ENV is a recognised environment name.
+// HR_ENV is a CLOSED set: the production names above plus the
+// non-production names below. validate() refuses to start on anything
+// else, so a typo or an unlisted label (e.g. "production-eu") cannot
+// silently fall into the permissive (non-production) branch and disable
+// the dev-auth refusal, OAuth requirement, or ConsoleMailer ban. This is
+// the fail-closed property: unknown means refuse, not "assume safe".
+func isKnownEnv(env string) bool {
+	switch normalizeEnv(env) {
+	case "production", "prod": // production (strict gates)
+		return true
+	case "", "local", "dev", "development", "staging", "test": // non-production
+		return true
+	default:
+		return false
+	}
+}
+
+// isLocalEnv reports whether HR_ENV names a purely-local or test
+// environment — one that is never a real public deployment. Used to
+// scope the public-exposure dev-auth guard: a fixture public URL in a
+// local/test env is not a real internet exposure, whereas a public URL
+// under "staging"/"production" is.
+func isLocalEnv(env string) bool {
+	switch normalizeEnv(env) {
+	case "", "local", "dev", "development", "test":
+		return true
+	default:
+		return false
+	}
+}
+
+// isPubliclyReachable reports whether a public base URL points at a
+// non-local host — i.e. the instance is reachable off-box (a tunnel like
+// ngrok, or a real deployment). Empty means not published. Fails closed:
+// a set-but-unparseable URL counts as reachable.
+func isPubliclyReachable(publicURL string) bool {
+	publicURL = strings.TrimSpace(publicURL)
+	if publicURL == "" {
+		return false
+	}
+	u, err := url.Parse(publicURL)
+	if err != nil {
+		return true
+	}
+	switch u.Hostname() {
+	case "localhost", "127.0.0.1", "::1":
 		return false
 	default:
 		return true

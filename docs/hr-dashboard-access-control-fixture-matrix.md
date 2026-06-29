@@ -594,6 +594,20 @@ single-use token under `pulse_submit`). The two paths are
 deliberately separated so a compromise of `hr_dashboard_app`
 cannot blast-radius the responder, and vice versa.
 
+> **Post-review amendment (NEW-003, migration 042):** the responder
+> Postgres role's RLS policy on `people` was tightened from
+> `USING (true)` to
+> `USING (id::text = current_setting('app.actor_id', true) AND role = 'service')`
+> — the same predicate the responder's `pulse_invitations` /
+> `pulse_responses` policies already use. migration 020 had granted the
+> only internet-facing DB role a standing SELECT over the entire identity
+> table; it now reads only a SERVICE-PRINCIPAL row matching its bound
+> actor. The `role = 'service'` clause is the wall: binding any human id
+> returns zero rows, so a compromised responder reaches at most the
+> service-account rows, never human PII. The handler never SELECTs
+> `people` directly. The table GRANT is retained; with `app.actor_id`
+> unset the predicate matches no row (fail closed).
+
 | Viewer | Purpose | Operation | External | Audit | Scope | Test Coverage |
 |---|---|---|---|---|---|---|
 | L1 | pulse_send | create PI-responded-A (POST /api/pulse/invitations, weekly template) | 201 with `id`, `cadence`, `expiresAt`; `previewUrl` echoed ONLY when env != production AND ConsoleMailer wired | n/a (no DB audit row in M3.2a; structured log on previewUrl surfacing) | M3 | `TestPulse_CreateAndResolveHappyPath`; `TestPulse_PreviewURLAllowedHelper` (env x mailer matrix) |
@@ -606,6 +620,7 @@ cannot blast-radius the responder, and vice versa.
 | PULSE-VERIF | pulse_submit | submit answers that don't match the template | 200 HTML re-renders the form with a neutral error; token NOT consumed | n/a | M3 | `TestSubmit_RequiresAllRequired`; `TestSubmit_RejectsLikertOutOfRange` |
 | PULSE-VERIF | pulse_submit | re-submit a consumed token | 200 HTML uniform invalid-link (no oracle that the token WAS valid) | n/a | M3 | `TestPulse_TokenSingleUse` |
 | PULSE-VERIF | (other purposes) | any path NOT under purpose=pulse_submit | denied (RLS USING fails) | n/a | M3 | (RLS-enforced; the policy's purpose + service-principal id check is the wall) |
+| PULSE-VERIF | pulse_submit | read any human `people` row (e.g. bind app.actor_id to a contractor/lead id) | denied — `people_responder_select` matches only `id = app.actor_id AND role='service'`, so a human-id bind returns zero rows | n/a | M3 | `TestResponderPeopleScope_OnlyServicePrincipal` (migration 042, NEW-003) |
 | Any non-responder role | pulse_submit | any pulse write | denied at the table-grant + RLS layer | n/a | M3 | (only the dedicated `hr_dashboard_pulse_responder` Postgres role has INSERT on pulse_responses + UPDATE on pulse_invitations) |
 | Any actor | URL path / request log | `/pulse/{token}` GET or POST | path appears in structured logs as `/pulse/[redacted]` (never the raw token) | n/a | M3 | `TestRedactSensitivePath`; `TestRequestLogMiddleware_RedactsPulseToken`; `TestPulse_RequestLogRedactsToken` |
 

@@ -23,6 +23,7 @@ import (
 	"log"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -60,7 +61,9 @@ func main() {
 }
 
 func run() error {
-	switch os.Getenv("HR_ENV") {
+	// Normalise so casing/whitespace can't bypass the refusal:
+	// HR_ENV="Production" or "prod " must still be treated as prod.
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("HR_ENV"))) {
 	case "production", "prod":
 		return errors.New("refusing to seed in HR_ENV=production/prod")
 	}
