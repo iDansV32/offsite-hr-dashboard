@@ -104,6 +104,49 @@ func TestStartup_AcceptsKnownNonProdEnvs(t *testing.T) {
 	}
 }
 
+// TestStartup_RefusesDevAuthWhenPubliclyReachable locks in the
+// defense-in-depth guard: on a non-local env (e.g. staging), dev auth
+// plus a non-local public URL (a tunnel/ngrok or a real deploy) is
+// refused, because the X-Dev-Actor-Id header would be internet-reachable
+// over the real-data DB.
+func TestStartup_RefusesDevAuthWhenPubliclyReachable(t *testing.T) {
+	pool := openPool(t)
+	defer pool.Close()
+	for _, u := range []string{"https://abc123.ngrok-free.app", "https://hr.example.com", "http://1.2.3.4:8090"} {
+		_, err := api.NewServer(pool, api.Config{
+			Addr:          "127.0.0.1:0",
+			DevAuthEnv:    "true",
+			Env:           "staging",
+			EncryptionKey: testEncryptionKey,
+			PublicBaseURL: u,
+		})
+		if err == nil || !strings.Contains(err.Error(), "public internet") {
+			t.Errorf("publicURL=%q: expected public-exposure refusal, got: %v", u, err)
+		}
+	}
+}
+
+// TestStartup_AllowsDevAuthWhenNotReachable confirms the guard does not
+// break local dev against staging data: dev auth on a non-local env is
+// fine when there is no public URL or only a localhost one. (Local/test
+// envs with a fixture public URL are exercised by the invite/pulse tests.)
+func TestStartup_AllowsDevAuthWhenNotReachable(t *testing.T) {
+	pool := openPool(t)
+	defer pool.Close()
+	for _, u := range []string{"", "http://localhost:8090", "http://127.0.0.1:8090"} {
+		_, err := api.NewServer(pool, api.Config{
+			Addr:          "127.0.0.1:0",
+			DevAuthEnv:    "true",
+			Env:           "staging",
+			EncryptionKey: testEncryptionKey,
+			PublicBaseURL: u,
+		})
+		if err != nil {
+			t.Errorf("publicURL=%q: expected boot to succeed, got: %v", u, err)
+		}
+	}
+}
+
 // TestIsProductionEnv_Normalises locks in the fail-closed contract of
 // the shared production-env check directly: casing and surrounding
 // whitespace must never flip the verdict.

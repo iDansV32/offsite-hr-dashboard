@@ -39,6 +39,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -357,6 +358,18 @@ func validate(cfg *Config) error {
 	// --- dev auth + env interaction ---
 	if devOn && envProd {
 		return fmt.Errorf("refusing to start with DEV_AUTH_ENABLED=true while HR_ENV=%q", cfg.Env)
+	}
+
+	// --- dev auth must not be internet-reachable (defense in depth) ---
+	// Beyond the env gate: if a non-local instance advertises a public URL
+	// (a tunnel/ngrok or a real deploy) and dev auth is on, the
+	// X-Dev-Actor-Id header lets anyone who reaches that URL impersonate
+	// any active person. Refuse regardless of HR_ENV, keyed on
+	// reachability — this covers the "staging" path over the real-data DB,
+	// which the production-only gate above does not. Local/test envs are
+	// exempt: a fixture public URL there is not a real exposure.
+	if devOn && !isLocalEnv(cfg.Env) && isPubliclyReachable(cfg.PublicBaseURL) {
+		return fmt.Errorf("refusing to start: DEV_AUTH_ENABLED=true with a non-local HR_DASHBOARD_PUBLIC_URL (%s) — dev-auth header impersonation must not be reachable on the public internet", cfg.PublicBaseURL)
 	}
 
 	// --- auth path availability ---
@@ -939,5 +952,40 @@ func isKnownEnv(env string) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// isLocalEnv reports whether HR_ENV names a purely-local or test
+// environment — one that is never a real public deployment. Used to
+// scope the public-exposure dev-auth guard: a fixture public URL in a
+// local/test env is not a real internet exposure, whereas a public URL
+// under "staging"/"production" is.
+func isLocalEnv(env string) bool {
+	switch normalizeEnv(env) {
+	case "", "local", "dev", "development", "test":
+		return true
+	default:
+		return false
+	}
+}
+
+// isPubliclyReachable reports whether a public base URL points at a
+// non-local host — i.e. the instance is reachable off-box (a tunnel like
+// ngrok, or a real deployment). Empty means not published. Fails closed:
+// a set-but-unparseable URL counts as reachable.
+func isPubliclyReachable(publicURL string) bool {
+	publicURL = strings.TrimSpace(publicURL)
+	if publicURL == "" {
+		return false
+	}
+	u, err := url.Parse(publicURL)
+	if err != nil {
+		return true
+	}
+	switch u.Hostname() {
+	case "localhost", "127.0.0.1", "::1":
+		return false
+	default:
+		return true
 	}
 }
