@@ -156,15 +156,19 @@ func (s *Server) handleContractorMeetingDetail(w http.ResponseWriter, r *http.Re
 //      tombstone refuses transcript fetch — no point pulling a
 //      Fireflies transcript that's been deleted on Fireflies' side).
 //
-// On allow: the service fetches sentences live, writes one
-// audit.transcript_fetches row (bytes + outcome, NEVER content),
-// and returns the in-memory sentences as JSON. The lead UI MUST
-// NOT persist the response.
+// Audit (SEC-001): meetings.LoadTranscript routes the content read
+// through the canonical audit.ReadRecord path. EVERY decision writes an
+// authorization row — including an RLS deny, which previously left no
+// audit row. On allow the service fetches sentences live, a delivery row
+// records the outcome, and one supplementary audit.transcript_fetches row
+// records bytes + kind (NEVER content). The in-memory sentences are
+// returned as JSON; the lead UI MUST NOT persist the response.
 //
-// On any deny: uniform 404. The error class is recorded in the
-// audit row when LoadTranscript reached the fetch phase; pre-
-// fetch denies (scope mismatch, RLS, unavailable) leave no
-// audit row.
+// On any deny: uniform 404 (the authorization row is still written). A
+// pre-boundary refusal — posture gate (gate 1) or scope mismatch (gate 2,
+// where {cid} != the meeting subject) — short-circuits before the audit
+// boundary and writes no row; RLS/unavailable denies (gate 3) go through
+// ReadRecord and ARE audited.
 func (s *Server) handleContractorMeetingTranscript(w http.ResponseWriter, r *http.Request) {
 	// Gate 1: posture configured at runtime?
 	if !gateStatus().FirefliesPostureSigned {

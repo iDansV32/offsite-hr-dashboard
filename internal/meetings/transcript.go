@@ -28,13 +28,17 @@ type TranscriptResult struct {
 //
 // Audit model (SEC-001 remediation): the transcript CONTENT read is a
 // sensitive read, so it goes through audit.ReadRecord exactly like
-// ReadMeeting — an authorization row lands for EVERY decision (including
-// denies, closing the prior no-audit-on-deny gap, NEW-007) and records
-// the meeting subject (NEW-006), and a terminal delivery row records the
-// fetch outcome. A supplementary audit.transcript_fetches row records
-// the byte count + fetch_kind that the generic delivery row does not.
-// The sentence content never flows through the audit layer (the fetcher
-// returns a nil payload and captures the result in a local var).
+// ReadMeeting. An authorization row lands for EVERY decision — including
+// denies, closing the prior no-audit-on-deny gap (NEW-007). It records
+// the meeting subject (NEW-006) whenever the meeting is loadable under
+// RLS; a no-visible-row deny records a NULL subject, consistent with
+// ReadMeeting (a denied actor read nothing, so there is no subject to
+// attribute, and recovering it would require bypassing RLS). On an allow,
+// a terminal delivery row records the fetch outcome. A supplementary
+// audit.transcript_fetches row records the byte count + fetch_kind that
+// the generic delivery row does not. The sentence content never flows
+// through the audit layer (the fetcher returns a nil payload and captures
+// the result in a local var).
 //
 // Contract (binding from docs/M3.4.1-meeting-detail-page-design.md §9 Stage 3):
 //

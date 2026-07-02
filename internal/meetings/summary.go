@@ -26,8 +26,10 @@ type SummaryResult struct {
 // routed through the canonical audit.ReadRecord path under
 // purpose=meeting_view (AGENTS hard rule 3). Mirrors LoadTranscript's
 // audit model exactly (SEC-001 remediation): an authorization row lands
-// for every decision including denies (NEW-007) with the meeting subject
-// (NEW-006), a terminal delivery row records the outcome, and a
+// for every decision including denies (NEW-007), recording the meeting
+// subject (NEW-006) whenever the meeting is loadable under RLS — a
+// no-visible-row deny records a NULL subject, consistent with ReadMeeting.
+// On an allow, a terminal delivery row records the outcome, and a
 // supplementary audit.transcript_fetches row (fetch_kind='summary')
 // records the byte count. Summary content never flows through the audit
 // layer. Returns the in-memory result; the CALLER must not persist.
