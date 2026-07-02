@@ -270,11 +270,7 @@ func run() error {
 		slog.Info("llm: NOT wired (KIMI_API_KEY is empty)")
 	}
 
-	httpServer := &http.Server{
-		Addr:              cfg.Addr,
-		Handler:           server.Handler(),
-		ReadHeaderTimeout: 5 * time.Second,
-	}
+	httpServer := newHTTPServer(cfg.Addr, server.Handler())
 
 	go func() {
 		<-ctx.Done()
@@ -288,4 +284,25 @@ func run() error {
 		return err
 	}
 	return nil
+}
+
+// newHTTPServer builds the process's http.Server with explicit
+// timeouts so slow or stalled clients cannot pin request goroutines
+// indefinitely (REL-001).
+//
+// WriteTimeout MUST stay >= 300s: the lead-prep generation handler
+// calls the LLM synchronously with a budget up to ~240s
+// (KIMI_TIMEOUT_SECONDS; .env.example documents raising it for
+// 200+-sentence transcripts), and Cloud Run's own request ceiling is
+// 300s (deploy/cloudrun/service.yaml timeoutSeconds). Lowering this
+// below the LLM budget kills lead-prep generation mid-request.
+func newHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      300 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 }
