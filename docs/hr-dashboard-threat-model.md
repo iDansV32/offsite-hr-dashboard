@@ -73,6 +73,26 @@ whichever comes first.*
 > check fires before any structural check, and tightens the
 > photo URL CHECK to require the URL match the row's own
 > `person_id`. No new product principle; no new decision codes.
+>
+> **Changes from v1.4 → v1.5** (2026-06 deep-audit follow-up — DATA-002):
+> adds one integrity abuse path. `event_assignments` allowed DUPLICATE
+> ACTIVE rows for the same (event, contractor): the PK includes
+> `assigned_at`, so a retry, a double-submitted form, or two concurrent
+> `AssignContractor` calls each inserted a distinct active row. The lead
+> UI hid already-assigned contractors, but that was client-side only —
+> the server/DB had no guard, so event detail (the assignments list)
+> could render the same contractor twice. Invoice / projected-total math
+> is derived from the offer's `estimated_headcount` plus ledger entries,
+> NOT from assignments, so money is unaffected today; the concrete impact
+> is a confusing duplicated view and the latent risk that any future
+> assignment-count logic (headcount-by-assignees) would over-count.
+> Mitigation (migration 043 + idempotent service): a
+> partial unique index over `(event_id, contractor_id) WHERE ended_at IS
+> NULL` makes the duplicate-active state unrepresentable at the DB layer;
+> `AssignContractor` reads the active row first and an `ON CONFLICT …
+> WHERE ended_at IS NULL` backstop resolves the concurrency race to a
+> single row. Reassignment (end then re-assign) is unaffected. No new
+> decision/response codes (a repeat POST still returns 201).
 
 This threat model covers Milestone 1 and foreseeable v1 surfaces. Mitigations marked **M1** must exist before milestone 1 launch. Mitigations marked **Later** are blocked until their feature ships.
 

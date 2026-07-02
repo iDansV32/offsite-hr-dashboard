@@ -1,0 +1,45 @@
+-- migration 043 — DATA-002: one active assignment per (event, contractor)
+--
+-- event_assignments' PK is (event_id, contractor_id, assigned_at), which
+-- permits the assign -> end -> reassign history the M4.3 design intends
+-- (migration 026), but ALSO permits duplicate ACTIVE rows: two
+-- AssignContractor calls (double-submit, retry, or concurrency) create
+-- two rows with ended_at IS NULL for the same (event, contractor). The
+-- lead UI hides already-assigned contractors, but that is client-side
+-- only — there is no server/DB guard.
+--
+-- This adds a PARTIAL UNIQUE index so at most one ACTIVE (ended_at IS
+-- NULL) row can exist per (event_id, contractor_id). Ended rows are
+-- unconstrained, so the reassignment history (assign -> end -> reassign)
+-- is preserved exactly as before. Paired with the now-idempotent
+-- AssignContractor service (reads the active row first; an
+-- `ON CONFLICT ... WHERE ended_at IS NULL DO NOTHING` backstop covers the
+-- concurrent-double-submit race).
+--
+-- The existing non-unique index event_assignments_active_contractor
+-- (contractor_id, event_id) WHERE ended_at IS NULL (migration 026) is
+-- retained — it serves the contractor-side RLS lookup order; this new
+-- index leads with event_id and additionally enforces uniqueness.
+--
+-- PREFLIGHT (2026-07-02, count-only, against the corpus DB): zero
+-- duplicate active groups across the active assignments, so the unique
+-- index builds cleanly with no data remediation.
+--
+-- NOT `CREATE INDEX CONCURRENTLY`: the migrator wraps each file in a
+-- transaction (cmd/hr_dashboard_migrate), and CONCURRENTLY cannot run
+-- inside a transaction. event_assignments is small, so the brief lock a
+-- plain build takes is acceptable.
+--
+-- DEPLOY ORDER: the idempotent AssignContractor uses
+-- `ON CONFLICT (event_id, contractor_id) WHERE ended_at IS NULL`, which
+-- requires THIS index to exist to infer the arbiter — a Postgres error
+-- otherwise. So this migration MUST be applied before (or with) the
+-- server code that depends on it. The standard deploy runs the migrate
+-- job before the new server image (production runbook), and this ships
+-- in the same change as the service code, so the ordering holds.
+--
+-- Run as hr_dashboard_migration. Idempotent (IF NOT EXISTS).
+
+CREATE UNIQUE INDEX IF NOT EXISTS event_assignments_one_active_per_event_contractor
+    ON event_assignments (event_id, contractor_id)
+    WHERE ended_at IS NULL;
