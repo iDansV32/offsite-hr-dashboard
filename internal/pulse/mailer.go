@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"offsite.com/hr-dashboard/internal/email"
 )
 
 // Mailer is the M3.2a abstraction for "dispatch the contractor's
@@ -128,7 +130,7 @@ func (m *ConsoleMailer) Send(_ context.Context, msg Message) error {
 	logger.Info("pulse_invitation_email_rendered",
 		slog.String("invitation_id", msg.InvitationID.String()),
 		slog.String("template_name", msg.TemplateName),
-		slog.String("contractor_email", msg.ContractorEmail),
+		slog.String("contractor_email", email.LogSafeAddress(msg.ContractorEmail)),
 		slog.String("response_url_redacted", redactResponseURL(msg.ResponseURL)),
 		slog.Time("expires_at", msg.ExpiresAt),
 	)
