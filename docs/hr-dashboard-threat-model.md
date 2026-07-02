@@ -93,6 +93,36 @@ whichever comes first.*
 > WHERE ended_at IS NULL` backstop resolves the concurrency race to a
 > single row. Reassignment (end then re-assign) is unaffected. No new
 > decision/response codes (a repeat POST still returns 201).
+>
+> **Changes from v1.5 → v1.6** (2026-06 deep-audit follow-up — REL-004):
+> adds one resource-exhaustion abuse path. The profile-photo upload
+> (`POST /api/me/profile/photo`, authenticated) capped the request BYTE
+> size (MaxBytesReader at the handler + io.LimitReader in StoreUpload) but
+> then called `image.Decode`, which allocates the FULL pixel buffer sized
+> from the image's DECLARED header dimensions — up to 8 bytes/pixel (Go's
+> PNG decoder produces 8-byte pixels for 16-bit-depth images), which a raw
+> pixel count under-counts by 2x. A small, highly-compressed file (or one
+> with a crafted IHDR) declaring e.g. 20000×20000 drives a multi-GB
+> allocation — a decompression bomb that can OOM the single replica.
+> Auth-gated (any signed-in user), so lower reach than an unauthenticated
+> vector, but still a one-request availability hazard. Mitigation:
+> StoreUpload now reads the header with `image.DecodeConfig` (which does
+> NOT allocate pixel buffers) and rejects — as `ErrImageTooLarge` → HTTP
+> 400 — BEFORE image.Decode runs, using a per-side dimension cap
+> (MaxImageDimension = 10000) AND an estimated-decoded-bytes budget
+> (MaxDecodedImageBytes ≈ 48 MiB, computed as pixels × bytes-per-pixel from
+> the color model, so 16-bit is counted at 8 bpp). This bounds the SOURCE
+> decode to ~48 MiB (an 8-bit ~12 MP phone photo still passes); the
+> subsequent center-crop always allocates an RGBA buffer, so a single
+> request's PEAK can reach low-hundreds-of-MB for large or low-bpp
+> sources — still bounded, no longer multi-GB. Bounding that peak to tens
+> of MB would reject legitimate ~12 MP uploads, so it is deliberately not
+> tightened further here; protecting against a single large request AND
+> many CONCURRENT uploads is the job of a Cloud Run memory limit in the
+> deploy manifest (currently unset — tracked with the deploy work), which
+> remains complementary defense-in-depth.
+> Unsupported/corrupt formats are rejected at the same point. No new
+> decision/response codes; no DB/migration.
 
 This threat model covers Milestone 1 and foreseeable v1 surfaces. Mitigations marked **M1** must exist before milestone 1 launch. Mitigations marked **Later** are blocked until their feature ships.
 
