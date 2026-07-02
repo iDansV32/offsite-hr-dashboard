@@ -75,6 +75,13 @@ type SMTPTransport interface {
 	SendMail(ctx context.Context, addr string, tlsConfig *tls.Config, auth smtp.Auth, from string, to []string, msg []byte) (providerMessageID string, providerResponse string, err error)
 }
 
+// smtpConversationTimeout bounds the entire SMTP exchange after a
+// successful dial. A context with an earlier deadline wins. 60s is
+// generous for EHLO/STARTTLS/AUTH/MAIL/RCPT/DATA/QUIT against a
+// healthy provider; a conversation slower than that is a stalled
+// provider, and the delivery should fail and be retried, not hang.
+const smtpConversationTimeout = 60 * time.Second
+
 // smtpStdlibTransport is the production SMTPTransport. Refuses any
 // call that arrives without a tlsConfig — the SMTPMailer always
 // passes one, but defense in depth is cheap here.
@@ -92,6 +99,28 @@ func (smtpStdlibTransport) SendMail(ctx context.Context, addr string, tlsConfig 
 		return "", "", fmt.Errorf("email: smtp dial %s: %w", addr, err)
 	}
 	defer conn.Close()
+
+	// One absolute deadline bounds the whole SMTP conversation (EHLO
+	// through QUIT) — net/smtp has no per-command timeouts, so without
+	// this a provider that stalls after the greeting pins the sending
+	// goroutine, and bulk invite/pulse sends are sequential on the
+	// single replica, so one hang stalls the entire batch (REL-003).
+	// The queued email_deliveries row is committed before this call,
+	// so an expiry lands as an ordinary failed delivery.
+	deadline := time.Now().Add(smtpConversationTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		return "", "", fmt.Errorf("email: smtp set deadline: %w", err)
+	}
+	// A bare ctx cancel (no deadline attached) must also unblock
+	// pending socket I/O: pull the deadline to now the moment the
+	// context is done.
+	stopCancelWatch := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now())
+	})
+	defer stopCancelWatch()
 
 	client, err := smtp.NewClient(conn, splitHost(addr))
 	if err != nil {
