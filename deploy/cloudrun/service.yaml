@@ -1,0 +1,117 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: hr-dashboard
+  labels:
+    cloud.googleapis.com/location: REPLACE_REGION
+  annotations:
+    run.googleapis.com/iap-enabled: "true"
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "1"
+        autoscaling.knative.dev/maxScale: "1"
+        run.googleapis.com/execution-environment: gen2
+        run.googleapis.com/network-interfaces: '[{"network":"REPLACE_VPC_NETWORK","subnetwork":"REPLACE_VPC_SUBNET"}]'
+        run.googleapis.com/vpc-access-egress: private-ranges-only
+    spec:
+      serviceAccountName: hr-dashboard-run@REPLACE_PROJECT_ID.iam.gserviceaccount.com
+      containerConcurrency: 40
+      timeoutSeconds: 300
+      containers:
+        - image: REPLACE_REGION-docker.pkg.dev/REPLACE_PROJECT_ID/hr-dashboard/hr-dashboard:REPLACE_TAG
+          ports:
+            - name: http1
+              containerPort: 8080
+          env:
+            - name: HR_ENV
+              value: production
+            - name: HR_DASHBOARD_ADDR
+              value: 0.0.0.0:8080
+            - name: HR_DASHBOARD_PUBLIC_URL
+              value: https://REPLACE_STABLE_HOST
+            - name: GOOGLE_OAUTH_REDIRECT_URL
+              value: https://REPLACE_STABLE_HOST/auth/callback
+            - name: GOOGLE_OAUTH_HOSTED_DOMAIN
+              value: offsite.com
+            - name: SMTP_PORT
+              value: "587"
+            - name: SMTP_REQUIRE_TLS
+              value: "true"
+            - name: HR_DASHBOARD_UPLOAD_DIR
+              value: /var/hr-dashboard/uploads
+            - name: APP_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: hr-dashboard-app-database-url
+                  key: latest
+            - name: PULSE_RESPONDER_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: hr-dashboard-pulse-responder-database-url
+                  key: latest
+            - name: HR_COACHING_NOTE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hr-dashboard-coaching-note-key
+                  key: latest
+            - name: GOOGLE_OAUTH_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: hr-dashboard-google-oauth-client-id
+                  key: latest
+            - name: GOOGLE_OAUTH_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: hr-dashboard-google-oauth-client-secret
+                  key: latest
+            - name: SMTP_HOST
+              valueFrom:
+                secretKeyRef:
+                  name: hr-dashboard-smtp-host
+                  key: latest
+            - name: SMTP_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: hr-dashboard-smtp-username
+                  key: latest
+            - name: SMTP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hr-dashboard-smtp-password
+                  key: latest
+            - name: SMTP_FROM_ADDR
+              valueFrom:
+                secretKeyRef:
+                  name: hr-dashboard-smtp-from-addr
+                  key: latest
+          startupProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 12
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 3
+          # Profile photos persist to a private GCS bucket via GCS FUSE,
+          # mounted at HR_DASHBOARD_UPLOAD_DIR so they survive restarts and
+          # redeploys. Requires gen2 execution environment (set above) and
+          # the runtime service account having object read/write on the
+          # bucket — see deploy/cloudrun/README.md "Profile photos".
+          volumeMounts:
+            - name: profile-photo-storage
+              mountPath: /var/hr-dashboard/uploads
+              readOnly: false
+      volumes:
+        - name: profile-photo-storage
+          csi:
+            driver: gcsfuse.run.googleapis.com
+            volumeAttributes:
+              bucketName: REPLACE_PRIVATE_PROFILE_PHOTO_BUCKET

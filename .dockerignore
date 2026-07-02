@@ -1,0 +1,17 @@
+.git
+.gitignore
+.DS_Store
+
+# Local secrets and runtime state.
+.env
+.env.*
+!.env.example
+bin/
+var/
+tmp/
+
+# Local/editor noise.
+.agents/
+.codex/
+coverage.out
+*.log
