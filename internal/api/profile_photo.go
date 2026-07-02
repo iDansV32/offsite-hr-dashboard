@@ -110,6 +110,9 @@ func (s *Server) handleUploadMyProfilePhoto(w http.ResponseWriter, r *http.Reque
 		case errors.Is(err, profilemedia.ErrTooLarge):
 			writeInvalidInput(w, "photo exceeds the 5 MB upload limit")
 			return
+		case errors.Is(err, profilemedia.ErrImageTooLarge):
+			writeInvalidInput(w, "photo resolution is too large; please upload a smaller image (roughly 12 megapixels or less)")
+			return
 		case errors.Is(err, profilemedia.ErrUnsupportedType):
 			writeInvalidInput(w, "photo must be a JPEG or PNG image")
 			return

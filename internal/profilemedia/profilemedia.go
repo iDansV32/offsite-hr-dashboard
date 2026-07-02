@@ -39,6 +39,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"image/jpeg"
 	_ "image/png" // register PNG decoder
 	"io"
@@ -60,6 +61,28 @@ const (
 	// profile photo — phone-camera JPEGs are typically
 	// 2-4 MB; modest PNG screenshots are well under it.
 	MaxUploadBytes int64 = 5 * 1024 * 1024
+
+	// MaxImageDimension / MaxDecodedImageBytes bound the DECODE, which
+	// MaxUploadBytes does not: image.Decode allocates the FULL pixel
+	// buffer sized from the header's DECLARED dimensions, so a small,
+	// highly-compressed file can drive a multi-GB allocation and OOM the
+	// (single) replica — a decompression bomb (REL-004). We read the
+	// header with image.DecodeConfig and reject before decoding.
+	//
+	// MaxDecodedImageBytes budgets the ESTIMATED decoded size
+	// (pixels × bytes-per-pixel). Bytes-per-pixel matters: Go's PNG
+	// decoder produces 8-byte pixels for 16-bit-depth images, so a raw
+	// pixel count under-bounds memory by 2x. ~48 MiB keeps a single
+	// source decode to a sane multiple of a real photo — an 8-bit image
+	// up to ~12 MP (a typical phone photo passes), a 16-bit one up to
+	// ~6 MP — while hard-bounding a bomb from GBs down to tens of MB.
+	// MaxImageDimension is a coarse per-side guard against skewed inputs
+	// (e.g. 100000x1). NOTE: this bounds a SINGLE decode; protection
+	// against many CONCURRENT uploads also needs a Cloud Run memory limit
+	// in the deploy manifest (currently unset — tracked with the deploy
+	// work), and remains defense-in-depth alongside this cap.
+	MaxImageDimension          = 10000
+	MaxDecodedImageBytes int64 = 48 << 20
 
 	// OutputSize is the side length of the final JPEG.  Square
 	// avatars at 512px hit the chrome's 56-72px target with
@@ -97,6 +120,12 @@ var (
 	// ErrTooSmall: the source image is too small to crop
 	// meaningfully (e.g. a 1x1 pixel decoy).
 	ErrTooSmall = errors.New("profile photo: image dimensions too small (must be at least 64x64)")
+	// ErrImageTooLarge: the image's DECLARED dimensions / estimated
+	// decoded size exceed MaxImageDimension / MaxDecodedImageBytes.
+	// Distinct from ErrTooLarge (byte size) so the handler can give an
+	// accurate "resolution too large" message rather than "exceeds 5 MB"
+	// (REL-004).
+	ErrImageTooLarge = errors.New("profile photo: image resolution exceeds the maximum")
 	// ErrInvalidFilename: the requested filename doesn't
 	// match the canonical {hex}.jpg shape.  Returned by Open
 	// so the GET handler doesn't have to re-implement the
@@ -106,6 +135,47 @@ var (
 	// onto a uniform 404 at the handler.
 	ErrNotFound = errors.New("profile photo: file not found")
 )
+
+// bytesPerPixel is the in-memory cost of one pixel for the image Go's
+// decoders produce from cfg.ColorModel. 16-bit-depth models decode to
+// 8-byte pixels; unknown models are charged the conservative maximum so
+// the budget never under-counts.
+func bytesPerPixel(m color.Model) int64 {
+	switch m {
+	case color.RGBA64Model, color.NRGBA64Model:
+		return 8
+	case color.RGBAModel, color.NRGBAModel, color.CMYKModel:
+		return 4
+	case color.YCbCrModel:
+		return 3
+	case color.Gray16Model:
+		return 2
+	case color.GrayModel:
+		return 1
+	default:
+		return 8
+	}
+}
+
+// checkImageBounds rejects an image whose declared dimensions or
+// estimated decoded size would drive an oversized in-memory decode
+// (REL-004). Called with the image.Config from DecodeConfig — BEFORE
+// image.Decode allocates. A per-side dimension cap and an
+// estimated-decoded-bytes budget (pixels × bytes-per-pixel, int64 to
+// avoid overflow) both apply. Non-positive dimensions are a malformed
+// header, surfaced as unsupported.
+func checkImageBounds(cfg image.Config) error {
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return fmt.Errorf("%w: non-positive image dimensions", ErrUnsupportedType)
+	}
+	if cfg.Width > MaxImageDimension || cfg.Height > MaxImageDimension {
+		return ErrImageTooLarge
+	}
+	if int64(cfg.Width)*int64(cfg.Height)*bytesPerPixel(cfg.ColorModel) > MaxDecodedImageBytes {
+		return ErrImageTooLarge
+	}
+	return nil
+}
 
 // filenameRE matches the canonical on-disk filename shape:
 // {hex 32..64 chars}.jpg.  Anchored.  Used by Open() to refuse
@@ -178,6 +248,20 @@ func (s *Store) StoreUpload(personID uuid.UUID, src io.Reader) (*StoredImage, er
 	}
 	if int64(len(raw)) > MaxUploadBytes {
 		return nil, ErrTooLarge
+	}
+
+	// Bound the decode BEFORE allocating (REL-004). image.DecodeConfig
+	// reads only the header, so it's cheap and does not allocate pixel
+	// buffers. A DecodeConfig error means an unsupported/corrupt format;
+	// oversized declared dimensions mean a decompression bomb. Both are
+	// rejected here, so image.Decode below only ever runs on an image
+	// whose allocation we've already bounded.
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnsupportedType, err)
+	}
+	if err := checkImageBounds(cfg); err != nil {
+		return nil, err
 	}
 
 	// Decode.  image.Decode auto-detects JPEG / PNG via the
