@@ -8,6 +8,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"offsite.com/hr-dashboard/internal/audit"
 )
 
 // SummaryResult is the M3.4.1 Stage 2 return shape. The summary
@@ -20,36 +22,31 @@ type SummaryResult struct {
 	BytesFetched int
 }
 
-// LoadSummary fetches Fireflies-native summary fields for one
-// meeting, scoped to the actor's RLS visibility under
-// purpose=meeting_view. Lands one audit.transcript_fetches row
-// per attempt with fetch_kind='summary' — never the summary
-// content. Returns the in-memory result.
+// LoadSummary fetches Fireflies-native summary fields for one meeting,
+// routed through the canonical audit.ReadRecord path under
+// purpose=meeting_view (AGENTS hard rule 3). Mirrors LoadTranscript's
+// audit model exactly (SEC-001 remediation): an authorization row lands
+// for every decision including denies (NEW-007), recording the meeting
+// subject (NEW-006) whenever the meeting is loadable under RLS — a
+// no-visible-row deny records a NULL subject, consistent with ReadMeeting.
+// On an allow, a terminal delivery row records the outcome, and a
+// supplementary audit.transcript_fetches row (fetch_kind='summary')
+// records the byte count. Summary content never flows through the audit
+// layer. Returns the in-memory result; the CALLER must not persist.
 //
-// Contract mirrors LoadTranscript (M3.4.1 Stage 3):
+// Contract mirrors LoadTranscript:
 //
-//   - Verify the actor can see the meeting under meeting_view
-//     (RLS). A deny collapses to ErrUniformNotFound with no
-//     audit row written.
-//   - Refuse if availability_status='unavailable': the meeting
-//     row stays visible to leads (M3.6 tombstone via migration
-//     021) so the metadata page renders, but fetching a
-//     summary from Fireflies for a meeting Fireflies has
-//     stopped returning is pointless. ErrUniformNotFound; no
-//     audit row.
-//   - The cid==subject_person_id route assertion is the
-//     CALLER's responsibility (M3.4.1 §6a). LoadSummary trusts
-//     its meetingID input was already scope-asserted at the
-//     route.
-//   - Call client.GetSummary. Always write an
-//     audit.transcript_fetches row with fetch_kind='summary',
-//     recording actor + meeting + bytes + outcome.
-//   - Return the in-memory summary. The CALLER must not
-//     persist.
+//   - Authorization decided under meeting_view via RLS; a deny collapses
+//     to ErrUniformNotFound with the authorization row still written.
+//   - An availability_status='unavailable' meeting (M3.6 tombstone) is
+//     authorized but its summary is no longer fetchable: recorded as an
+//     allow + failed pair, surfaced as ErrUniformNotFound.
+//   - The cid==subject_person_id route assertion is the CALLER's
+//     responsibility (M3.4.1 §6a).
 //
-// Posture-runtime gating (env var configured; client wired) is
-// the CALLER's responsibility — this function trusts the route
-// layer to refuse when the Fireflies posture isn't configured.
+// Posture-runtime gating (env var configured; client wired) is the
+// CALLER's responsibility — this function trusts the route layer to
+// refuse when the Fireflies posture isn't configured.
 func LoadSummary(
 	ctx context.Context,
 	pool *pgxpool.Pool,
@@ -69,74 +66,90 @@ func LoadSummary(
 		return SummaryResult{}, errors.New("meetings: LoadSummary requires client")
 	}
 
-	// Phase 1: RLS-gated metadata lookup. Pulls fireflies_meeting_id
-	// + availability. Mirrors LoadTranscript's phase 1.
 	var (
 		firefliesID  string
 		availability string
+		result       SummaryResult
 	)
-	loadErr := runTx(ctx, pool, actorID, "meeting_view", requestID, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `
-			SELECT fireflies_meeting_id, availability_status::text
-			FROM meeting_records
-			WHERE id = $1`, meetingID,
-		).Scan(&firefliesID, &availability)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrUniformNotFound
+
+	decide := func(ctx context.Context) (audit.Decision, audit.DeciderExtras, error) {
+		decision := audit.DenyNoGrant
+		var extras audit.DeciderExtras
+		err := runTx(ctx, pool, actorID, "meeting_view", requestID, func(tx pgx.Tx) error {
+			var authActive bool
+			err := tx.QueryRow(ctx,
+				`SELECT auth_active FROM people WHERE id = $1`, actorID,
+			).Scan(&authActive)
+			if errors.Is(err, pgx.ErrNoRows) {
+				decision = audit.DenyInactiveAuth
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("check actor: %w", err)
+			}
+			if !authActive {
+				decision = audit.DenyInactiveAuth
+				return nil
+			}
+			var subjectN *uuid.UUID
+			err = tx.QueryRow(ctx, `
+				SELECT fireflies_meeting_id, availability_status::text, subject_person_id
+				FROM meeting_records
+				WHERE id = $1`, meetingID,
+			).Scan(&firefliesID, &availability, &subjectN)
+			if errors.Is(err, pgx.ErrNoRows) {
+				decision = audit.DenyNoGrant
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if subjectN != nil {
+				extras.SubjectID = *subjectN
+			}
+			decision = audit.Allow
+			return nil
+		})
+		if err != nil {
+			return "", audit.DeciderExtras{}, err
 		}
-		return err
-	})
-	if loadErr != nil {
-		if errors.Is(loadErr, ErrUniformNotFound) {
-			return SummaryResult{}, ErrUniformNotFound
-		}
-		return SummaryResult{}, fmt.Errorf("meetings: load meeting for summary: %w", loadErr)
+		return decision, extras, nil
 	}
-	if availability == string(AvailabilityUnavailable) {
-		// M3.6 tombstone — metadata is preserved for the lead,
-		// but Fireflies no longer holds the meeting. Refuse the
-		// fetch attempt; no audit row (we never reached out to
-		// Fireflies).
+
+	fetch := func(ctx context.Context) (audit.Outcome, []byte, error) {
+		if availability == string(AvailabilityUnavailable) {
+			return audit.Failed, nil, ErrUniformNotFound
+		}
+		summary, bytesFetched, fetchErr := client.GetSummary(ctx, firefliesID)
+		outcome := classifyAuditOutcome(fetchErr)
+		if auditErr := writeTranscriptFetch(ctx, pool, actorID, requestID, firefliesID, meetingID, bytesFetched, outcome, "summary"); auditErr != nil {
+			return audit.Failed, nil, fmt.Errorf("meetings: write summary fetch audit: %w", auditErr)
+		}
+		if fetchErr != nil {
+			return outcome, nil, fetchErr
+		}
+		result = SummaryResult{Summary: summary, BytesFetched: bytesFetched}
+		return audit.Delivered, nil, nil
+	}
+
+	res, err := audit.ReadRecord(ctx, pool, audit.ReadRequest{
+		ActorID:     actorID,
+		PurposeName: "meeting_view",
+		RequestID:   requestID,
+		RecordType:  "meeting",
+		RecordID:    meetingID,
+	}, decide, fetch)
+	if res == nil {
+		return SummaryResult{}, err
+	}
+	if !res.Decision.IsAllow() {
 		return SummaryResult{}, ErrUniformNotFound
 	}
-
-	// Phase 2: live fetch. Whatever the outcome, the audit row
-	// lands recording the attempt.
-	summary, bytesFetched, fetchErr := client.GetSummary(ctx, firefliesID)
-	outcome := classifyFetchOutcome(fetchErr)
-
-	// Phase 3: write the audit row with fetch_kind='summary'.
-	// Same tx-binding pattern as the transcript audit. The
-	// fresh request_id for the INSERT's app.request_id tx
-	// setting is intentional — the audit row's own request_id
-	// column carries the caller-supplied requestID so the
-	// transcript_fetches row correlates with the http_request
-	// log line.
-	auditErr := runTx(ctx, pool, actorID, "meeting_view", uuid.New(), func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `
-			INSERT INTO audit.transcript_fetches (
-				request_id, actor_id, fireflies_meeting_id,
-				meeting_record_id, bytes_fetched, fetch_outcome, fetch_kind
-			) VALUES ($1, $2, $3, $4, $5, $6, 'summary')`,
-			requestID, actorID, firefliesID, meetingID, bytesFetched, outcome,
-		)
-		return err
-	})
-	if auditErr != nil {
-		// Refuse the read on audit-write failure. Same shape as
-		// the existing audit-write failures in audit.ReadRecord
-		// + LoadTranscript.
-		return SummaryResult{}, fmt.Errorf("meetings: write summary fetch audit: %w", auditErr)
+	if err != nil {
+		if errors.Is(err, ErrUniformNotFound) {
+			return SummaryResult{}, ErrUniformNotFound
+		}
+		return SummaryResult{}, err
 	}
-
-	if fetchErr != nil {
-		// Audit row recorded the failure; surface it to the
-		// caller. The route handler maps this to a uniform 404.
-		return SummaryResult{}, fetchErr
-	}
-
-	return SummaryResult{
-		Summary:      summary,
-		BytesFetched: bytesFetched,
-	}, nil
+	return result, nil
 }

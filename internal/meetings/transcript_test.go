@@ -75,12 +75,42 @@ func TestLoadTranscript_HappyPath(t *testing.T) {
 	if auditBytes != result.BytesFetched {
 		t.Errorf("audit bytes: got %d, want %d", auditBytes, result.BytesFetched)
 	}
+
+	// SEC-001: the content read now also lands the canonical
+	// audit.ReadRecord pair under the same request_id — an authorization
+	// row (allow, with the meeting subject) and a delivery row.
+	var authDecision string
+	var subjectN *uuid.UUID
+	if err := h.Migration.QueryRow(ctx, `
+		SELECT decision, subject_person_id
+		FROM audit.read_authorization_decisions
+		WHERE request_id = $1`, reqID,
+	).Scan(&authDecision, &subjectN); err != nil {
+		t.Fatalf("read authorization row: %v", err)
+	}
+	if authDecision != "allow" {
+		t.Errorf("authorization decision: got %q, want allow", authDecision)
+	}
+	if subjectN == nil {
+		t.Errorf("allow authorization row should record the meeting subject; got NULL")
+	}
+	var deliveryOutcome string
+	if err := h.Migration.QueryRow(ctx, `
+		SELECT outcome FROM audit.read_delivery_results WHERE request_id = $1`, reqID,
+	).Scan(&deliveryOutcome); err != nil {
+		t.Fatalf("read delivery row: %v", err)
+	}
+	if deliveryOutcome != "delivered" {
+		t.Errorf("delivery outcome: got %q, want delivered", deliveryOutcome)
+	}
 }
 
 // TestLoadTranscript_CrossLeadDenied: lead with no relationship
-// to the meeting's subject can't load the transcript. Uniform 404,
-// NO audit row (we never reached the fetch path because the
-// metadata-lookup RLS denied first).
+// to the meeting's subject can't load the transcript. Uniform 404.
+// SEC-001: the deny is now AUDITED — a canonical authorization row
+// lands (closing the prior no-audit-on-deny gap, NEW-007). The
+// supplementary transcript_fetches row is still absent (the fetch phase
+// never ran) and no delivery row is written.
 func TestLoadTranscript_CrossLeadDenied(t *testing.T) {
 	h, ctx, s := setupSweepFixture(t)
 
@@ -110,17 +140,40 @@ func TestLoadTranscript_CrossLeadDenied(t *testing.T) {
 		t.Fatalf("expected ErrUniformNotFound; got %v", err)
 	}
 
-	// NO audit row should exist with this request_id — the deny
-	// happened before the fetch phase.
-	var auditCount int
+	// The deny is audited via the canonical authorization row.
+	var denyDecision string
+	if err := h.Migration.QueryRow(ctx, `
+		SELECT decision FROM audit.read_authorization_decisions WHERE request_id = $1`,
+		reqID,
+	).Scan(&denyDecision); err != nil {
+		t.Fatalf("expected an authorization row for the deny; got: %v", err)
+	}
+	if denyDecision != "deny_no_grant" {
+		t.Errorf("deny decision: got %q, want deny_no_grant", denyDecision)
+	}
+
+	// No supplementary transcript_fetches row (the fetch phase never ran).
+	var fetchCount int
 	if err := h.Migration.QueryRow(ctx,
 		`SELECT COUNT(*) FROM audit.transcript_fetches WHERE request_id = $1`,
 		reqID,
-	).Scan(&auditCount); err != nil {
-		t.Fatalf("count audit rows: %v", err)
+	).Scan(&fetchCount); err != nil {
+		t.Fatalf("count transcript_fetches rows: %v", err)
 	}
-	if auditCount != 0 {
-		t.Errorf("expected 0 audit rows for pre-fetch deny; got %d", auditCount)
+	if fetchCount != 0 {
+		t.Errorf("expected 0 transcript_fetches rows for a deny; got %d", fetchCount)
+	}
+
+	// And no delivery row (deny -> no fetch -> no delivery).
+	var deliveryCount int
+	if err := h.Migration.QueryRow(ctx,
+		`SELECT COUNT(*) FROM audit.read_delivery_results WHERE request_id = $1`,
+		reqID,
+	).Scan(&deliveryCount); err != nil {
+		t.Fatalf("count delivery rows: %v", err)
+	}
+	if deliveryCount != 0 {
+		t.Errorf("expected 0 delivery rows for a deny; got %d", deliveryCount)
 	}
 }
 
@@ -129,8 +182,10 @@ func TestLoadTranscript_CrossLeadDenied(t *testing.T) {
 // to the lead (migration 021 widened the policy) so the metadata
 // page can render. But the transcript fetch refuses: Fireflies
 // no longer holds the transcript, so calling the API would 404.
-// Uniform 404 with NO audit row (we never reached out to
-// Fireflies for it).
+// Uniform 404. SEC-001: the read IS authorized (the lead can see the
+// meeting), but the content is gone — so the canonical audit pair is
+// allow + failed, and there is no transcript_fetches row (we never
+// reached out to Fireflies).
 func TestLoadTranscript_UnavailableMeetingRefused(t *testing.T) {
 	h, ctx, s := setupSweepFixture(t)
 
@@ -160,15 +215,34 @@ func TestLoadTranscript_UnavailableMeetingRefused(t *testing.T) {
 		t.Fatalf("expected ErrUniformNotFound for unavailable meeting; got %v", err)
 	}
 
-	var auditCount int
+	// No transcript_fetches row (we never reached Fireflies)...
+	var fetchCount int
 	if err := h.Migration.QueryRow(ctx,
 		`SELECT COUNT(*) FROM audit.transcript_fetches WHERE request_id = $1`,
 		reqID,
-	).Scan(&auditCount); err != nil {
-		t.Fatalf("count audit rows: %v", err)
+	).Scan(&fetchCount); err != nil {
+		t.Fatalf("count transcript_fetches rows: %v", err)
 	}
-	if auditCount != 0 {
-		t.Errorf("unavailable refusal should not write audit row; got %d", auditCount)
+	if fetchCount != 0 {
+		t.Errorf("unavailable refusal should not write a transcript_fetches row; got %d", fetchCount)
+	}
+	// ...but the canonical pair IS written: allow authorization + failed delivery.
+	var authDecision, deliveryOutcome string
+	if err := h.Migration.QueryRow(ctx,
+		`SELECT decision FROM audit.read_authorization_decisions WHERE request_id = $1`, reqID,
+	).Scan(&authDecision); err != nil {
+		t.Fatalf("read authorization row: %v", err)
+	}
+	if authDecision != "allow" {
+		t.Errorf("unavailable authorization decision: got %q, want allow", authDecision)
+	}
+	if err := h.Migration.QueryRow(ctx,
+		`SELECT outcome FROM audit.read_delivery_results WHERE request_id = $1`, reqID,
+	).Scan(&deliveryOutcome); err != nil {
+		t.Fatalf("read delivery row: %v", err)
+	}
+	if deliveryOutcome != "failed" {
+		t.Errorf("unavailable delivery outcome: got %q, want failed", deliveryOutcome)
 	}
 }
 
