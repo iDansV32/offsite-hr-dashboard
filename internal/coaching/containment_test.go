@@ -3,7 +3,9 @@ package coaching_test
 import (
 	"context"
 	"errors"
+	"os"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -20,6 +22,57 @@ import (
 func pgconnect(ctx context.Context, t *testing.T, url string) (*pgx.Conn, error) {
 	t.Helper()
 	return pgx.Connect(ctx, url)
+}
+
+// superuserConn connects as the Postgres superuser for tests that must
+// mutate fixture state past RLS. Posture (TEST-004):
+//
+//   - env unset → SKIP. A local run without a superuser DSN loses these
+//     tests rather than falling back to a guessed host:port — on dev
+//     machines a fixed port can belong to a database holding real
+//     personnel data (the old hardcoded :5435 DSN pointed at the local
+//     compose DB whenever the harness ran on another port).
+//   - env set but not connectable → FATAL. CI always provides the DSN,
+//     so a broken value must fail the build, not silently skip the
+//     containment tests it exists to run.
+//   - env set but pointing at a different cluster or database than the
+//     harness's own pools → FATAL. Superuser fixture mutations must
+//     land on the same disposable DB the harness mutates; a mis-set
+//     DSN must not reintroduce the real-data hazard.
+//
+// Same-target guard (a strong heuristic, not a cryptographic identity
+// check — ample for the accident it prevents):
+// pg_postmaster_start_time() (readable by any role)
+// must match across the superuser connection and the harness's
+// migration pool — two distinct Postgres instances effectively never
+// share a microsecond-precision start time — and current_database()
+// must match too.
+func superuserConn(ctx context.Context, t *testing.T, h *testharness.Harness) *pgx.Conn {
+	t.Helper()
+	url := os.Getenv("TEST_SUPERUSER_DATABASE_URL")
+	if url == "" {
+		t.Skip("TEST_SUPERUSER_DATABASE_URL not set; skipping superuser-fixture test")
+	}
+	conn, err := pgconnect(ctx, t, url)
+	if err != nil {
+		t.Fatalf("TEST_SUPERUSER_DATABASE_URL is set but not connectable — failing closed (TEST-004): %v", err)
+	}
+	var suStart, hStart time.Time
+	var suDB, hDB string
+	if err := conn.QueryRow(ctx, `SELECT pg_postmaster_start_time(), current_database()`).Scan(&suStart, &suDB); err != nil {
+		_ = conn.Close(ctx)
+		t.Fatalf("probe superuser target identity: %v", err)
+	}
+	if err := h.Migration.QueryRow(ctx, `SELECT pg_postmaster_start_time(), current_database()`).Scan(&hStart, &hDB); err != nil {
+		_ = conn.Close(ctx)
+		t.Fatalf("probe harness target identity: %v", err)
+	}
+	if !suStart.Equal(hStart) || suDB != hDB {
+		_ = conn.Close(ctx)
+		t.Fatalf("TEST_SUPERUSER_DATABASE_URL targets a different database (cluster started %v, db %q) than the harness (cluster started %v, db %q) — refusing to run superuser fixture mutations against it (TEST-004)",
+			suStart, suDB, hStart, hDB)
+	}
+	return conn
 }
 
 // TestContainment_NoBypassRLSRolesExist asserts that no role in the
@@ -156,12 +209,7 @@ func TestContainment_AuthorHasNoBypass(t *testing.T) {
 	}
 
 	// End the grant via superuser (bypasses RLS UPDATE policies).
-	// The connection details are dev-only; CI uses the same creds.
-	suConn, err := pgconnect(ctx, t,
-		"postgres://postgres:postgres@127.0.0.1:5435/hr_dashboard?sslmode=disable")
-	if err != nil {
-		t.Skipf("superuser unavailable for this test: %v", err)
-	}
+	suConn := superuserConn(ctx, t, h)
 	defer suConn.Close(ctx)
 
 	if _, err := suConn.Exec(ctx,

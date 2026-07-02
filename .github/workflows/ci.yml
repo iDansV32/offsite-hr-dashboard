@@ -84,6 +84,11 @@ jobs:
           DATABASE_URL: postgres://hr_dashboard_migration:migration_dev_password@127.0.0.1:5435/hr_dashboard?sslmode=disable
           APP_DATABASE_URL: postgres://hr_dashboard_app:app_dev_password@127.0.0.1:5435/hr_dashboard?sslmode=disable
           PULSE_RESPONDER_DATABASE_URL: postgres://hr_dashboard_pulse_responder:pulse_responder_dev_password@127.0.0.1:5435/hr_dashboard?sslmode=disable
+          # Superuser DSN for the two coaching tests that mutate fixture
+          # state past RLS. Tests SKIP when this is unset rather than
+          # falling back to a hardcoded port — a fixed port on a dev
+          # machine can belong to a real-data database.
+          TEST_SUPERUSER_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5435/hr_dashboard?sslmode=disable
         # -p 1 (M3.6): the mirror-on-deletion sweep is a GLOBAL counter
         # on meeting_records, so parallel-package test execution can
         # contend on the shared DB (internal/meetings tests TRUNCATE
