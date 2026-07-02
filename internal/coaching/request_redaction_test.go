@@ -109,11 +109,7 @@ func TestRequestRedaction_ConsentRevokedStillSucceeds(t *testing.T) {
 	// superuser (bypasses RLS). After this, the read path would deny
 	// — but a redaction request must still succeed because grant +
 	// auth are present.
-	suConn, err := pgconnect(ctx, t,
-		"postgres://postgres:postgres@127.0.0.1:5435/hr_dashboard?sslmode=disable")
-	if err != nil {
-		t.Skipf("superuser unavailable: %v", err)
-	}
+	suConn := superuserConn(ctx, t, h)
 	defer suConn.Close(ctx)
 	if _, err := suConn.Exec(ctx,
 		`UPDATE consents SET revoked_at = NOW()
