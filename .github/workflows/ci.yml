@@ -38,6 +38,9 @@ jobs:
             -v ON_ERROR_STOP=1 \
             -f init/01_create_migration_role.sql
 
+      - name: Vet
+        run: go vet ./...
+
       - name: Build migrate binary
         run: go build -o bin/hr_dashboard_migrate ./cmd/hr_dashboard_migrate
 
@@ -95,6 +98,27 @@ jobs:
         # tests run against real corpus state, not noise from another
         # package's seed data.
         run: go test -p 1 ./internal/...
+
+  staticcheck:
+    # Static analysis gate (audit PR-A). Independent of the DB job.
+    # Pinned scanner version so a new staticcheck release with new
+    # checks can't break unrelated PRs; bump deliberately. In-source
+    # suppressions (//lint:ignore, //lint:file-ignore) carry their
+    # justification at the site — do not add repo-wide check disables
+    # here without a written reason.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+
+      - name: Install staticcheck
+        run: go install honnef.co/go/tools/cmd/staticcheck@2026.1
+
+      - name: Run staticcheck
+        run: staticcheck ./...
 
   govulncheck:
     # READY-003: dependency-vulnerability scan. Independent of the DB

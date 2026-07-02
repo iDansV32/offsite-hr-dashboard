@@ -217,7 +217,8 @@ func NewServer(pool *pgxpool.Pool, cfg Config) (*Server, error) {
 		//
 		// idleTTL is the inactivity window after which a bucket is
 		// evicted from the in-memory map.
-		loginLimiter:  auth.NewLimiter(20.0/60.0, 20, 10*time.Minute),
+		loginLimiter: auth.NewLimiter(20.0/60.0, 20, 10*time.Minute),
+		//lint:ignore SA4000 rates are written as N-per-60s to match the table above; 60/60 is deliberate, not a typo
 		writeLimiter:  auth.NewLimiter(60.0/60.0, 30, 10*time.Minute),
 		logoutLimiter: auth.NewLimiter(10.0/60.0, 5, 10*time.Minute),
 		pulseLimiter:  auth.NewLimiter(30.0/60.0, 10, 10*time.Minute),

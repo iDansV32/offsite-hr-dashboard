@@ -92,9 +92,9 @@ type ListTranscriptsParams struct {
 // bearer token. Constructed by NewLiveClient; APIKey is required and
 // never logged.
 type LiveClient struct {
-	Endpoint   string        // defaults to https://api.fireflies.ai/graphql
-	APIKey     string        // server-side env var; never logged or returned
-	HTTPClient *http.Client  // defaults to a 30s-timeout client
+	Endpoint   string       // defaults to https://api.fireflies.ai/graphql
+	APIKey     string       // server-side env var; never logged or returned
+	HTTPClient *http.Client // defaults to a 30s-timeout client
 }
 
 // NewLiveClient returns a LiveClient with safe defaults. The APIKey
@@ -130,15 +130,15 @@ type listTranscriptsResponse struct {
 }
 
 type rawTranscript struct {
-	ID               string         `json:"id"`
-	Title            string         `json:"title"`
-	DateString       string         `json:"dateString"`
-	Duration         float64        `json:"duration"`
-	OrganizerEmail   string         `json:"organizer_email"`
-	TranscriptURL    string         `json:"transcript_url"`
-	MeetingLink      string         `json:"meeting_link"`
-	IsLive           bool           `json:"is_live"`
-	MeetingAttendees []rawAttendee  `json:"meeting_attendees"`
+	ID               string        `json:"id"`
+	Title            string        `json:"title"`
+	DateString       string        `json:"dateString"`
+	Duration         float64       `json:"duration"`
+	OrganizerEmail   string        `json:"organizer_email"`
+	TranscriptURL    string        `json:"transcript_url"`
+	MeetingLink      string        `json:"meeting_link"`
+	IsLive           bool          `json:"is_live"`
+	MeetingAttendees []rawAttendee `json:"meeting_attendees"`
 }
 
 type rawAttendee struct {
@@ -176,6 +176,7 @@ query Transcripts($limit: Int, $skip: Int, $fromDate: DateTime, $toDate: DateTim
 //   - sentences.text (content)
 //   - sentences.speaker_name (verbatim label; not mapped to people.id)
 //   - sentences.start_time (seconds offset for the timestamp display)
+//
 // Deliberately does NOT project summary, action_items, topics_discussed,
 // outline, or any sentiment field. Stage 2 (summary panel) uses a
 // separate query under the same posture; combining them here would
@@ -272,10 +273,7 @@ func (c *LiveClient) ListTranscripts(ctx context.Context, params ListTranscripts
 	for _, t := range parsed.Data.Transcripts {
 		attendees := make([]FirefliesAttendee, 0, len(t.MeetingAttendees))
 		for _, a := range t.MeetingAttendees {
-			attendees = append(attendees, FirefliesAttendee{
-				Email:       a.Email,
-				DisplayName: a.DisplayName,
-			})
+			attendees = append(attendees, FirefliesAttendee(a))
 		}
 		out = append(out, FirefliesTranscript{
 			ID:             t.ID,
@@ -448,8 +446,8 @@ func (c *LiveClient) GetSummary(ctx context.Context, firefliesMeetingID string) 
 type transcriptSummaryResponse struct {
 	Data struct {
 		Transcript struct {
-			ID      string             `json:"id"`
-			Summary transcriptSummary  `json:"summary"`
+			ID      string            `json:"id"`
+			Summary transcriptSummary `json:"summary"`
 		} `json:"transcript"`
 	} `json:"data"`
 	Errors []graphqlError `json:"errors"`

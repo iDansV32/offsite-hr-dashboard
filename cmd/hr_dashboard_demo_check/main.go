@@ -220,7 +220,7 @@ func checkDB() error {
 	`).Scan(&migMax); err != nil {
 		return fmt.Errorf("read schema_migrations: %w", err)
 	}
-	migLabel := migMax
+	var migLabel string
 	if migMax == expectedMigrationMax {
 		migLabel = migMax + "  ✓ matches M5.1 expected"
 	} else if migMax > expectedMigrationMax {

@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/smtp"
 	"strings"
@@ -125,7 +124,7 @@ func (smtpStdlibTransport) SendMail(ctx context.Context, addr string, tlsConfig 
 	if err != nil {
 		return "", "", fmt.Errorf("email: smtp DATA: %w", err)
 	}
-	if _, err := io.WriteString(w, string(body)); err != nil {
+	if _, err := w.Write(body); err != nil {
 		_ = w.Close()
 		return "", "", fmt.Errorf("email: smtp write body: %w", err)
 	}

@@ -343,13 +343,12 @@ func TestUXSimplification_BackendNamesUnchanged(t *testing.T) {
 	// pulse_send purpose + account_invite_create purpose all
 	// remain as identifiers in the SQL schema.
 	for _, dir := range []string{"migrations", "internal/pulse", "internal/invites", "internal/email"} {
-		matches := mustContainAnywhere(t, repoRoot, dir, []string{
+		// mustContainAnywhere reports per-token via t.Errorf; the
+		// bool return is not needed here.
+		mustContainAnywhere(t, repoRoot, dir, []string{
 			"pulse_invitations",
 			"pulse_send",
 		})
-		if !matches {
-			continue // mustContainAnywhere reports per-token; this aggregator is a fallback.
-		}
 	}
 
 	// Forbidden backend renames: scan the Go source for the
