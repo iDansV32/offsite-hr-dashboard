@@ -535,19 +535,46 @@ func writeGenerateAuditRow(
 	})
 }
 
+// maxLeadPrepTranscriptBytes bounds the transcript text fed to the LLM
+// (SCALE-003). Lead-prep sends the transcript to a paid, latency-bound
+// vendor call; without a cap, a long meeting (or a transcript bounded
+// only at 32 MiB by the REL-002 reader cap) drives unbounded token cost
+// and can blow the request timeout. This is a BYTE budget (len() over the
+// assembled UTF-8 text) — ~200 KB is roughly 50k tokens, a solid token
+// proxy: generous for a multi-hour real meeting while keeping cost and
+// latency predictable. A size budget (not a sentence count) also bounds a
+// single pathologically long sentence. Truncation is deterministic (whole
+// leading lines, in order), so generation stays reproducible. It is also
+// orthogonal to correctness: the evidence verifier independently validates
+// every cited quote against the FULL sentence set, so a shorter prompt
+// only lets the model cite less — it does not weaken that check. Could be
+// surfaced via config/posture later (same note as Temperature / MaxTokens).
+const maxLeadPrepTranscriptBytes = 200_000
+
 // buildLeadPrepUserPrompt fills the user-prompt template with
 // meeting metadata + a transcript representation suitable for
 // the LLM. Sentence prefix shape: `[123.45] Speaker: text`.
 // The model uses the start_time to fill EvidenceClaim.startTime
-// in its JSON response.
+// in its JSON response. The transcript is deterministically truncated
+// at maxLeadPrepTranscriptBytes (SCALE-003) with an explicit marker so
+// the model does not treat a partial transcript as complete.
 func buildLeadPrepUserPrompt(meeting MeetingDetail, sentences []FirefliesSentence) string {
 	var sb strings.Builder
+	truncated := false
 	for _, s := range sentences {
-		sb.WriteString(fmt.Sprintf("[%.2f] %s: %s\n",
+		line := fmt.Sprintf("[%.2f] %s: %s\n",
 			s.StartTimeSec,
 			fallbackSpeakerName(s.SpeakerName),
 			s.Text,
-		))
+		)
+		if sb.Len()+len(line) > maxLeadPrepTranscriptBytes {
+			truncated = true
+			break
+		}
+		sb.WriteString(line)
+	}
+	if truncated {
+		sb.WriteString("\n[transcript truncated for length — earlier portion only]\n")
 	}
 	organizer := meeting.OrganizerName
 	if organizer == "" {
