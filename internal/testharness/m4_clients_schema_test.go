@@ -137,6 +137,43 @@ func TestM4ClientsSchema(t *testing.T) {
 		})
 	})
 
+	t.Run("DATA-002 at most one active assignment per (event, contractor)", func(t *testing.T) {
+		withRollback(ctx, t, h.Migration, func(tx pgx.Tx) {
+			lead := insertPerson(ctx, t, tx, "lead", "Lead M4-dup")
+			contractor := insertPerson(ctx, t, tx, "contractor", "Contractor M4-dup")
+			_, _, ev := seedM4Skeleton(ctx, t, tx, lead)
+
+			// First active assignment. assigned_at is explicit because NOW()
+			// is constant within a transaction — distinct values keep the PK
+			// (event, contractor, assigned_at) unique so the SECOND insert
+			// exercises the partial UNIQUE index (migration 043), not the PK.
+			mustExec(ctx, t, tx, `
+				INSERT INTO event_assignments (event_id, contractor_id, assigned_by, assigned_at)
+				VALUES ($1, $2, $3, '2025-01-01T00:00:00Z')`, ev, contractor, lead)
+
+			// A second ACTIVE row for the same pair must violate the partial
+			// unique index. Run in a savepoint so the parent tx survives.
+			if err := violatesUnique(ctx, t, tx, func(sp pgx.Tx) error {
+				_, err := sp.Exec(ctx, `
+					INSERT INTO event_assignments (event_id, contractor_id, assigned_by, assigned_at)
+					VALUES ($1, $2, $3, '2025-01-02T00:00:00Z')`, ev, contractor, lead)
+				return err
+			}); err != nil {
+				t.Fatalf("duplicate ACTIVE assignment should violate the partial unique index: %v", err)
+			}
+
+			// Ending the active row, then re-assigning, is allowed — the
+			// assign -> end -> reassign history is preserved (ended rows are
+			// not covered by the WHERE ended_at IS NULL predicate).
+			mustExec(ctx, t, tx, `
+				UPDATE event_assignments SET ended_at = NOW()
+				WHERE event_id = $1 AND contractor_id = $2 AND ended_at IS NULL`, ev, contractor)
+			mustExec(ctx, t, tx, `
+				INSERT INTO event_assignments (event_id, contractor_id, assigned_by, assigned_at)
+				VALUES ($1, $2, $3, '2025-01-03T00:00:00Z')`, ev, contractor, lead)
+		})
+	})
+
 	t.Run("plan_plus_prepay_consistency rejects concierge+prepaid", func(t *testing.T) {
 		withRollback(ctx, t, h.Migration, func(tx pgx.Tx) {
 			lead := insertPerson(ctx, t, tx, "lead", "Lead M4-prepay")

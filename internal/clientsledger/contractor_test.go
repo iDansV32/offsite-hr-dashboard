@@ -66,6 +66,62 @@ func TestService_AssignContractor_HappyPath(t *testing.T) {
 	}
 }
 
+// TestService_AssignContractor_Idempotent (DATA-002): a repeat
+// AssignContractor for an already-active (event, contractor) returns the
+// SAME assignment unchanged and leaves exactly one active row — no
+// duplicate. The role_label from the first call is preserved (a repeat
+// does not overwrite it).
+func TestService_AssignContractor_Idempotent(t *testing.T) {
+	h, ctx, leadID := setupLead(t)
+	contractorID := seedContractorUnderLead(t, h, leadID)
+	orgID, contactID, _ := clientsledger.CreateClient(ctx, h.App, clientsledger.CreateClientInput{
+		ActorID: leadID, RequestID: uuid.New(), Name: "IdemCo",
+		PrimaryContactName: "Tyson",
+	})
+	eventID, _ := clientsledger.CreateEvent(ctx, h.App, clientsledger.CreateEventInput{
+		ActorID: leadID, RequestID: uuid.New(), ClientOrgID: orgID,
+		Name: "IdemEvt", TimingText: "Nov 2025",
+	})
+	_, _ = clientsledger.CreateDraftOffer(ctx, h.App, clientsledger.CreateDraftOfferInput{
+		ActorID: leadID, RequestID: uuid.New(), EventID: eventID, ClientContactID: contactID,
+		PlanType: clientsledger.PlanConciergePlus, EstimatedHeadcount: 26, RatePerPersonCents: 6000,
+	})
+
+	first, err := clientsledger.AssignContractor(ctx, h.App, clientsledger.AssignContractorInput{
+		ActorID: leadID, RequestID: uuid.New(),
+		EventID: eventID, ContractorID: contractorID,
+		RoleLabel: "Lead facilitator",
+	})
+	if err != nil {
+		t.Fatalf("first AssignContractor: %v", err)
+	}
+
+	// Repeat with a DIFFERENT role label. Idempotent: same assignedAt,
+	// and the original role_label preserved (not overwritten).
+	second, err := clientsledger.AssignContractor(ctx, h.App, clientsledger.AssignContractorInput{
+		ActorID: leadID, RequestID: uuid.New(),
+		EventID: eventID, ContractorID: contractorID,
+		RoleLabel: "Note-taker",
+	})
+	if err != nil {
+		t.Fatalf("repeat AssignContractor should be idempotent, got: %v", err)
+	}
+	if !second.Equal(first) {
+		t.Errorf("repeat should return the existing assignedAt %v, got %v", first, second)
+	}
+
+	detail, err := clientsledger.ReadEvent(ctx, h.App, leadID, uuid.New(), eventID)
+	if err != nil {
+		t.Fatalf("ReadEvent: %v", err)
+	}
+	if len(detail.Assignments) != 1 {
+		t.Fatalf("expected exactly 1 active assignment after a repeat, got %d", len(detail.Assignments))
+	}
+	if detail.Assignments[0].RoleLabel != "Lead facilitator" {
+		t.Errorf("role_label should be preserved from the first call, got %q", detail.Assignments[0].RoleLabel)
+	}
+}
+
 // TestService_AssignContractor_CrossStewardship_UniformNotFound:
 // lead A tries to assign a contractor that lead B leads. Service
 // pre-check fails → uniform 404 (A9). The contractor row exists

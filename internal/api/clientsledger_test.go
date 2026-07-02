@@ -464,6 +464,61 @@ func TestM4Clients_AssignContractor_HappyPath(t *testing.T) {
 	}
 }
 
+// TestM4Clients_AssignContractor_Idempotent (DATA-002): a repeat POST
+// for an already-active (event, contractor) returns 201 with the SAME
+// assignedAt (the Doc 3 repeat-201 contract), and event detail shows
+// exactly one assignment with the original role label preserved.
+func TestM4Clients_AssignContractor_Idempotent(t *testing.T) {
+	t.Setenv("M4_CLIENTS_ENABLED", "true")
+	srv, fx := newTestServer(t)
+	orgID, _ := createClientAPI(t, srv, fx.lead1, "IdemHTTPCo", "Tyson")
+	eventID := createEventAPI(t, srv, fx.lead1, orgID, "IdemHTTPEvt", "Nov 2025")
+
+	post := func(role string) string {
+		body, _ := json.Marshal(map[string]string{
+			"contractorId": fx.contractorA.String(),
+			"roleLabel":    role,
+		})
+		resp := rawRequest(t, srv, "POST", "/api/events/"+eventID+"/assignments", fx.lead1, body)
+		defer resp.Body.Close()
+		if resp.StatusCode != 201 {
+			buf, _ := io.ReadAll(resp.Body)
+			t.Fatalf("assign(%q): status %d body=%s", role, resp.StatusCode, buf)
+		}
+		var a struct {
+			AssignedAt string `json:"assignedAt"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&a); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return a.AssignedAt
+	}
+
+	first := post("Lead facilitator")
+	second := post("Note-taker") // repeat with a different label — must be idempotent
+	if second != first {
+		t.Errorf("repeat POST should return the existing assignedAt %q, got %q", first, second)
+	}
+
+	detailResp := rawRequest(t, srv, "GET", "/api/events/"+eventID, fx.lead1, nil)
+	defer detailResp.Body.Close()
+	var detail struct {
+		Assignments []struct {
+			ContractorID string `json:"contractorId"`
+			RoleLabel    string `json:"roleLabel"`
+		} `json:"assignments"`
+	}
+	if err := json.NewDecoder(detailResp.Body).Decode(&detail); err != nil {
+		t.Fatalf("decode detail: %v", err)
+	}
+	if len(detail.Assignments) != 1 {
+		t.Fatalf("expected exactly 1 assignment after a repeat POST, got %d", len(detail.Assignments))
+	}
+	if detail.Assignments[0].RoleLabel != "Lead facilitator" {
+		t.Errorf("role label should be preserved from the first POST, got %q", detail.Assignments[0].RoleLabel)
+	}
+}
+
 // TestM4Clients_AssignContractor_CrossStewardship_404: L1 tries
 // to assign contractor C (whom L2 leads). 404 uniform.
 func TestM4Clients_AssignContractor_CrossStewardship_404(t *testing.T) {

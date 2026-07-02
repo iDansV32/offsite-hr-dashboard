@@ -55,13 +55,16 @@ import (
 //     denied at the row level; the service maps the resulting
 //     zero-rows-affected to ErrUniformNotFound as well.
 //
-// Idempotency: the table's PK is (event_id, contractor_id,
-// assigned_at). Calling AssignContractor twice creates two rows
-// with distinct assigned_at, which is the documented "re-
-// assignment" pattern from migration 026's comments. Service-
-// level dedupe (refuse if an active assignment already exists)
-// would be a UX improvement, not a contract one — deferred to a
-// follow-up.
+// Idempotency (DATA-002): at most one ACTIVE (ended_at IS NULL)
+// assignment exists per (event, contractor), enforced by the
+// partial unique index in migration 043. This call reads the
+// active row first and returns it UNCHANGED on a repeat (role_label
+// is not overwritten); a concurrent double-submit is caught by the
+// ON CONFLICT backstop and re-read. Ending an assignment and
+// re-assigning still works — only simultaneous active rows are
+// forbidden, so migration 026's assign/end/reassign history is
+// intact. The external response stays 201 on a repeat (the
+// assignment is ensured), keeping Doc 3's canonical codes unchanged.
 func AssignContractor(ctx context.Context, pool *pgxpool.Pool, in AssignContractorInput) (time.Time, error) {
 	if err := validateAssignContractor(in); err != nil {
 		return time.Time{}, err
@@ -96,26 +99,54 @@ func AssignContractor(ctx context.Context, pool *pgxpool.Pool, in AssignContract
 			return ErrUniformNotFound
 		}
 
-		// Insert. role_label is NULLed when blank so the column
-		// honestly reflects "unset" instead of "empty string".
+		// DATA-002 idempotency: if an active assignment already exists,
+		// return it unchanged (do NOT overwrite role_label). The partial
+		// unique index (migration 043) guarantees at most one.
+		switch err := tx.QueryRow(ctx, `
+			SELECT assigned_at FROM event_assignments
+			WHERE event_id = $1 AND contractor_id = $2 AND ended_at IS NULL`,
+			in.EventID, in.ContractorID,
+		).Scan(&assignedAt); {
+		case err == nil:
+			return nil // already actively assigned — idempotent no-op
+		case !errors.Is(err, pgx.ErrNoRows):
+			return fmt.Errorf("clientsledger: check existing assignment: %w", err)
+		}
+
+		// Insert the sole active row. role_label is NULLed when blank so
+		// the column honestly reflects "unset" instead of "empty string".
+		// ON CONFLICT against the partial unique index is the concurrency
+		// backstop: if a racing call inserted the active row between our
+		// read and here, DO NOTHING yields no RETURNING row and we re-read
+		// the winner rather than erroring.
 		err := tx.QueryRow(ctx, `
 			INSERT INTO event_assignments (event_id, contractor_id, assigned_by, role_label)
 			VALUES ($1, $2, $3, NULLIF($4, ''))
+			ON CONFLICT (event_id, contractor_id) WHERE ended_at IS NULL DO NOTHING
 			RETURNING assigned_at`,
 			in.EventID, in.ContractorID, in.ActorID, strings.TrimSpace(in.RoleLabel),
 		).Scan(&assignedAt)
-		if err != nil {
-			// RLS denial for cross-lead event surfaces as the
-			// underlying check_violation / "new row violates
-			// row-level security policy" error. Wrap as
-			// ErrUniformNotFound to keep the envelope honest
-			// at the API layer.
-			if isRLSDenialError(err) {
-				return ErrUniformNotFound
+		switch {
+		case err == nil:
+			return nil // inserted the sole active row
+		case errors.Is(err, pgx.ErrNoRows):
+			// Concurrent insert won the race (ON CONFLICT DO NOTHING →
+			// empty RETURNING). Re-read the now-existing active row.
+			if err := tx.QueryRow(ctx, `
+				SELECT assigned_at FROM event_assignments
+				WHERE event_id = $1 AND contractor_id = $2 AND ended_at IS NULL`,
+				in.EventID, in.ContractorID,
+			).Scan(&assignedAt); err != nil {
+				return fmt.Errorf("clientsledger: re-read assignment after conflict: %w", err)
 			}
+			return nil
+		case isRLSDenialError(err):
+			// Cross-lead event tampering surfaces as an RLS denial;
+			// collapse to the uniform 404 envelope (A9).
+			return ErrUniformNotFound
+		default:
 			return fmt.Errorf("clientsledger: insert assignment: %w", err)
 		}
-		return nil
 	})
 	if err != nil {
 		return time.Time{}, err
