@@ -286,7 +286,7 @@ func (m *SMTPMailer) Send(ctx context.Context, msg Message) (uuid.UUID, error) {
 		logger.Warn("email_send_via_smtp_failed",
 			slog.String("delivery_id", deliveryID.String()),
 			slog.String("kind", string(msg.Kind)),
-			slog.String("to_email", msg.ToEmail),
+			slog.String("to_email", LogSafeAddress(msg.ToEmail)),
 			slog.String("redacted_url", msg.RedactedURL),
 			slog.String("provider_response", truncate(sendErr.Error(), 200)),
 		)
@@ -303,7 +303,7 @@ func (m *SMTPMailer) Send(ctx context.Context, msg Message) (uuid.UUID, error) {
 	logger.Info("email_sent_via_smtp",
 		slog.String("delivery_id", deliveryID.String()),
 		slog.String("kind", string(msg.Kind)),
-		slog.String("to_email", msg.ToEmail),
+		slog.String("to_email", LogSafeAddress(msg.ToEmail)),
 		slog.String("redacted_url", msg.RedactedURL),
 		slog.String("provider_message_id", pmsgID),
 		slog.String("provider_response", truncate(presp, 200)),

@@ -148,7 +148,7 @@ func (m *ConsoleMailer) Send(ctx context.Context, msg Message) (uuid.UUID, error
 	logger.Info("email_sent_via_console",
 		slog.String("delivery_id", deliveryID.String()),
 		slog.String("kind", string(msg.Kind)),
-		slog.String("to_email", msg.ToEmail),
+		slog.String("to_email", LogSafeAddress(msg.ToEmail)),
 		slog.String("subject", msg.Subject),
 		slog.String("redacted_url", msg.RedactedURL),
 		slog.String("correlated_record_type", msg.CorrelatedRecordType),
