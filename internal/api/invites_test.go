@@ -8,12 +8,10 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"offsite.com/hr-dashboard/internal/api"
 	"offsite.com/hr-dashboard/internal/email"
@@ -326,8 +324,8 @@ func TestInviteAPI_RawTokenRedacted_InRequestLog(t *testing.T) {
 }
 
 // TestInviteAPI_StaticHTML_TripwireHooks — UI tripwires:
-//   * index.html contains the team-view invite button + modal.
-//   * No leak of raw invite tokens into static HTML (the modal
+//   - index.html contains the team-view invite button + modal.
+//   - No leak of raw invite tokens into static HTML (the modal
 //     never includes a sample token).
 func TestInviteAPI_StaticHTML_TripwireHooks(t *testing.T) {
 	srv, _, _ := newInvitesTestServer(t)
@@ -359,9 +357,4 @@ func TestInviteAPI_StaticHTML_TripwireHooks(t *testing.T) {
 			t.Errorf("index.html must not contain %q", mustNot)
 		}
 	}
-}
-
-func _unused_invites_test() {
-	_ = os.Getenv
-	_ = pgxpool.New
 }

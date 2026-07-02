@@ -21,24 +21,21 @@ const testEncryptionKey = "pulse-integration-test-key"
 
 // Deterministic template / question IDs seeded by migration 020.
 var (
-	weeklyTemplateID = uuid.MustParse("a17e0001-0000-0000-0000-000000000001")
-	weeklyLikertQID  = uuid.MustParse("a17e0001-0000-0000-0000-00000000000a")
+	weeklyTemplateID  = uuid.MustParse("a17e0001-0000-0000-0000-000000000001")
+	weeklyLikertQID   = uuid.MustParse("a17e0001-0000-0000-0000-00000000000a")
 	weeklyFreeTextQID = uuid.MustParse("a17e0001-0000-0000-0000-00000000000b")
 
-	eventTemplateID    = uuid.MustParse("a17e0002-0000-0000-0000-000000000001")
-	eventLikertQID     = uuid.MustParse("a17e0002-0000-0000-0000-00000000000a")
-	eventYesNoQID      = uuid.MustParse("a17e0002-0000-0000-0000-00000000000b")
-	eventFreeTextQID   = uuid.MustParse("a17e0002-0000-0000-0000-00000000000c")
+	eventTemplateID = uuid.MustParse("a17e0002-0000-0000-0000-000000000001")
 )
 
 type fixture struct {
-	leadID         uuid.UUID
-	otherLeadID    uuid.UUID
-	contractorAID  uuid.UUID
-	contractorBID  uuid.UUID
-	leadEmail      string
-	contractorAEm  string
-	contractorBEm  string
+	leadID        uuid.UUID
+	otherLeadID   uuid.UUID
+	contractorAID uuid.UUID
+	contractorBID uuid.UUID
+	leadEmail     string
+	contractorAEm string
+	contractorBEm string
 }
 
 // seedFixture inserts a lead with two contractors and a second lead

@@ -15,6 +15,10 @@ import (
 	"offsite.com/hr-dashboard/internal/pulse"
 )
 
+//lint:file-ignore ST1005 The capitalized, punctuated error strings in this
+// file are user-facing form-validation copy, rendered verbatim on the public
+// pulse page. They are sentences by design; do not lowercase them.
+
 // ----------------------------------------------------------------------------
 // JSON request / response shapes
 // ----------------------------------------------------------------------------
