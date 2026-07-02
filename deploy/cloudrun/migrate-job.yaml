@@ -1,0 +1,39 @@
+apiVersion: run.googleapis.com/v1
+kind: Job
+metadata:
+  name: hr-dashboard-migrate
+  labels:
+    cloud.googleapis.com/location: REPLACE_REGION
+spec:
+  template:
+    metadata:
+      annotations:
+        run.googleapis.com/execution-environment: gen2
+        run.googleapis.com/network-interfaces: '[{"network":"REPLACE_VPC_NETWORK","subnetwork":"REPLACE_VPC_SUBNET"}]'
+        run.googleapis.com/vpc-access-egress: private-ranges-only
+    spec:
+      serviceAccountName: hr-dashboard-migrate@REPLACE_PROJECT_ID.iam.gserviceaccount.com
+      maxRetries: 0
+      timeoutSeconds: 900
+      containers:
+        - image: REPLACE_REGION-docker.pkg.dev/REPLACE_PROJECT_ID/hr-dashboard/hr-dashboard:REPLACE_TAG
+          command:
+            - /app/hr_dashboard_migrate
+          env:
+            - name: MIGRATIONS_DIR
+              value: /app/migrations
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: hr-dashboard-migration-database-url
+                  key: latest
+            - name: HR_APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hr-dashboard-app-role-password
+                  key: latest
+            - name: HR_PULSE_RESPONDER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hr-dashboard-pulse-responder-role-password
+                  key: latest
