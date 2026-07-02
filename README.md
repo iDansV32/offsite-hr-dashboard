@@ -34,7 +34,7 @@ Then open `http://127.0.0.1:8090`. The actor selector modal opens; paste:
 5eed1ead-0000-0000-0000-000000000001
 ```
 
-That's the seeded lead **Lola Reyes**.
+That's the seeded lead **Madison Crane**.
 
 ### What `make seed` creates
 
@@ -44,7 +44,7 @@ UUID and exits without changes) and refuses to run when `HR_ENV` is
 
 | Role | Name | UUID | Notes |
 |---|---|---|---|
-| lead | Lola Reyes | `5eed1ead-...-01` | The actor you sign in as. |
+| lead | Madison Crane | `5eed1ead-...-01` | The actor you sign in as. |
 | contractor (active) | Aurora Sato | `5eedc011-...-aa` | Main demo subject. Six notes covering every v0.5 state: 2 shared, 1 restricted, 1 correction, 1 redacted tombstone, 1 pending redaction. |
 | contractor (active) | Tomás Albright | `5eedc011-...-bb` | Has a seeded note in the DB, but revoked `manual_coaching_note` consent. The lead's timeline returns zero visible notes for him and the composer renders the paused state. |
 | contractor (past) | Renata Pell | `5eedc011-...-cc` | Past-stewardship relationship (ended 30 days ago). Sidebar shows her under collapsed "Past stewardship". |

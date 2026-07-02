@@ -123,21 +123,38 @@ func TestSMTPConfig_RefusesMissingHost(t *testing.T) {
 	}
 }
 
+func TestSMTPConfig_RefusesFromAddrLineBreaks(t *testing.T) {
+	t.Parallel()
+	cfg := email.SMTPConfig{
+		Host:       "smtp.example.com",
+		Port:       587,
+		Username:   "u",
+		Password:   "p",
+		FromAddr:   "no-reply@offsite.com\r\nBcc: attacker@example.com",
+		RequireTLS: true,
+	}
+	if _, err := email.NewSMTPMailer(nil_pool_for_startup_check(t), cfg); err == nil {
+		t.Fatal("NewSMTPMailer with newline-bearing FromAddr: want error")
+	} else if !strings.Contains(err.Error(), "line breaks") {
+		t.Fatalf("NewSMTPMailer error = %v, want line-break refusal", err)
+	}
+}
+
 // ---------- SMTPMailer + fake transport ----------
 
 // fakeSMTPTransport records the SendMail call shape + returns the
 // configured outcome. Verifies SMTPMailer's queued→sent and
 // queued→failed transitions without dialling a real server.
 type fakeSMTPTransport struct {
-	t              *testing.T
-	wantTLSConfig  bool
-	returnError    error
-	returnPMsgID   string
-	returnPResp    string
-	sawAddr        string
-	sawFrom        string
-	sawTo          []string
-	sawBody        string
+	t               *testing.T
+	wantTLSConfig   bool
+	returnError     error
+	returnPMsgID    string
+	returnPResp     string
+	sawAddr         string
+	sawFrom         string
+	sawTo           []string
+	sawBody         string
 	sawHadTLSConfig bool
 }
 
@@ -166,6 +183,49 @@ func TestSMTPMailer_AllowsPreviewURL_False(t *testing.T) {
 	}
 	if m.AllowsPreviewURL() {
 		t.Error("SMTPMailer.AllowsPreviewURL: want false, got true")
+	}
+}
+
+func TestSMTPMailer_RejectsHeaderLineBreaksBeforeQueue(t *testing.T) {
+	t.Parallel()
+	mailer := &email.SMTPMailer{}
+	base := email.Message{
+		ToEmail:   "renata@offsite.com",
+		Subject:   "A short check-in",
+		PlainBody: "body",
+	}
+	tests := []struct {
+		name     string
+		mutate   func(*email.Message)
+		wantText string
+	}{
+		{
+			name: "to email",
+			mutate: func(msg *email.Message) {
+				msg.ToEmail = "renata@offsite.com\r\nBcc: attacker@example.com"
+			},
+			wantText: "ToEmail",
+		},
+		{
+			name: "subject",
+			mutate: func(msg *email.Message) {
+				msg.Subject = "Welcome\r\nBcc: attacker@example.com"
+			},
+			wantText: "Subject",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			msg := base
+			tt.mutate(&msg)
+			_, err := mailer.Send(context.Background(), msg)
+			if err == nil {
+				t.Fatal("Send with newline-bearing header field: want error")
+			}
+			if !strings.Contains(err.Error(), tt.wantText) || !strings.Contains(err.Error(), "line breaks") {
+				t.Fatalf("Send error = %v, want %s line-break refusal", err, tt.wantText)
+			}
+		})
 	}
 }
 

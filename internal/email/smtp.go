@@ -48,6 +48,9 @@ func (c SMTPConfig) validate() error {
 	if c.FromAddr == "" {
 		return errors.New("email: SMTP_FROM_ADDR required")
 	}
+	if containsLineBreak(c.FromAddr) {
+		return errors.New("email: SMTP_FROM_ADDR must not contain line breaks")
+	}
 	if !c.RequireTLS {
 		return errors.New("email: SMTP_REQUIRE_TLS must be true (slice C refuses plaintext SMTP)")
 	}
@@ -195,6 +198,12 @@ func (m *SMTPMailer) Send(ctx context.Context, msg Message) (uuid.UUID, error) {
 	if msg.ToEmail == "" {
 		return uuid.Nil, errors.New("email: SMTPMailer.Send requires ToEmail")
 	}
+	if containsLineBreak(msg.ToEmail) {
+		return uuid.Nil, errors.New("email: SMTPMailer.Send rejects ToEmail with line breaks")
+	}
+	if containsLineBreak(msg.Subject) {
+		return uuid.Nil, errors.New("email: SMTPMailer.Send rejects Subject with line breaks")
+	}
 	if m.Pool == nil {
 		return uuid.Nil, errors.New("email: SMTPMailer.Pool is nil")
 	}
@@ -311,26 +320,48 @@ func (m *SMTPMailer) Send(ctx context.Context, msg Message) (uuid.UUID, error) {
 	return deliveryID, nil
 }
 
-// renderRFC5322 produces a minimal RFC 5322 message: headers (From,
-// To, Subject, MIME-Version, Content-Type), a blank line, then the
-// plain body. HTMLBody support is reserved for a later slice (would
-// require multipart/alternative).
+// renderRFC5322 produces an RFC 5322 message. When HTMLBody is
+// present, SMTP sends multipart/alternative with the required
+// PlainBody fallback; otherwise it sends the plain body directly.
 func renderRFC5322(msg Message, fromAddr string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "From: %s\r\n", fromAddr)
 	fmt.Fprintf(&b, "To: %s\r\n", msg.ToEmail)
 	fmt.Fprintf(&b, "Subject: %s\r\n", msg.Subject)
 	b.WriteString("MIME-Version: 1.0\r\n")
-	b.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
-	b.WriteString("\r\n")
-	// Normalise body line endings to CRLF for SMTP.
-	body := strings.ReplaceAll(msg.PlainBody, "\r\n", "\n")
-	body = strings.ReplaceAll(body, "\n", "\r\n")
-	b.WriteString(body)
-	if !strings.HasSuffix(body, "\r\n") {
+	if strings.TrimSpace(msg.HTMLBody) != "" {
+		boundary := "offsite-hr-" + uuid.NewString()
+		fmt.Fprintf(&b, "Content-Type: multipart/alternative; boundary=%q\r\n", boundary)
 		b.WriteString("\r\n")
+		fmt.Fprintf(&b, "--%s\r\n", boundary)
+		b.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
+		b.WriteString("Content-Transfer-Encoding: 8bit\r\n\r\n")
+		b.WriteString(crlfBody(msg.PlainBody))
+		fmt.Fprintf(&b, "--%s\r\n", boundary)
+		b.WriteString("Content-Type: text/html; charset=UTF-8\r\n")
+		b.WriteString("Content-Transfer-Encoding: 8bit\r\n\r\n")
+		b.WriteString(crlfBody(msg.HTMLBody))
+		fmt.Fprintf(&b, "--%s--\r\n", boundary)
+		return b.String()
 	}
+	b.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
+	b.WriteString("Content-Transfer-Encoding: 8bit\r\n")
+	b.WriteString("\r\n")
+	b.WriteString(crlfBody(msg.PlainBody))
 	return b.String()
+}
+
+func crlfBody(body string) string {
+	body = strings.ReplaceAll(body, "\r\n", "\n")
+	body = strings.ReplaceAll(body, "\n", "\r\n")
+	if !strings.HasSuffix(body, "\r\n") {
+		body += "\r\n"
+	}
+	return body
+}
+
+func containsLineBreak(s string) bool {
+	return strings.ContainsAny(s, "\r\n")
 }
 
 func truncate(s string, max int) string {
